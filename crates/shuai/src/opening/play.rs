@@ -542,14 +542,8 @@ mod tests {
         script: impl AsyncFnOnce(&mut FakeServer, mpsc::Sender<()>),
     ) -> Reactions {
         let mut server = FakeServer::start().await;
-        let client = ClientBuilder::new(server.url.clone())
-            .transport(Transport::WebSocket)
-            .reconnection(None)
-            .open()
-            .unwrap();
-        let (socket_tx, mut rx) = client.connect("/").unwrap();
+        let (_client, tx, mut rx) = server.connect();
         assert!(matches!(rx.recv().await, Some(ServerPacket::Connect(_))));
-        let tx = GeneralsIoSender::new(socket_tx);
 
         let (release, released) = mpsc::channel();
         let worker = tokio::task::spawn_blocking(move || {
@@ -617,13 +611,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_solver_that_does_not_stop_in_time_is_fatal() {
         let server = FakeServer::start().await;
-        let client = ClientBuilder::new(server.url.clone())
-            .transport(Transport::WebSocket)
-            .reconnection(None)
-            .open()
-            .unwrap();
-        let (socket_tx, mut rx) = client.connect("/").unwrap();
-        let tx = GeneralsIoSender::new(socket_tx);
+        let (_client, tx, mut rx) = server.connect();
         let (release, released) = mpsc::channel();
         let worker = tokio::task::spawn_blocking(move || {
             released.recv().unwrap();

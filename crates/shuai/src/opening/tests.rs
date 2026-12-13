@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use shuai_client::prelude::*;
 use shuai_cpsat::opening::{self, Outcome};
 use sioc::prelude::*;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -171,13 +170,7 @@ impl Played {
     async fn start(config: OpeningConfig, start: Value) -> Self {
         let solver_slot = SOLVER_SLOTS.acquire().await.unwrap();
         let server = FakeServer::start().await;
-        let client = ClientBuilder::new(server.url.clone())
-            .transport(Transport::WebSocket)
-            .reconnection(None)
-            .open()
-            .unwrap();
-        let (socket_tx, mut rx) = client.connect("/").unwrap();
-        let tx = GeneralsIoSender::new(socket_tx);
+        let (client, tx, mut rx) = server.connect();
         let shutdown = CancellationToken::new();
         let token = shutdown.clone();
         let start = Box::new(serde_json::from_value(start).unwrap());

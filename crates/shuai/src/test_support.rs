@@ -42,6 +42,27 @@ impl FakeServer {
         Self::start_with_username(Some("bot")).await
     }
 
+    /// Connects a client to the root namespace, without reconnection.
+    #[cfg(feature = "opening")]
+    pub fn connect(
+        &self,
+    ) -> (
+        sioc::client::Client,
+        shuai_client::prelude::GeneralsIoSender,
+        sioc::client::SocketReceiver,
+    ) {
+        use shuai_client::prelude::*;
+        use sioc::prelude::*;
+
+        let client = ClientBuilder::new(self.url.clone())
+            .transport(Transport::WebSocket)
+            .reconnection(None)
+            .open()
+            .unwrap();
+        let (tx, rx) = client.connect("/").unwrap();
+        (client, GeneralsIoSender::new(tx), rx)
+    }
+
     pub async fn start_with_username(username: Option<&str>) -> Self {
         Self::start_with_ack(Some(json!([username]).to_string())).await
     }
