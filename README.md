@@ -10,7 +10,7 @@ Game data assumptions are in [game-spec.md](docs/game-spec.md). The opening mode
 
 ## Requirements
 
-Install [Rust through rustup](https://rust-lang.org/tools/install/), [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/), [Just](https://just.systems/man/en/installation.html), [Tombi](https://tombi-toml.github.io/tombi/docs/installation/), and [Bun](https://bun.sh/docs/installation). Windows recipes use [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). Bun runs oxfmt for document and configuration formatting.
+Install [Rust through rustup](https://rust-lang.org/tools/install/), [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/), [Just](https://just.systems/man/en/installation.html), and [Bun](https://bun.sh/docs/installation). Windows recipes use [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows). Bun runs oxfmt, which formats documents and TOML.
 
 ## Commands
 

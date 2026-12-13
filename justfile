@@ -4,11 +4,11 @@ set unstable
 [windows]
 set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
 
-# Format Rust, TOML, documents, and recipes.
-fmt: _fmt-rust _fmt-tombi _fmt-oxfmt _fmt-just
+# Format Rust, documents, configuration, and recipes.
+fmt: _fmt-rust _fmt-oxfmt _fmt-just
 
 # Check formatting and Rust lints without changing sources.
-check: (_fmt-rust "--check") (_fmt-tombi "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-without-solver
+check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-without-solver
 
 # Check every workspace target.
 typecheck *args:
@@ -56,9 +56,6 @@ probe *args:
 
 _fmt-rust *args:
     cargo fmt --all {{ args }}
-
-_fmt-tombi *args:
-    tombi format --quiet {{ args }} .
 
 _fmt-oxfmt *args:
     bunx oxfmt@latest {{ args }}

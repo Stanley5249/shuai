@@ -17,7 +17,13 @@ shuai-cpsat = { path = "./crates/shuai-cpsat", version = "0.1.0" }
 sioc = "0.5"
 
 # Async runtime
-tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", default-features = false, features = [
+  "macros",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
 tokio-util = { version = "0.7", default-features = false }
 url = "2"
 

@@ -1,5 +1,4 @@
 {
   "$schema": "https://cdn.jsdelivr.net/npm/oxfmt/configuration_schema.json",
-  "proseWrap": "never",
-  "ignorePatterns": ["**/*.toml"]
+  "proseWrap": "never"
 }
