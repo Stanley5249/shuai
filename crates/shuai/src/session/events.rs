@@ -1,16 +1,21 @@
 use miette::{Diagnostic, Report, Result};
 use shuai_client::prelude::*;
+use sioc::error::{TerminalError, TryRecvError};
 use sioc::prelude::*;
 use thiserror::Error;
-use tokio::sync::mpsc::error::TryRecvError;
 
 /// A connection failure observed while waiting for an event.
 #[derive(Debug, Error, Diagnostic)]
 pub enum SignalError {
-    /// The namespace disconnected or the connection task stopped.
+    /// The namespace or the connection ended.
     #[error("connection closed")]
     #[diagnostic(code(shuai::session::disconnected))]
-    Disconnected,
+    Disconnected {
+        /// Why the connection failed, or `None` if the server or this client ended
+        /// the namespace.
+        #[source]
+        cause: Option<TerminalError>,
+    },
     /// The server rejected the namespace connection.
     #[error("server rejected the connection: {message}")]
     #[diagnostic(code(shuai::session::connect_rejected))]
@@ -41,7 +46,10 @@ pub(super) fn discard_received_events(rx: &mut SocketReceiver) -> Result<()> {
         match rx.try_recv() {
             Ok(signal) => log_discarded(admit_signal(signal.into())?),
             Err(TryRecvError::Empty) => return Ok(()),
-            Err(TryRecvError::Disconnected) => return Err(SignalError::Disconnected.into()),
+            Err(TryRecvError::Disconnected) => {
+                let cause = rx.terminal_error();
+                return Err(SignalError::Disconnected { cause }.into());
+            }
         }
     }
 }
@@ -96,7 +104,7 @@ fn admit_signal(signal: GeneralsIoSignal) -> Result<Option<GeneralsIoEvent>> {
         GeneralsIoSignal::ConnectRejected { message } => {
             Err(SignalError::ConnectRejected { message }.into())
         }
-        GeneralsIoSignal::Disconnected => Err(SignalError::Disconnected.into()),
+        GeneralsIoSignal::Disconnected { cause } => Err(SignalError::Disconnected { cause }.into()),
     }
 }
 
@@ -167,10 +175,15 @@ mod tests {
             admit_signal(GeneralsIoSignal::Connected),
             Ok(None)
         ));
-        let disconnected = admit_signal(GeneralsIoSignal::Disconnected).unwrap_err();
+        let disconnected = admit_signal(GeneralsIoSignal::Disconnected {
+            cause: Some(TerminalError::HeartbeatTimeout),
+        })
+        .unwrap_err();
         assert!(matches!(
             disconnected.downcast_ref(),
-            Some(SignalError::Disconnected)
+            Some(SignalError::Disconnected {
+                cause: Some(TerminalError::HeartbeatTimeout)
+            })
         ));
         let rejected = admit_signal(GeneralsIoSignal::ConnectRejected {
             message: "no".to_owned(),

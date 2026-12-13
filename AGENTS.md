@@ -12,7 +12,7 @@ Use the root `justfile` for recurring commands. Run `just fmt` before committing
 GENERALS_IO_USER_ID=<id> cargo run --bin shuai
 ```
 
-The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack and what the plan waits for, `shuai=trace` adds every event, and `sioc=trace` shows wire packets. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Each opening ends with an `opening ended` line. Log errors where they are handled, not where they are propagated.
+The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack and what the plan waits for, `shuai=trace` adds every event, and `sioc=trace` adds packet kinds and lengths, without contents. `just probe` records the JSON of each event and command. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Each opening ends with an `opening ended` line. Log errors where they are handled, not where they are propagated.
 
 `GENERALS_IO_ROOM=<id>` keeps the bot in one private room. Without it, every match gets a new random room.
 

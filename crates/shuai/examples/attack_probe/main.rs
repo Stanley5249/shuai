@@ -24,7 +24,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bytestring::ByteString;
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai_client::prelude::*;
 use sioc::prelude::*;
@@ -60,13 +59,11 @@ const SCENARIOS: &[&str] = &[
 
 async fn check_accounts() -> Result<()> {
     let client = ClientBuilder::new(Url::parse(ENDPOINT).into_diagnostic()?)
-        .transport(TransportStrategy::WebSocket)
+        .transport(Transport::WebSocket)
+        .reconnection(None)
         .open()
         .into_diagnostic()?;
-    let (socket_tx, _rx) = client
-        .connect(ByteString::from_static("/"))
-        .await
-        .into_diagnostic()?;
+    let (socket_tx, _rx) = client.connect("/").into_diagnostic()?;
     let tx = GeneralsIoSender::new(socket_tx);
     let entries = AccountStore::open().await?.entries().await?;
     for entry in entries {
@@ -75,7 +72,7 @@ async fn check_accounts() -> Result<()> {
             println!("{}: server username: {known:?}", entry.username);
         }
     }
-    tx.disconnect().await;
+    tx.disconnect();
     Ok(())
 }
 
@@ -87,13 +84,11 @@ async fn register(username: String) -> Result<()> {
     let user_id = store.reserve_user_id(&username).await?;
 
     let client = ClientBuilder::new(Url::parse(ENDPOINT).into_diagnostic()?)
-        .transport(TransportStrategy::WebSocket)
+        .transport(Transport::WebSocket)
+        .reconnection(None)
         .open()
         .into_diagnostic()?;
-    let (socket_tx, mut rx) = client
-        .connect(ByteString::from_static("/"))
-        .await
-        .into_diagnostic()?;
+    let (socket_tx, mut rx) = client.connect("/").into_diagnostic()?;
     let tx = GeneralsIoSender::new(socket_tx);
     let existing = tx.get_username(user_id.clone()).await.into_diagnostic()?;
     if existing.is_none() {
@@ -110,7 +105,9 @@ async fn register(username: String) -> Result<()> {
                             return event.into_result().map(|_| ());
                         }
                     }
-                    GeneralsIoSignal::Disconnected => return Err(miette!("connection closed")),
+                    GeneralsIoSignal::Disconnected { .. } => {
+                        return Err(miette!("connection closed"));
+                    }
                     _ => {}
                 }
             }
@@ -121,7 +118,7 @@ async fn register(username: String) -> Result<()> {
         }
     }
     let confirmed = tx.get_username(user_id.clone()).await.into_diagnostic();
-    tx.disconnect().await;
+    tx.disconnect();
     let confirmed = confirmed?;
     if confirmed.as_deref() != Some(username.as_str()) {
         return Err(miette!("server reports the username {confirmed:?}"));

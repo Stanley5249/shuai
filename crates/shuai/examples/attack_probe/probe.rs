@@ -5,7 +5,6 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bytestring::ByteString;
 use miette::{IntoDiagnostic, Result, miette};
 use serde_json::{Value, json};
 use shuai::game::{GameState, Terrain};
@@ -45,13 +44,11 @@ impl Probe {
         started: Instant,
     ) -> Result<Self> {
         let client = ClientBuilder::new(Url::parse(ENDPOINT).into_diagnostic()?)
-            .transport(TransportStrategy::WebSocket)
+            .transport(Transport::WebSocket)
+            .reconnection(None)
             .open()
             .into_diagnostic()?;
-        let (socket_tx, rx) = client
-            .connect(ByteString::from_static("/"))
-            .await
-            .into_diagnostic()?;
+        let (socket_tx, rx) = client.connect("/").into_diagnostic()?;
         Ok(Self {
             label,
             user_id: account_user_id(account).await?,
@@ -89,8 +86,8 @@ impl Probe {
             .recv()
             .await
             .ok_or_else(|| miette!("{} connection closed", self.label))?;
-        let Signal::Event(event) = signal else {
-            self.record(&json!({"signal": signal.to_string()}))?;
+        let ServerPacket::Event(event) = signal else {
+            self.record(&json!({"signal": packet_label(&signal)}))?;
             return Ok(None);
         };
         let payload = event.payload.clone();
@@ -278,17 +275,30 @@ impl Probe {
         self.trace.flush().into_diagnostic()?;
         let client = self.client.take().expect("a probe closes once");
         let Self { tx, mut rx, .. } = self;
+        let reported = rx.terminal_error().is_some();
         let join = async {
-            tx.disconnect().await;
+            tx.disconnect();
             drop(tx);
-            client.join().await
+            client.join().await;
         };
         let drain = async { while rx.recv().await.is_some() {} };
-        let (joined, ()) =
-            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(join, drain) })
-                .await
-                .into_diagnostic()?;
-        joined.into_diagnostic()
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(join, drain) })
+            .await
+            .into_diagnostic()?;
+        match rx.terminal_error() {
+            Some(cause) if !reported => Err(miette!("{} connection failed: {cause}", self.label)),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Labels a non-event packet in the format that earlier traces recorded.
+fn packet_label(packet: &ServerPacket) -> String {
+    match packet {
+        ServerPacket::Connect(connect) => format!("Connect({})", connect.sid),
+        ServerPacket::ConnectError(error) => format!("ConnectError({})", error.message),
+        ServerPacket::Disconnect => "Disconnect".to_owned(),
+        ServerPacket::Event(_) => "Event".to_owned(),
     }
 }
 

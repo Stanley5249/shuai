@@ -13,6 +13,8 @@ use url::Url;
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Recorded in the transcript when the client sends a namespace disconnect.
 pub const CLIENT_DISCONNECT: &str = "client disconnect";
+/// Queued like a frame, to make the server drop the connection without a close frame.
+const DROP_TRANSPORT: &str = "drop transport";
 
 /// Controls one accepted connection from the test body.
 pub struct FakeServer {
@@ -78,6 +80,11 @@ impl FakeServer {
     /// Sends a server-initiated namespace disconnect.
     pub fn disconnect_client(&self) {
         self.outgoing.send("41".to_owned()).unwrap();
+    }
+
+    /// Drops the connection after the frames already queued, like a lost network.
+    pub fn drop_transport(&self) {
+        self.outgoing.send(DROP_TRANSPORT.to_owned()).unwrap();
     }
 
     /// Requires `name` to be the very next client command and returns its arguments.
@@ -187,6 +194,9 @@ async fn serve(
                     writable = false;
                     continue;
                 };
+                if frame == DROP_TRANSPORT {
+                    return;
+                }
                 // A failed write only means the client stopped reading. Commands it
                 // already sent are still buffered, so keep reading the transcript.
                 writable = socket.send(Message::text(frame)).await.is_ok();

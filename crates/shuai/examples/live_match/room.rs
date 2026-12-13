@@ -82,9 +82,7 @@ impl LiveRoom {
             account.endpoint.clone(),
             account.user_id.clone(),
             self.shutdown.clone(),
-        )
-        .await
-        {
+        ) {
             Ok(session) => {
                 session
                     .with_queue_mode(QueueMode::FixedPrivate(self.room_id.clone()))

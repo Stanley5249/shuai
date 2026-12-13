@@ -21,7 +21,6 @@ required-features = ["opening"]
 test = true
 
 [dependencies]
-bytestring.workspace = true
 fastrand.workspace = true
 miette = { workspace = true, features = ["fancy"] }
 serde.workspace = true

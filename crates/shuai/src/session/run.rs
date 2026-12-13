@@ -3,8 +3,7 @@ use std::num::NonZeroU32;
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
-use bytestring::ByteString;
-use miette::{IntoDiagnostic, Report, Result, WrapErr};
+use miette::{IntoDiagnostic, Report, Result};
 use shuai_client::prelude::*;
 use sioc::prelude::*;
 use tokio_util::sync::CancellationToken;
@@ -13,7 +12,7 @@ use url::Url;
 
 use super::context::MatchContext;
 use super::error::{LifecycleError, MatchError};
-use super::events::{discard_received_events, log_discarded, next_event};
+use super::events::{SignalError, discard_received_events, log_discarded, next_event};
 use super::room::{QueueMode, random_room_id};
 use super::surrender::SurrenderOnce;
 
@@ -60,20 +59,20 @@ impl Session {
     /// Opens the connection. Nothing joins a queue until [`Session::run`].
     ///
     /// # Errors
-    /// Returns an error if the client cannot be opened or the namespace request fails.
-    pub async fn connect(
-        endpoint: Url,
-        user_id: String,
-        shutdown: CancellationToken,
-    ) -> Result<Self> {
+    /// Returns an error if the endpoint cannot hold the Socket.IO path.
+    ///
+    /// # Panics
+    /// Panics outside a Tokio runtime, because the connection task starts at once.
+    pub fn connect(endpoint: Url, user_id: String, shutdown: CancellationToken) -> Result<Self> {
+        // A new connection would have a new server session, without the queue or the
+        // match, and it would miss updates that the next diff builds on. So a
+        // connection loss ends the session instead of reconnecting.
         let client = ClientBuilder::new(endpoint)
-            .transport(TransportStrategy::WebSocket)
+            .transport(Transport::WebSocket)
+            .reconnection(None)
             .open()
             .into_diagnostic()?;
-        let (socket_tx, rx) = client
-            .connect(ByteString::from_static("/"))
-            .await
-            .into_diagnostic()?;
+        let (socket_tx, rx) = client.connect("/").into_diagnostic()?;
         Ok(Self {
             client,
             tx: GeneralsIoSender::new(socket_tx),
@@ -499,8 +498,9 @@ impl Session {
         }
     }
 
-    /// Releases the connection. The receiver keeps draining meanwhile, because the
-    /// manager cannot process the disconnect while it waits for receiver capacity.
+    /// Releases the connection, and reports a connection failure that no phase saw.
+    /// The receiver drains to its end meanwhile, because only the end reveals the
+    /// failure.
     #[instrument(skip_all)]
     async fn close(self) -> Result<()> {
         let Self {
@@ -510,6 +510,7 @@ impl Session {
             active_match,
             ..
         } = self;
+        let reported = rx.terminal_error().is_some();
         let close = async move {
             if let Some(surrender) = active_match {
                 // A failure here is only logged: the disconnect that follows also
@@ -519,27 +520,20 @@ impl Session {
                     Err(error) => tracing::warn!(%error, "failed to submit surrender"),
                 }
             }
-            tx.disconnect().await;
+            tx.disconnect();
             drop(tx);
-            client
-                .join()
-                .await
-                .into_diagnostic()
-                .wrap_err("connection task failed")
+            client.join().await;
         };
-        let cleanup = async {
-            let mut close = pin!(close);
-            let mut receiving = true;
-            loop {
-                tokio::select! {
-                    result = &mut close => return result,
-                    signal = rx.recv(), if receiving => receiving = signal.is_some(),
-                }
-            }
-        };
-        tokio::time::timeout(CLEANUP_GRACE, cleanup)
+        let drain = async { while rx.recv().await.is_some() {} };
+        tokio::time::timeout(CLEANUP_GRACE, async { tokio::join!(close, drain) })
             .await
-            .map_err(|_| Report::new(LifecycleError::CleanupTimedOut))?
+            .map_err(|_| Report::new(LifecycleError::CleanupTimedOut))?;
+        match rx.terminal_error() {
+            Some(cause) if !reported => {
+                Err(SignalError::Disconnected { cause: Some(cause) }.into())
+            }
+            _ => Ok(()),
+        }
     }
 }
 

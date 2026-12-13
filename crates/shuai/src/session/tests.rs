@@ -78,7 +78,7 @@ impl Harness {
         surrender_timeout: Duration,
     ) -> Self {
         let server = FakeServer::start().await;
-        let mut h = Self::start_on(server, mode, rematch_timeout, surrender_timeout).await;
+        let mut h = Self::start_on(server, mode, rematch_timeout, surrender_timeout);
         h.server.expect("get_username").await;
         h
     }
@@ -86,22 +86,22 @@ impl Harness {
     /// Starts a session that stops after one match, with a short exit timeout.
     async fn start_with_one_match_limit() -> Self {
         let server = FakeServer::start().await;
-        let mut h = Self::start_limited(server, Some(NonZeroU32::MIN), fixed(), LONG, SHORT).await;
+        let mut h = Self::start_limited(server, Some(NonZeroU32::MIN), fixed(), LONG, SHORT);
         h.server.expect("get_username").await;
         h.server.expect_private_join().await;
         h
     }
 
-    async fn start_on(
+    fn start_on(
         server: FakeServer,
         mode: QueueMode,
         rematch_timeout: Duration,
         surrender_timeout: Duration,
     ) -> Self {
-        Self::start_limited(server, None, mode, rematch_timeout, surrender_timeout).await
+        Self::start_limited(server, None, mode, rematch_timeout, surrender_timeout)
     }
 
-    async fn start_limited(
+    fn start_limited(
         server: FakeServer,
         match_limit: Option<NonZeroU32>,
         mode: QueueMode,
@@ -110,7 +110,6 @@ impl Harness {
     ) -> Self {
         let shutdown = CancellationToken::new();
         let mut session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-            .await
             .unwrap()
             .with_queue_mode(mode)
             .with_rematch_timeout(rematch_timeout)
@@ -328,7 +327,7 @@ async fn eliminated_requeues_without_surrendering_again() {
 #[tokio::test]
 async fn missing_username_fails_early_and_still_releases_the_client() {
     let server = FakeServer::start_with_username(None).await;
-    let h = Harness::start_on(server, fixed(), LONG, LONG).await;
+    let h = Harness::start_on(server, fixed(), LONG, LONG);
     let error = h
         .finish(&["get_username", CLIENT_DISCONNECT])
         .await
@@ -344,7 +343,6 @@ async fn successful_registration_answer_does_not_stop_the_session() {
     let server = FakeServer::start_with_username(None).await;
     let shutdown = CancellationToken::new();
     let session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-        .await
         .unwrap()
         .with_username("name".to_owned())
         .with_queue_mode(fixed());
@@ -370,7 +368,19 @@ async fn server_disconnect_in_queue_is_an_error_and_does_not_hang() {
     let error = h.finish(&[]).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref(),
-        Some(SignalError::Disconnected)
+        Some(SignalError::Disconnected { cause: None })
+    ));
+}
+
+#[tokio::test]
+async fn transport_loss_in_queue_reports_its_cause() {
+    let mut h = Harness::start(fixed()).await;
+    h.server.expect_private_join().await;
+    h.server.drop_transport();
+    let error = h.finish(&[]).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(SignalError::Disconnected { cause: Some(_) })
     ));
 }
 
@@ -386,7 +396,7 @@ async fn signal_policy_error_in_queue_cleans_up() {
 #[tokio::test]
 async fn late_game_start_from_a_left_match_is_discarded() {
     let server = FakeServer::start_without_username_ack().await;
-    let mut h = Harness::start_on(server, fixed(), SHORT, LONG).await;
+    let mut h = Harness::start_on(server, fixed(), SHORT, LONG);
     let id = h.server.expect_username_request().await;
     h.server.acknowledge_username(&id, Some("bot"));
     h.server.expect_private_join().await;
@@ -461,7 +471,7 @@ async fn abandon_and_elimination_requeues_resume_gameplay() {
 #[tokio::test]
 async fn shutdown_during_the_leave_boundary_never_rejoins() {
     let server = FakeServer::start_without_username_ack().await;
-    let mut h = Harness::start_on(server, fixed(), SHORT, LONG).await;
+    let mut h = Harness::start_on(server, fixed(), SHORT, LONG);
     let id = h.server.expect_username_request().await;
     h.server.acknowledge_username(&id, Some("bot"));
     h.server.expect_private_join().await;
@@ -515,7 +525,7 @@ async fn removal_from_the_queue_stops_an_otherwise_idle_session() {
 #[tokio::test]
 async fn server_error_during_the_username_request_is_reported_as_itself() {
     let server = FakeServer::start_without_username_ack().await;
-    let mut h = Harness::start_on(server, fixed(), LONG, LONG).await;
+    let mut h = Harness::start_on(server, fixed(), LONG, LONG);
     h.server.expect("get_username").await;
     h.server.send(&json!(["error_user_id"]));
     let error = h.finish(&[CLIENT_DISCONNECT]).await.unwrap_err();
@@ -534,7 +544,6 @@ async fn run_one_failing_match(
         "user".to_owned(),
         CancellationToken::new(),
     )
-    .await
     .unwrap()
     .with_queue_mode(fixed());
     let mut prepare = Some(prepare);
@@ -556,11 +565,13 @@ async fn run_one_failing_match(
 }
 
 #[tokio::test]
-async fn cleanup_finishes_while_the_receiver_channel_is_full() {
+async fn cleanup_finishes_with_a_burst_of_unread_events() {
     let mut server = FakeServer::start().await;
+    // Gameplay leaves 64 events unread, more than the receiver holds, and returns once
+    // it is full. sioc then pauses reads but keeps writing, so cleanup must drain it.
+    let capacity = ChannelConfig::default().receiver;
     let run = run_one_failing_match(&mut server, 64, async |rx, _tx, _surrender| {
-        // The manager now blocks on this channel, and only draining can release it.
-        while rx.capacity() > 0 {
+        while rx.len() < capacity {
             tokio::task::yield_now().await;
         }
     });
@@ -603,7 +614,6 @@ async fn gameplay_surrender_is_not_repeated_by_cleanup_on_shutdown() {
     let mut server = FakeServer::start().await;
     let shutdown = CancellationToken::new();
     let session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-        .await
         .unwrap()
         .with_queue_mode(fixed());
     let run = tokio::spawn(session.run(async |context: MatchContext<'_>| {
@@ -636,7 +646,7 @@ async fn match_limit_stops_after_game_over_without_a_vote_or_surrender() {
 async fn match_limit_counts_every_started_match() {
     let server = FakeServer::start().await;
     let limit = NonZeroU32::new(2).unwrap();
-    let mut h = Harness::start_limited(server, Some(limit), fixed(), LONG, LONG).await;
+    let mut h = Harness::start_limited(server, Some(limit), fixed(), LONG, LONG);
     h.server.expect("get_username").await;
     h.server.expect_private_join().await;
     h.start_match("game0").await;
@@ -689,7 +699,7 @@ async fn match_limit_leaves_a_fatal_match_to_cleanup() {
 #[tokio::test]
 async fn match_limit_keeps_shutdown_priority_during_the_last_abandoned_exit() {
     let server = FakeServer::start().await;
-    let mut h = Harness::start_limited(server, Some(NonZeroU32::MIN), fixed(), LONG, LONG).await;
+    let mut h = Harness::start_limited(server, Some(NonZeroU32::MIN), fixed(), LONG, LONG);
     h.server.expect("get_username").await;
     h.server.expect_private_join().await;
     h.start_match("game0").await;

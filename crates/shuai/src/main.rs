@@ -26,7 +26,7 @@ async fn main() -> Result<()> {
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
 
-    let mut session = Session::connect(endpoint, user_id, shutdown).await?;
+    let mut session = Session::connect(endpoint, user_id, shutdown)?;
     // A fixed room lets players rejoin each other. Otherwise every match gets a new room.
     if let Ok(room_id) = std::env::var("GENERALS_IO_ROOM") {
         session = session.with_queue_mode(QueueMode::FixedPrivate(room_id));

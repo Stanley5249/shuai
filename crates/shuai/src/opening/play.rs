@@ -209,7 +209,7 @@ impl<'a> OpeningRun<'a> {
                     }
                 }
                 result = send_finished(&mut pending_send) => {
-                    result.map_err(|error| MatchError::Fatal(Report::new(error)))?;
+                    result.into_diagnostic().map_err(MatchError::Fatal)?;
                     let finished = pending_send.take().expect("only a pending send finishes");
                     if let Some((received, decided)) = finished.attack_timing {
                         self.reactions.record(decided - received, received.elapsed());
@@ -513,7 +513,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::mpsc;
 
-    use bytestring::ByteString;
     use serde_json::{Value, json};
     use shuai_cpsat::opening::{Solution, Timings};
 
@@ -544,11 +543,12 @@ mod tests {
     ) -> Reactions {
         let mut server = FakeServer::start().await;
         let client = ClientBuilder::new(server.url.clone())
-            .transport(TransportStrategy::WebSocket)
+            .transport(Transport::WebSocket)
+            .reconnection(None)
             .open()
             .unwrap();
-        let (socket_tx, mut rx) = client.connect(ByteString::from_static("/")).await.unwrap();
-        assert!(matches!(rx.recv().await, Some(Signal::Connect(_))));
+        let (socket_tx, mut rx) = client.connect("/").unwrap();
+        assert!(matches!(rx.recv().await, Some(ServerPacket::Connect(_))));
         let tx = GeneralsIoSender::new(socket_tx);
 
         let (release, released) = mpsc::channel();
@@ -618,10 +618,11 @@ mod tests {
     async fn a_solver_that_does_not_stop_in_time_is_fatal() {
         let server = FakeServer::start().await;
         let client = ClientBuilder::new(server.url.clone())
-            .transport(TransportStrategy::WebSocket)
+            .transport(Transport::WebSocket)
+            .reconnection(None)
             .open()
             .unwrap();
-        let (socket_tx, mut rx) = client.connect(ByteString::from_static("/")).await.unwrap();
+        let (socket_tx, mut rx) = client.connect("/").unwrap();
         let tx = GeneralsIoSender::new(socket_tx);
         let (release, released) = mpsc::channel();
         let worker = tokio::task::spawn_blocking(move || {

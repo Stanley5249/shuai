@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use bytestring::ByteString;
 use serde_json::{Value, json};
 use shuai_client::prelude::*;
 use shuai_cpsat::opening::{self, Outcome};
@@ -173,10 +172,11 @@ impl Played {
         let solver_slot = SOLVER_SLOTS.acquire().await.unwrap();
         let server = FakeServer::start().await;
         let client = ClientBuilder::new(server.url.clone())
-            .transport(TransportStrategy::WebSocket)
+            .transport(Transport::WebSocket)
+            .reconnection(None)
             .open()
             .unwrap();
-        let (socket_tx, mut rx) = client.connect(ByteString::from_static("/")).await.unwrap();
+        let (socket_tx, mut rx) = client.connect("/").unwrap();
         let tx = GeneralsIoSender::new(socket_tx);
         let shutdown = CancellationToken::new();
         let token = shutdown.clone();
@@ -184,7 +184,7 @@ impl Played {
         let run = tokio::spawn(async move {
             // Session reaches gameplay only after an acknowledged request, so the
             // connection is always established by now.
-            assert!(matches!(rx.recv().await, Some(Signal::Connect(_))));
+            assert!(matches!(rx.recv().await, Some(ServerPacket::Connect(_))));
             let surrender = SurrenderOnce::default();
             let result = play_opening_with(
                 config,
@@ -197,7 +197,7 @@ impl Played {
                 },
             )
             .await;
-            tx.disconnect().await;
+            tx.disconnect();
             result
         });
         Self {
@@ -209,24 +209,14 @@ impl Played {
         }
     }
 
-    /// Returns the result after requiring that no further game command was sent.
-    ///
-    /// Frames still arriving at close can stop sioc 0.5 from flushing its disconnect
-    /// packet, so that one is optional here. Session's tests check it strictly.
+    /// Returns the result after requiring that only the disconnect followed.
     async fn result(self) -> Result<(), MatchError> {
         let result = tokio::time::timeout(LONG, self.run)
             .await
             .expect("play_opening should return")
             .unwrap();
-        // The same known issue can fail this join, so the transcript is what is judged.
-        let _ = self.client.join().await;
-        let commands = self.server.remaining_commands().await;
-        let commands: Vec<&str> = commands
-            .iter()
-            .map(String::as_str)
-            .filter(|&command| command != CLIENT_DISCONNECT)
-            .collect();
-        assert_eq!(commands, [] as [&str; 0], "no game command should follow");
+        self.client.join().await;
+        self.server.expect_only(&[CLIENT_DISCONNECT]).await;
         result
     }
 }
@@ -460,7 +450,6 @@ async fn session_repeats_matches_with_fresh_state_and_indices() {
     let mut server = FakeServer::start().await;
     let shutdown = CancellationToken::new();
     let session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-        .await
         .unwrap()
         .with_queue_mode(QueueMode::FixedPrivate("room".to_owned()));
     let run = tokio::spawn(session.run(async |context: MatchContext<'_>| {
