@@ -84,9 +84,15 @@ impl Harness {
     }
 
     /// Starts a session that stops after one match, with a short exit timeout.
-    async fn start_with_one_match_limit() -> Self {
+    async fn start_with_one_match_limit(surrender_timeout: Duration) -> Self {
         let server = FakeServer::start().await;
-        let mut h = Self::start_limited(server, Some(NonZeroU32::MIN), fixed(), LONG, SHORT);
+        let mut h = Self::start_limited(
+            server,
+            Some(NonZeroU32::MIN),
+            fixed(),
+            LONG,
+            surrender_timeout,
+        );
         h.server.expect("get_username").await;
         h.server.expect_private_join().await;
         h
@@ -636,7 +642,7 @@ async fn gameplay_surrender_is_not_repeated_by_cleanup_on_shutdown() {
 
 #[tokio::test]
 async fn match_limit_stops_after_game_over_without_a_vote_or_surrender() {
-    let mut h = Harness::start_with_one_match_limit().await;
+    let mut h = Harness::start_with_one_match_limit(SHORT).await;
     h.start_match("game0").await;
     h.server.send(&game_over());
     h.finish(&[CLIENT_DISCONNECT]).await.unwrap();
@@ -660,7 +666,8 @@ async fn match_limit_counts_every_started_match() {
 
 #[tokio::test]
 async fn match_limit_still_exits_an_abandoned_match_without_requeueing() {
-    let mut h = Harness::start_with_one_match_limit().await;
+    // The exit timeout must outlast the round trip to game_over, even under load.
+    let mut h = Harness::start_with_one_match_limit(LONG).await;
     h.start_match("game0").await;
     h.fail_match(MatchError::Abandon(miette!("no plan")));
     h.server.expect(SURRENDER).await;
@@ -670,7 +677,7 @@ async fn match_limit_still_exits_an_abandoned_match_without_requeueing() {
 
 #[tokio::test]
 async fn match_limit_reports_an_unconfirmed_exit() {
-    let mut h = Harness::start_with_one_match_limit().await;
+    let mut h = Harness::start_with_one_match_limit(SHORT).await;
     h.start_match("game0").await;
     h.fail_match(MatchError::Abandon(miette!("no plan")));
     let error = h.finish(&[SURRENDER, CLIENT_DISCONNECT]).await.unwrap_err();
@@ -682,7 +689,7 @@ async fn match_limit_reports_an_unconfirmed_exit() {
 
 #[tokio::test]
 async fn match_limit_stops_after_elimination_without_surrendering() {
-    let mut h = Harness::start_with_one_match_limit().await;
+    let mut h = Harness::start_with_one_match_limit(SHORT).await;
     h.start_match("game0").await;
     h.fail_match(MatchError::Eliminated(miette!("no game over")));
     h.finish(&[CLIENT_DISCONNECT]).await.unwrap();
@@ -690,7 +697,7 @@ async fn match_limit_stops_after_elimination_without_surrendering() {
 
 #[tokio::test]
 async fn match_limit_leaves_a_fatal_match_to_cleanup() {
-    let mut h = Harness::start_with_one_match_limit().await;
+    let mut h = Harness::start_with_one_match_limit(SHORT).await;
     h.start_match("game0").await;
     h.fail_match(MatchError::Fatal(miette!("invariant broken")));
     h.finish(&[SURRENDER, CLIENT_DISCONNECT]).await.unwrap_err();
@@ -698,10 +705,7 @@ async fn match_limit_leaves_a_fatal_match_to_cleanup() {
 
 #[tokio::test]
 async fn match_limit_keeps_shutdown_priority_during_the_last_abandoned_exit() {
-    let server = FakeServer::start().await;
-    let mut h = Harness::start_limited(server, Some(NonZeroU32::MIN), fixed(), LONG, LONG);
-    h.server.expect("get_username").await;
-    h.server.expect_private_join().await;
+    let mut h = Harness::start_with_one_match_limit(LONG).await;
     h.start_match("game0").await;
     h.fail_match(MatchError::Abandon(miette!("no plan")));
     h.server.expect(SURRENDER).await;
