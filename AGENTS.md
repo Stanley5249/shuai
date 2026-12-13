@@ -1,10 +1,6 @@
 ## Project
 
-A generals.io bot, unaffiliated with generals.io.
-
-- `shuai-client` - typed Socket.IO client for the generals.io protocol
-- `shuai` - game state, the Session lifecycle, the Opening bot, and the binary
-- `shuai-cpsat` - synchronous opening formulations
+A generals.io bot, unaffiliated with generals.io. The README lists the crates.
 
 ## Build & Test
 
