@@ -61,7 +61,7 @@ _fmt-tombi *args:
     tombi format --quiet {{ args }} .
 
 _fmt-oxfmt *args:
-    bunx oxfmt {{ args }} README.md AGENTS.md docs .oxfmtrc.json
+    bunx oxfmt@latest {{ args }}
 
 _fmt-just *args:
     just --fmt {{ args }}
