@@ -44,7 +44,7 @@ tracing-subscriber = "0.3"
 fastrand = "2"
 
 # Live test accounts
-getrandom = "0.3"
+getrandom = "0.4"
 turso = { version = "0.8", default-features = false }
 
 # Test support

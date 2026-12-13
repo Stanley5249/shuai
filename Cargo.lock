@@ -2515,7 +2515,7 @@ dependencies = [
  "bytestring",
  "fastrand",
  "futures-util",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "miette",
  "serde",
  "serde_json",
