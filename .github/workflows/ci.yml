@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# CI runs the commands behind `just ci`, with --locked so that a stale
+# Cargo.lock fails instead of updating. setup-rust-toolchain reads
+# rust-toolchain.toml, caches with rust-cache, and sets
+# CARGO_BUILD_WARNINGS=deny, which fails Clippy and rustdoc on warnings.
+env:
+  CPSAT_CACHE_DIR: ${{ github.workspace }}/.cpsat-cache
+
+jobs:
+  format:
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: rustfmt
+          cache: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: cargo fmt --all --check
+      - if: ${{ !cancelled() }}
+        run: bunx oxfmt@latest --check
+      - if: ${{ !cancelled() }}
+        run: just --fmt --check
+
+  lint:
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions/cache@v6
+        with:
+          path: .cpsat-cache
+          key: ortools-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --locked --workspace --all-targets
+      # Game state, Session and the probe must build without the solver.
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p shuai --no-default-features --all-targets
+      - if: ${{ !cancelled() }}
+        run: cargo doc --locked --no-deps --workspace
+
+  # Windows finds the OR-Tools DLLs only through Cargo, so test both.
+  test:
+    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: actions/cache@v6
+        with:
+          path: .cpsat-cache
+          key: ortools-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --locked --workspace --all-targets
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --workspace --doc
