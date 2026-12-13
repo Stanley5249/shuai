@@ -12,7 +12,7 @@ Shuai is a concrete generals.io bot application with reusable libraries, not a f
 | `shuai-cpsat` | Solver: graphs and schedules | Game state, networking |
 | `shuai` | Application: game state, Session policy, Opening, the binary |  |
 
-`shuai` has a library target so that its binary, examples and tests can share code, not to offer a public API. Its default `opening` feature holds the Opening bot, and the only dependency on `shuai-cpsat` and the OR-Tools native libraries, so that a bot or tool without a solver, such as `attack_probe`, links none of them. `just lint-without-solver` keeps that build working. For example, `shuai-client` reports that a known event failed to decode, and `session::next_event` decides whether that stops the session.
+`shuai` has a library target so that its binary, examples and tests can share code, not to offer a public API. Its default `opening` feature holds the Opening bot, and the only dependency on `shuai-cpsat` and the OR-Tools native libraries, so that a bot or tool without a solver, such as `attack_probe`, links none of them. `just lint` keeps that build working. For example, `shuai-client` reports that a known event failed to decode, and `session::next_event` decides whether that stops the session.
 
 ## Decision: no universal Bot abstraction
 

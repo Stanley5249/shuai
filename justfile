@@ -1,58 +1,49 @@
 set default-list
-set unstable
 
 [windows]
 set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
 
 # Format Rust, documents, configuration, and recipes.
+[parallel]
 fmt: _fmt-rust _fmt-oxfmt _fmt-just
 
 # Check formatting and Rust lints without changing sources.
-check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-without-solver
+[parallel]
+check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint
 
-# Check every workspace target.
-typecheck *args:
-    cargo check --locked --workspace --all-targets {{ args }}
-
-# Treat Clippy warnings as errors across all targets.
-lint *args:
-    cargo clippy --locked --workspace --all-targets {{ args }} -- -D warnings
-
-# Check that game state, Session and the probe build without the solver.
-lint-without-solver:
-    cargo clippy --locked -p shuai --no-default-features --all-targets -- -D warnings
+# Lint every target, and game state, Session and the probe without the solver.
+lint: (_clippy "--workspace") (_clippy "-p shuai --no-default-features")
 
 # Run workspace target tests and doctests.
 test: test-targets test-docs
 
-# Run workspace target tests.
+# Run workspace target tests, such as `just test-targets --stress-count 10`.
 test-targets *args:
-    cargo nextest run --locked --workspace --all-targets {{ args }}
+    cargo nextest run --workspace --all-targets {{ args }}
 
 # Run workspace doctests.
-test-docs *args:
-    cargo test --locked --workspace --doc {{ args }}
+test-docs:
+    cargo test --quiet --workspace --doc
 
 # Build API documentation with warnings treated as errors.
 [env("RUSTDOCFLAGS", "-D warnings")]
-gen-docs *args:
-    cargo doc --locked --no-deps --workspace {{ args }}
+gen-docs:
+    cargo doc --quiet --no-deps --workspace
 
 # Run the complete local validation gate.
-ci: check typecheck test gen-docs
-
-# Run the bot with credentials supplied through the environment.
-dev *args:
-    cargo run --locked --bin shuai {{ args }}
+ci: check test gen-docs
 
 # Play the real bot against an idle bot on the production server.
 [env("RUST_LOG", "shuai=info")]
 live-match *args:
-    cargo run --locked --example live_match -- {{ args }}
+    cargo run --example live_match -- {{ args }}
 
 # Capture attack-queue scenarios, or manage live accounts, without the solver.
 probe *args:
-    cargo run --locked -p shuai --no-default-features --example attack_probe -- {{ args }}
+    cargo run -p shuai --no-default-features --example attack_probe -- {{ args }}
+
+_clippy *args:
+    cargo clippy --quiet --all-targets {{ args }} -- -D warnings
 
 _fmt-rust *args:
     cargo fmt --all {{ args }}
