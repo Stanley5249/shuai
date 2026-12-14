@@ -1,4 +1,4 @@
-use miette::{Diagnostic, Report, Result};
+use miette::{Diagnostic, IntoDiagnostic, Result};
 use shuai_client::prelude::*;
 use sioc::error::{TerminalError, TryRecvError};
 use sioc::prelude::*;
@@ -89,13 +89,13 @@ fn admit_signal(signal: GeneralsIoSignal) -> Result<Option<GeneralsIoEvent>> {
             tracing::warn!(message = payload.warn_message, "received server warning");
             Ok(None)
         }
-        GeneralsIoSignal::Event(event) => event.into_result().map(Some),
+        GeneralsIoSignal::Event(event) => event.into_result().map(Some).into_diagnostic(),
         GeneralsIoSignal::UnknownEvent { name, payload } => {
             tracing::warn!(event.name = %name, %payload, "received unknown event");
             Ok(None)
         }
         GeneralsIoSignal::MalformedEvent(error) if is_critical_event(&error.name) => {
-            Err(Report::new(error))
+            Err(error).into_diagnostic()
         }
         GeneralsIoSignal::MalformedEvent(error) => {
             tracing::warn!(event.name = %error.name, error = %error.source, "skipped malformed event");

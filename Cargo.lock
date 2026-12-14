@@ -2471,7 +2471,6 @@ name = "shuai-client"
 version = "0.1.0"
 dependencies = [
  "bytestring",
- "miette",
  "serde",
  "serde_json",
  "sioc",

@@ -2,7 +2,6 @@
 
 use crate::prelude::*;
 use bytestring::ByteString;
-use miette::{Diagnostic, Result};
 use sioc::error::{EventError, TerminalError};
 use sioc::prelude::*;
 use thiserror::Error;
@@ -103,16 +102,37 @@ define_event_router! {
     DisableStayParty(DisableStayParty),
 }
 
+/// A server event that rejects an operation.
+#[derive(Debug, Error)]
+pub enum ServerError {
+    #[error(transparent)]
+    SetUsername(#[from] ErrorSetUsername),
+    #[error(transparent)]
+    UserId(#[from] ErrorUserId),
+    #[error(transparent)]
+    QueueFull(#[from] ErrorQueueFull),
+    #[error(transparent)]
+    Banned(#[from] ErrorBanned),
+    #[error(transparent)]
+    Kicked(#[from] ErrorKicked),
+    #[error(transparent)]
+    General(#[from] GioError),
+    #[error(transparent)]
+    JoinQueue(#[from] ErrorJoinQueue),
+    #[error(transparent)]
+    PartyJoin(#[from] PartyJoinError),
+}
+
 impl GeneralsIoEvent {
-    /// Converts server rejections into a [`miette::Report`] and passes other events through as `Ok`.
+    /// Passes through events other than server rejections.
     ///
     /// An `error_set_username` without a message is the server's success answer, so it
     /// passes through too.
     ///
     /// # Errors
     ///
-    /// Returns the server's report for a rejection.
-    pub fn into_result(self) -> Result<Self> {
+    /// Returns the rejection payload as [`ServerError`].
+    pub fn into_result(self) -> Result<Self, ServerError> {
         match self {
             GeneralsIoEvent::ErrorSetUsername(e)
                 if e.payload.message.as_deref().is_none_or(str::is_empty) =>
@@ -133,7 +153,7 @@ impl GeneralsIoEvent {
 }
 
 /// A known event whose payload does not match its Rust schema.
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error)]
 #[error("malformed `{name}` event")]
 pub struct MalformedEvent {
     /// The wire event name.
@@ -292,9 +312,11 @@ mod tests {
 
     #[test]
     fn set_username_error_with_a_message_is_an_error() {
-        decoded_event(r#"["error_set_username","taken"]"#)
+        let error = decoded_event(r#"["error_set_username","taken"]"#)
             .into_result()
             .unwrap_err();
+        assert_eq!(error.to_string(), "taken");
+        assert!(matches!(error, ServerError::SetUsername(_)));
     }
 
     #[test]

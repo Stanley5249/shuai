@@ -5,7 +5,6 @@
 //! ledger separately from local-simulation examples and production observations.
 
 use crate::prelude::*;
-use miette::Diagnostic;
 use serde::{Deserialize, Serialize};
 use sioc::prelude::*;
 use thiserror::Error;
@@ -624,81 +623,65 @@ pub struct ServerDown {
 // Errors
 
 /// Supplies the result handled by the username dialog's error listener.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
-#[error("set username failed")]
-#[diagnostic(code(generals_io::error::set_username))]
+#[derive(Debug, Error, EventType, DeserializePayload)]
+#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("set username failed"))]
 pub struct ErrorSetUsername {
-    #[help]
     pub message: Option<String>,
 }
 
 /// Reports a conflicting connection for the user ID.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
+#[derive(Debug, Error, EventType, DeserializePayload)]
 #[error("user ID is already connected")]
-#[diagnostic(code(generals_io::error::user_id))]
 pub struct ErrorUserId;
 
 /// Reports that the requested queue is full.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
+#[derive(Debug, Error, EventType, DeserializePayload)]
 #[error("queue is full")]
-#[diagnostic(code(generals_io::error::queue_full))]
 pub struct ErrorQueueFull;
 
 /// Reports a queue ban, including any supplied browser-facing message.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
-#[error("temporarily banned")]
-#[diagnostic(code(generals_io::error::banned))]
+#[derive(Debug, Error, EventType, DeserializePayload)]
+#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("temporarily banned"))]
 pub struct ErrorBanned {
-    #[help]
     pub message: Option<String>,
 }
 
 /// Reports a kick, including any supplied browser-facing message.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
-#[error("kicked from game or queue")]
-#[diagnostic(code(generals_io::error::kicked))]
+#[derive(Debug, Error, EventType, DeserializePayload)]
+#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("kicked from game or queue"))]
 pub struct ErrorKicked {
-    #[help]
     pub message: Option<String>,
 }
 
 /// Supplies an error value whose recognized strings trigger client actions.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
-#[error("server error")]
-#[diagnostic(code(generals_io::error::gio_error))]
+#[derive(Debug, Error, EventType, DeserializePayload)]
+#[error("server error: {message}")]
 pub struct GioError {
-    #[help]
     pub message: String,
 }
 
 /// Reports a failed queue join.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
-#[error("unable to join queue")]
-#[diagnostic(code(generals_io::error::join_queue))]
+#[derive(Debug, Error, EventType, DeserializePayload)]
+#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("unable to join queue"))]
 pub struct ErrorJoinQueue {
-    #[help]
     pub message: Option<String>,
 }
 
 /// Shows the browser's fixed moderation warning without interpreting arguments.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
+#[derive(Debug, Error, EventType, DeserializePayload)]
 #[error("moderation warning")]
-#[diagnostic(code(generals_io::error::moderation_warning), severity(Warning))]
 pub struct ModerationWarning;
 
 /// Supplies the message displayed after a failed party join.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
-#[error("party join error")]
-#[diagnostic(code(generals_io::error::party_join))]
+#[derive(Debug, Error, EventType, DeserializePayload)]
+#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("party join error"))]
 pub struct PartyJoinError {
-    #[help]
     pub message: Option<String>,
 }
 
 /// Disables the client's stay-party control.
-#[derive(Debug, Error, Diagnostic, EventType, DeserializePayload)]
+#[derive(Debug, Error, EventType, DeserializePayload)]
 #[error("stay-party option is no longer available")]
-#[diagnostic(code(generals_io::error::disable_stay_party))]
 pub struct DisableStayParty;
 
 /// Reports the stay-party vote count, local preference, and optional team size.

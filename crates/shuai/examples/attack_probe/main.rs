@@ -102,7 +102,7 @@ async fn register(username: String) -> Result<()> {
                     GeneralsIoSignal::Event(event) => {
                         let name = event.name();
                         if name == "error_set_username" || name == "gio_error" {
-                            return event.into_result().map(|_| ());
+                            return event.into_result().map(|_| ()).into_diagnostic();
                         }
                     }
                     GeneralsIoSignal::Disconnected { .. } => {
