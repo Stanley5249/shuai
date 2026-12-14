@@ -49,7 +49,7 @@ turso = { version = "0.8", default-features = false }
 
 # Test support
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
-tokio-tungstenite = "0.30"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.clippy]
 allow_attributes = "warn"
