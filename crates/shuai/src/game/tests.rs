@@ -427,12 +427,15 @@ fn replay_live_trace(name: &str, trace: &str) {
     let mut updates = 0;
     for line in trace.lines() {
         let line: Value = serde_json::from_str(line).unwrap();
-        let Some(packet) = line["entry"].get("in") else {
+        let Some(packet) = line["entry"]
+            .get("server_event")
+            .or_else(|| line["entry"].get("in"))
+        else {
             continue;
         };
         let client = line["client"].as_str().unwrap().to_owned();
         let event = match DynEvent::new(packet.to_string(), None).into() {
-            GeneralsIoSignal::Event(event) => event,
+            GeneralsIoMessage::Event(event) => event,
             other => panic!("{name}: {packet} decoded as {other:?}"),
         };
         match event {

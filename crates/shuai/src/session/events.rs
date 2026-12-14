@@ -6,7 +6,7 @@ use thiserror::Error;
 
 /// A connection failure observed while waiting for an event.
 #[derive(Debug, Error, Diagnostic)]
-pub enum SignalError {
+pub enum SessionConnectionError {
     /// The namespace or the connection ended.
     #[error("connection closed")]
     #[diagnostic(code(shuai::session::disconnected))]
@@ -25,7 +25,7 @@ pub enum SignalError {
     },
 }
 
-/// Returns the next known event, applying the shared signal policy.
+/// Returns the next known event, applying the shared message policy.
 ///
 /// Cancel safe: the only suspend point is the channel receive.
 ///
@@ -33,22 +33,22 @@ pub enum SignalError {
 /// Returns an error when the connection or the match state can no longer be trusted.
 pub async fn next_event(rx: &mut SocketReceiver) -> Result<GeneralsIoEvent> {
     loop {
-        if let Some(event) = admit_signal(next_signal(rx).await)? {
+        if let Some(event) = handle_message(next_message(rx).await)? {
             tracing::trace!(event.name = event.name(), "received event");
             return Ok(event);
         }
     }
 }
 
-/// Discards every event already received, applying the shared signal policy.
+/// Discards every event already received, applying the shared message policy.
 pub(super) fn discard_received_events(rx: &mut SocketReceiver) -> Result<()> {
     loop {
         match rx.try_recv() {
-            Ok(signal) => log_discarded(admit_signal(signal.into())?),
+            Ok(message) => log_discarded(handle_message(message.into())?),
             Err(TryRecvError::Empty) => return Ok(()),
             Err(TryRecvError::Disconnected) => {
                 let cause = rx.terminal_error();
-                return Err(SignalError::Disconnected { cause }.into());
+                return Err(SessionConnectionError::Disconnected { cause }.into());
             }
         }
     }
@@ -65,19 +65,19 @@ pub(super) fn log_discarded(event: Option<GeneralsIoEvent>) {
     }
 }
 
-/// Decides what one signal means for every phase.
+/// Decides what one message means for every phase.
 ///
 /// Unknown events and malformed events without critical meaning are logged and
 /// skipped. So are advisory events such as `moderation_warning` and `warn_popup`,
 /// because none changes the connection or the match. Disconnects, server error events,
 /// and malformed critical events are errors.
-fn admit_signal(signal: GeneralsIoSignal) -> Result<Option<GeneralsIoEvent>> {
-    match signal {
-        GeneralsIoSignal::Connected => {
+fn handle_message(message: GeneralsIoMessage) -> Result<Option<GeneralsIoEvent>> {
+    match message {
+        GeneralsIoMessage::Connected => {
             tracing::debug!("namespace connected");
             Ok(None)
         }
-        GeneralsIoSignal::Event(
+        GeneralsIoMessage::Event(
             event @ (GeneralsIoEvent::ModerationWarning(_)
             | GeneralsIoEvent::DisableStayParty(_)
             | GeneralsIoEvent::AfkWarning(_)),
@@ -85,26 +85,28 @@ fn admit_signal(signal: GeneralsIoSignal) -> Result<Option<GeneralsIoEvent>> {
             tracing::warn!(event.name = event.name(), "received advisory event");
             Ok(None)
         }
-        GeneralsIoSignal::Event(GeneralsIoEvent::WarnPopup(Event { payload, .. })) => {
+        GeneralsIoMessage::Event(GeneralsIoEvent::WarnPopup(Event { payload, .. })) => {
             tracing::warn!(message = payload.warn_message, "received server warning");
             Ok(None)
         }
-        GeneralsIoSignal::Event(event) => event.into_result().map(Some).into_diagnostic(),
-        GeneralsIoSignal::UnknownEvent { name, payload } => {
+        GeneralsIoMessage::Event(event) => event.into_result().map(Some).into_diagnostic(),
+        GeneralsIoMessage::UnknownEvent { name, payload } => {
             tracing::warn!(event.name = %name, %payload, "received unknown event");
             Ok(None)
         }
-        GeneralsIoSignal::MalformedEvent(error) if is_critical_event(&error.name) => {
+        GeneralsIoMessage::MalformedEvent(error) if is_critical_event(&error.name) => {
             Err(error).into_diagnostic()
         }
-        GeneralsIoSignal::MalformedEvent(error) => {
+        GeneralsIoMessage::MalformedEvent(error) => {
             tracing::warn!(event.name = %error.name, error = %error.source, "skipped malformed event");
             Ok(None)
         }
-        GeneralsIoSignal::ConnectRejected { message } => {
-            Err(SignalError::ConnectRejected { message }.into())
+        GeneralsIoMessage::ConnectRejected { message } => {
+            Err(SessionConnectionError::ConnectRejected { message }.into())
         }
-        GeneralsIoSignal::Disconnected { cause } => Err(SignalError::Disconnected { cause }.into()),
+        GeneralsIoMessage::Disconnected { cause } => {
+            Err(SessionConnectionError::Disconnected { cause }.into())
+        }
     }
 }
 
@@ -133,7 +135,7 @@ mod tests {
     use super::*;
 
     fn admit(payload: &str) -> Result<Option<GeneralsIoEvent>> {
-        admit_signal(DynEvent::new(payload.to_owned(), None).into())
+        handle_message(DynEvent::new(payload.to_owned(), None).into())
     }
 
     #[test]
@@ -172,26 +174,26 @@ mod tests {
     #[test]
     fn connection_outcomes_keep_their_type() {
         assert!(matches!(
-            admit_signal(GeneralsIoSignal::Connected),
+            handle_message(GeneralsIoMessage::Connected),
             Ok(None)
         ));
-        let disconnected = admit_signal(GeneralsIoSignal::Disconnected {
+        let disconnected = handle_message(GeneralsIoMessage::Disconnected {
             cause: Some(TerminalError::HeartbeatTimeout),
         })
         .unwrap_err();
         assert!(matches!(
             disconnected.downcast_ref(),
-            Some(SignalError::Disconnected {
+            Some(SessionConnectionError::Disconnected {
                 cause: Some(TerminalError::HeartbeatTimeout)
             })
         ));
-        let rejected = admit_signal(GeneralsIoSignal::ConnectRejected {
+        let rejected = handle_message(GeneralsIoMessage::ConnectRejected {
             message: "no".to_owned(),
         })
         .unwrap_err();
         assert!(matches!(
             rejected.downcast_ref(),
-            Some(SignalError::ConnectRejected { .. })
+            Some(SessionConnectionError::ConnectRejected { .. })
         ));
     }
 }

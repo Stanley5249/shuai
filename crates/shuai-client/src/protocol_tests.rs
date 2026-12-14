@@ -333,7 +333,7 @@ fn stars_and_rank_carry_mode_keyed_objects() {
 }
 
 #[test]
-fn incoming_party_redaction_and_listing_shapes_match_consumers() {
+fn server_party_redaction_and_listing_shapes_match_consumers() {
     let joined: JoinedParty = event_from_json(r#"["joined_party","p",true]"#).unwrap();
     assert!(joined.is_host);
     let party: PartyUpdate = event_from_json(r#"["party_update",{"party_id":"p","host_username":"u","members":[{"username":"u","isHost":true}]}]"#).unwrap();

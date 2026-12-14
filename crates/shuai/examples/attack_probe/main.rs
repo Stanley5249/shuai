@@ -98,14 +98,14 @@ async fn register(username: String) -> Result<()> {
         // The answer is an `error_set_username` event, whose empty message means success.
         let answer = tokio::time::timeout(REGISTER_WAIT, async {
             loop {
-                match next_signal(&mut rx).await {
-                    GeneralsIoSignal::Event(event) => {
+                match next_message(&mut rx).await {
+                    GeneralsIoMessage::Event(event) => {
                         let name = event.name();
                         if name == "error_set_username" || name == "gio_error" {
                             return event.into_result().map(|_| ()).into_diagnostic();
                         }
                     }
-                    GeneralsIoSignal::Disconnected { .. } => {
+                    GeneralsIoMessage::Disconnected { .. } => {
                         return Err(miette!("connection closed"));
                     }
                     _ => {}

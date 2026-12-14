@@ -374,7 +374,7 @@ async fn server_disconnect_in_queue_is_an_error_and_does_not_hang() {
     let error = h.finish(&[]).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref(),
-        Some(SignalError::Disconnected { cause: None })
+        Some(SessionConnectionError::Disconnected { cause: None })
     ));
 }
 
@@ -386,12 +386,12 @@ async fn transport_loss_in_queue_reports_its_cause() {
     let error = h.finish(&[]).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref(),
-        Some(SignalError::Disconnected { cause: Some(_) })
+        Some(SessionConnectionError::Disconnected { cause: Some(_) })
     ));
 }
 
 #[tokio::test]
-async fn signal_policy_error_in_queue_cleans_up() {
+async fn message_policy_error_in_queue_cleans_up() {
     let mut h = Harness::start(fixed()).await;
     h.server.expect_private_join().await;
     h.server.send(&json!(["game_start", {"playerIndex": "x"}]));

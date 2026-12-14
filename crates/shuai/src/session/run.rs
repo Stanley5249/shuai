@@ -12,7 +12,7 @@ use url::Url;
 
 use super::context::MatchContext;
 use super::error::{LifecycleError, MatchError};
-use super::events::{SignalError, discard_received_events, log_discarded, next_event};
+use super::events::{SessionConnectionError, discard_received_events, log_discarded, next_event};
 use super::room::{QueueMode, random_room_id};
 use super::surrender::SurrenderOnce;
 
@@ -530,7 +530,7 @@ impl Session {
             .map_err(|_| Report::new(LifecycleError::CleanupTimedOut))?;
         match rx.terminal_error() {
             Some(cause) if !reported => {
-                Err(SignalError::Disconnected { cause: Some(cause) }.into())
+                Err(SessionConnectionError::Disconnected { cause: Some(cause) }.into())
             }
             _ => Ok(()),
         }

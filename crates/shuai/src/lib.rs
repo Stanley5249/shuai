@@ -16,7 +16,7 @@ pub mod prelude {
     #[cfg(feature = "opening")]
     pub use crate::opening::{OpeningConfig, play_opening, play_opening_with};
     pub use crate::session::{
-        LifecycleError, MatchContext, MatchError, QueueMode, Session, SignalError, SurrenderOnce,
-        cancel_on_ctrl_c, next_event,
+        LifecycleError, MatchContext, MatchError, QueueMode, Session, SessionConnectionError,
+        SurrenderOnce, cancel_on_ctrl_c, next_event,
     };
 }

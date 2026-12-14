@@ -76,36 +76,36 @@ impl Probe {
     }
 
     pub(crate) fn record_command(&mut self, command: &str, arguments: &Value) -> Result<()> {
-        self.record(&json!({"out": command, "args": arguments}))
+        self.record(&json!({"client_event": command, "args": arguments}))
     }
 
-    /// Receives one signal, records it, and applies game events to the state.
+    /// Receives one packet, records it, and applies game events to the state.
     pub(crate) async fn receive(&mut self) -> Result<Option<GeneralsIoEvent>> {
-        let signal = self
+        let packet = self
             .rx
             .recv()
             .await
             .ok_or_else(|| miette!("{} connection closed", self.label))?;
-        let ServerPacket::Event(event) = signal else {
-            self.record(&json!({"signal": packet_label(&signal)}))?;
+        let ServerPacket::Event(event) = packet else {
+            self.record(&json!({"server_packet": packet_label(&packet)}))?;
             return Ok(None);
         };
         let payload = event.payload.clone();
         let raw: Value = serde_json::from_str(&payload).into_diagnostic()?;
-        self.record(&json!({"in": raw}))?;
-        match GeneralsIoSignal::from(event) {
-            GeneralsIoSignal::Event(GeneralsIoEvent::GameStart(Event { payload, .. })) => {
+        self.record(&json!({"server_event": raw}))?;
+        match GeneralsIoMessage::from(event) {
+            GeneralsIoMessage::Event(GeneralsIoEvent::GameStart(Event { payload, .. })) => {
                 self.state = GameState::default();
                 self.state.start(payload.data).into_diagnostic()?;
                 self.next_attack_index = 1;
                 Ok(None)
             }
-            GeneralsIoSignal::Event(GeneralsIoEvent::GameUpdate(Event { payload, .. })) => {
+            GeneralsIoMessage::Event(GeneralsIoEvent::GameUpdate(Event { payload, .. })) => {
                 self.state.update(payload.data).into_diagnostic()?;
                 Ok(None)
             }
-            GeneralsIoSignal::Event(event) => Ok(Some(event)),
-            GeneralsIoSignal::MalformedEvent(error) => {
+            GeneralsIoMessage::Event(event) => Ok(Some(event)),
+            GeneralsIoMessage::MalformedEvent(error) => {
                 self.record(&json!({"malformed": error.name, "error": error.source.to_string()}))?;
                 Ok(None)
             }

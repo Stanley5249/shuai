@@ -21,7 +21,7 @@ pub(super) struct Tile {
 pub(super) struct Progress<T> {
     /// The turn the update reports.
     pub(super) turn: i64,
-    /// The inbound attack index, which may be absent or `-1`.
+    /// The server attack index, which may be absent or `-1`.
     pub(super) attack_index: Option<i64>,
     /// Reads a tile from the reconstructed map.
     pub(super) tile: T,
@@ -34,7 +34,7 @@ pub(super) struct PlannedAttack {
     pub(super) from: usize,
     /// The destination tile.
     pub(super) to: usize,
-    /// The outbound index, unique within the match.
+    /// The client index, unique within the match.
     pub(super) attack_index: i32,
 }
 
@@ -45,7 +45,7 @@ pub(super) enum Deviation {
     MoveFailed,
     /// The index has not reached the move within the stall bound.
     IndexStalled,
-    /// The inbound index is beyond anything submitted, so its meaning is unknown.
+    /// The server index is beyond anything submitted, so its meaning is unknown.
     UnexplainedIndex,
     /// The next move's source is not owned.
     SourceLost,

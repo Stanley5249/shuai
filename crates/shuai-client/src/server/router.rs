@@ -163,16 +163,16 @@ pub struct MalformedEvent {
     pub source: EventError,
 }
 
-/// One inbound signal with connection and decoding outcomes kept distinct.
+/// One message from the receiver with connection and decoding outcomes kept distinct.
 ///
-/// [`SocketReceiver::listen`] drops connection signals and reports unknown names
+/// [`SocketReceiver::listen`] drops connection notifications and reports unknown names
 /// as decoding errors, so lifecycle code reads this type instead.
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
     reason = "a short-lived return value, matched at once, so boxing every event gains nothing"
 )]
-pub enum GeneralsIoSignal {
+pub enum GeneralsIoMessage {
     /// The server confirmed the namespace connection.
     Connected,
     /// A known event with a valid payload.
@@ -199,7 +199,7 @@ pub enum GeneralsIoSignal {
     },
 }
 
-impl From<DynEvent> for GeneralsIoSignal {
+impl From<DynEvent> for GeneralsIoMessage {
     fn from(event: DynEvent) -> Self {
         let payload = event.payload.clone();
         match GeneralsIoEvent::try_from(event) {
@@ -222,21 +222,21 @@ fn wire_event_name(payload: &str) -> Option<String> {
     Some(arguments.first()?.as_str()?.to_owned())
 }
 
-/// Receives the next signal from the connection.
+/// Receives the next message from the connection.
 ///
 /// Cancel safe: the only suspend point is the channel receive. The end of the
-/// receiver is reported as [`GeneralsIoSignal::Disconnected`], which is terminal
+/// receiver is reported as [`GeneralsIoMessage::Disconnected`], which is terminal
 /// for the connection.
-pub async fn next_signal(rx: &mut SocketReceiver) -> GeneralsIoSignal {
+pub async fn next_message(rx: &mut SocketReceiver) -> GeneralsIoMessage {
     match rx.recv().await {
         Some(packet) => packet.into(),
-        None => GeneralsIoSignal::Disconnected {
+        None => GeneralsIoMessage::Disconnected {
             cause: rx.terminal_error(),
         },
     }
 }
 
-impl From<ServerPacket> for GeneralsIoSignal {
+impl From<ServerPacket> for GeneralsIoMessage {
     fn from(packet: ServerPacket) -> Self {
         match packet {
             ServerPacket::Connect(_) => Self::Connected,
@@ -253,7 +253,7 @@ impl From<ServerPacket> for GeneralsIoSignal {
 mod tests {
     use super::*;
 
-    fn decode(payload: &str) -> GeneralsIoSignal {
+    fn decode(payload: &str) -> GeneralsIoMessage {
         DynEvent::new(payload.to_owned(), None).into()
     }
 
@@ -261,13 +261,13 @@ mod tests {
     fn known_event_with_valid_payload_decodes() {
         assert!(matches!(
             decode(r#"["game_over"]"#),
-            GeneralsIoSignal::Event(GeneralsIoEvent::GameOver(_))
+            GeneralsIoMessage::Event(GeneralsIoEvent::GameOver(_))
         ));
     }
 
     #[test]
     fn unknown_name_keeps_its_raw_payload() {
-        let GeneralsIoSignal::UnknownEvent { name, payload } = decode(r#"["brand_new",1]"#) else {
+        let GeneralsIoMessage::UnknownEvent { name, payload } = decode(r#"["brand_new",1]"#) else {
             panic!("expected an unknown event");
         };
         assert_eq!(name, "brand_new");
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn known_name_with_bad_payload_is_malformed_not_unknown() {
-        let GeneralsIoSignal::MalformedEvent(error) = decode(r#"["game_update",{"turn":"x"}]"#)
+        let GeneralsIoMessage::MalformedEvent(error) = decode(r#"["game_update",{"turn":"x"}]"#)
         else {
             panic!("expected a malformed event");
         };
@@ -294,7 +294,7 @@ mod tests {
     }
 
     fn decoded_event(payload: &str) -> GeneralsIoEvent {
-        let GeneralsIoSignal::Event(event) = decode(payload) else {
+        let GeneralsIoMessage::Event(event) = decode(payload) else {
             panic!("expected a known event");
         };
         event
@@ -323,7 +323,7 @@ mod tests {
     fn nameless_packet_is_malformed() {
         assert!(matches!(
             decode("[]"),
-            GeneralsIoSignal::MalformedEvent(MalformedEvent { name, .. }) if name.is_empty()
+            GeneralsIoMessage::MalformedEvent(MalformedEvent { name, .. }) if name.is_empty()
         ));
     }
 }

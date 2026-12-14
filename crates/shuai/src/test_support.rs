@@ -20,7 +20,7 @@ const DROP_TRANSPORT: &str = "drop transport";
 pub struct FakeServer {
     pub url: Url,
     transcript: mpsc::UnboundedReceiver<Command>,
-    outgoing: mpsc::UnboundedSender<String>,
+    server_tx: mpsc::UnboundedSender<String>,
     task: JoinHandle<()>,
 }
 
@@ -77,35 +77,35 @@ impl FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let (transcript_tx, transcript) = mpsc::unbounded_channel();
-        let (outgoing, outgoing_rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(serve(listener, username_ack, transcript_tx, outgoing_rx));
+        let (server_tx, server_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(serve(listener, username_ack, transcript_tx, server_rx));
         Self {
             url,
             transcript,
-            outgoing,
+            server_tx,
             task,
         }
     }
 
     /// Sends a Socket.IO event, given its complete JSON array.
     pub fn send(&self, event: &Value) {
-        self.outgoing.send(format!("42{event}")).unwrap();
+        self.server_tx.send(format!("42{event}")).unwrap();
     }
 
     /// Acknowledges a username request.
     pub fn acknowledge_username(&self, id: &str, username: Option<&str>) {
         let answer = json!([username]);
-        self.outgoing.send(format!("43{id}{answer}")).unwrap();
+        self.server_tx.send(format!("43{id}{answer}")).unwrap();
     }
 
     /// Sends a server-initiated namespace disconnect.
     pub fn disconnect_client(&self) {
-        self.outgoing.send("41".to_owned()).unwrap();
+        self.server_tx.send("41".to_owned()).unwrap();
     }
 
     /// Drops the connection after the frames already queued, like a lost network.
     pub fn drop_transport(&self) {
-        self.outgoing.send(DROP_TRANSPORT.to_owned()).unwrap();
+        self.server_tx.send(DROP_TRANSPORT.to_owned()).unwrap();
     }
 
     /// Requires `name` to be the very next client command and returns its arguments.
@@ -193,7 +193,7 @@ async fn serve(
     listener: TcpListener,
     username_ack: Option<String>,
     transcript: mpsc::UnboundedSender<Command>,
-    mut outgoing: mpsc::UnboundedReceiver<String>,
+    mut server_rx: mpsc::UnboundedReceiver<String>,
 ) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
@@ -210,7 +210,7 @@ async fn serve(
     let mut connected = false;
     loop {
         tokio::select! {
-            frame = outgoing.recv(), if writable && connected => {
+            frame = server_rx.recv(), if writable && connected => {
                 let Some(frame) = frame else {
                     writable = false;
                     continue;
