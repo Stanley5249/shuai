@@ -25,9 +25,9 @@ Reconstruction follows selected successors with bounded vertex visits and checks
 `crates/shuai-cpsat/src/opening/tests.rs` contains independent tiny-case enumeration and regression tests for reverse-edge traversal, disconnected cycles, vertex mapping, parameter validation, hints, and heuristic modes. Run these offline checks and examples from the workspace root:
 
 ```sh
-cargo test --locked -p shuai-cpsat --lib
-cargo run --locked -p shuai-cpsat --example opening
-cargo run --locked -p shuai-cpsat --example opening_grid -- 1
+cargo test -p shuai-cpsat --lib
+cargo run -p shuai-cpsat --example opening
+cargo run -p shuai-cpsat --example opening_grid -- 1
 ```
 
 The `opening` example solves a small branch problem. The grid example runs the same fixture three times; its argument selects the budget in seconds. Reported incumbents prove feasibility, while only an optimal outcome proves optimality. Larger bidirectional models can need more search time. Performance depends on the solver build, configuration, and host; the examples provide repeatable inputs rather than guaranteed timings.

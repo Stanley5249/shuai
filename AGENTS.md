@@ -1,6 +1,6 @@
 ## Project
 
-A generals.io bot, unaffiliated with generals.io. The README lists the crates.
+A generals.io bot, unaffiliated with generals.io.
 
 ## Build & Test
 
