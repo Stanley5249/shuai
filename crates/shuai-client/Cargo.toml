@@ -9,7 +9,7 @@ keywords = ["bot", "game", "generals", "generals-io", "socketio"]
 categories = ["api-bindings", "games"]
 
 [dependencies]
-miette = { workspace = true, features = ["fancy"] }
+bytestring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sioc.workspace = true

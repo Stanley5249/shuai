@@ -11,12 +11,20 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
 shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
+shuai-cpsat = { path = "./crates/shuai-cpsat", version = "0.1.0" }
 
-# Socket.IO client
-sioc = "0.5"
+# Socket.IO client, from Git until sioc 0.6 is on crates.io
+sioc = { git = "https://github.com/Stanley5249/sioc-rs", branch = "dev" }
 
 # Async runtime
-tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread", "signal"] }
+tokio = { version = "1", default-features = false, features = [
+  "macros",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tokio-util = { version = "0.7", default-features = false }
 url = "2"
 
 # Serialization
@@ -34,6 +42,14 @@ tracing-subscriber = "0.3"
 
 # Utilities
 fastrand = "2"
+
+# Live test accounts
+getrandom = "0.4"
+turso = { version = "0.8", default-features = false }
+
+# Test support
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [workspace.lints.clippy]
 allow_attributes = "warn"
