@@ -622,9 +622,16 @@ pub struct ServerDown {
 
 // Errors
 
+fn detail(message: Option<&str>) -> String {
+    match message {
+        Some(text) if !text.is_empty() => format!(": {text}"),
+        _ => String::new(),
+    }
+}
+
 /// Supplies the result handled by the username dialog's error listener.
 #[derive(Debug, Error, EventType, DeserializePayload)]
-#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("set username failed"))]
+#[error("set username failed{}", detail(.message.as_deref()))]
 pub struct ErrorSetUsername {
     pub message: Option<String>,
 }
@@ -641,14 +648,14 @@ pub struct ErrorQueueFull;
 
 /// Reports a queue ban, including any supplied browser-facing message.
 #[derive(Debug, Error, EventType, DeserializePayload)]
-#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("temporarily banned"))]
+#[error("temporarily banned{}", detail(.message.as_deref()))]
 pub struct ErrorBanned {
     pub message: Option<String>,
 }
 
 /// Reports a kick, including any supplied browser-facing message.
 #[derive(Debug, Error, EventType, DeserializePayload)]
-#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("kicked from game or queue"))]
+#[error("kicked from game or queue{}", detail(.message.as_deref()))]
 pub struct ErrorKicked {
     pub message: Option<String>,
 }
@@ -662,7 +669,7 @@ pub struct GioError {
 
 /// Reports a failed queue join.
 #[derive(Debug, Error, EventType, DeserializePayload)]
-#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("unable to join queue"))]
+#[error("unable to join queue{}", detail(.message.as_deref()))]
 pub struct ErrorJoinQueue {
     pub message: Option<String>,
 }
@@ -674,7 +681,7 @@ pub struct ModerationWarning;
 
 /// Supplies the message displayed after a failed party join.
 #[derive(Debug, Error, EventType, DeserializePayload)]
-#[error("{}", .message.as_deref().filter(|s| !s.is_empty()).unwrap_or("party join error"))]
+#[error("party join error{}", detail(.message.as_deref()))]
 pub struct PartyJoinError {
     pub message: Option<String>,
 }

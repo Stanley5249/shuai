@@ -315,8 +315,16 @@ mod tests {
         let error = decoded_event(r#"["error_set_username","taken"]"#)
             .into_result()
             .unwrap_err();
-        assert_eq!(error.to_string(), "taken");
+        assert_eq!(error.to_string(), "set username failed: taken");
         assert!(matches!(error, ServerError::SetUsername(_)));
+    }
+
+    #[test]
+    fn a_ban_without_a_reason_still_identifies_the_rejection() {
+        for payload in [r#"["error_banned",null]"#, r#"["error_banned",""]"#] {
+            let error = decoded_event(payload).into_result().unwrap_err();
+            assert_eq!(error.to_string(), "temporarily banned");
+        }
     }
 
     #[test]
