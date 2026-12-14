@@ -30,22 +30,26 @@ A lost connection ends the session. Restart the bot to join again. If you deploy
 
 Pass an async function to `Session::run`. Shuai calls it once per match with a `MatchContext`. Your function reads server events and sends moves. The session handles joining and leaving rooms.
 
-Start with [`play_idle`](crates/shuai/examples/live_match/room.rs), which waits for the match to end or the session to stop. The [Shuai executable](crates/shuai/src/main.rs) shows how to run a strategy.
+The [idle bot](crates/shuai/examples/live_match/room.rs) waits for the match to end or the session to stop. The [bot entry point](crates/shuai/src/main.rs) shows how to pass a strategy to the session.
 
-To reuse the session and [game state](docs/game-spec.md) without the opening solver, run this in your Rust project.
+To reuse the session and game state without OR-Tools, disable the default features.
 
 ```sh
 cargo add --git https://github.com/Stanley5249/shuai shuai --no-default-features
 ```
 
-If you only need typed [generals.io events and commands](docs/protocol/README.md), use `shuai-client` on its own. Neither option requires OR-Tools.
+For typed events and commands alone, use `shuai-client`. It also works without OR-Tools.
 
 ```sh
 cargo add --git https://github.com/Stanley5249/shuai shuai-client
 ```
 
-See [Contributing](CONTRIBUTING.md) for development setup and tests.
+## Resources
+
+- [Game state](docs/game-spec.md)
+- [Protocol reference](docs/protocol/README.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 
-[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+MIT OR Apache-2.0.

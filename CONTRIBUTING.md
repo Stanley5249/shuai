@@ -1,6 +1,10 @@
 # Contributing
 
-Start with the [build requirements](README.md#try-the-solver-offline). Install [just](https://just.systems/man/en/packages.html), [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) and [Bun](https://bun.sh/docs/installation). Bun runs Oxfmt for documentation and configuration files.
+For the full workspace, follow the [solver build requirements](README.md#try-the-solver-offline).
+
+- Run project commands with [just](https://just.systems/man/en/packages.html).
+- Formatting uses [Bun](https://bun.sh/docs/installation) to run Oxfmt.
+- Workspace tests use [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/).
 
 ## Check a change
 
@@ -17,6 +21,8 @@ To investigate an intermittent failure, run `just test-targets --stress-count 10
 
 ## Changing the bot
 
-Read the [design](docs/design.md) for how sessions, gameplay and the solver share work. See the [decisions](docs/decisions.md) for the trade-offs. When changing the protocol, check the [event index](docs/protocol/README.md) and keep the server's wire names intact.
+Read the [design](docs/design.md) for session and gameplay ownership. The [decisions](docs/decisions.md) explain the trade-offs.
+
+For protocol changes, check the [event index](docs/protocol/README.md) and preserve wire names.
 
 `just ci` needs no live account. Run `just live-match` only when you intend to play on the production server. It runs Shuai against an idle bot in a private room. Never commit `user/`. Remove user IDs from logs before sharing them.

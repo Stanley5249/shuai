@@ -4,9 +4,9 @@
 
 A generals.io bot, unaffiliated with generals.io.
 
-## Build & Test
+## Build and test
 
-Use the root `justfile` for recurring commands. Run `just fmt` before committing, `just check` for the fast gate, and `just ci` for complete validation, including all workspace targets, doctests, and API documentation. Tests run through `cargo-nextest`. Use `just test-targets --stress-count 10` to look for flakes, and do not enable retries, because they would hide them.
+Use the root `justfile`. Run `just fmt` before committing, `just check` for a quick check and `just ci` for full validation. Investigate intermittent failures with `just test-targets --stress-count 10`. Keep retries off so you can see each failure.
 
 ## Running
 
@@ -33,27 +33,25 @@ Each change writes a JSON snapshot to `user/backups/`. They are local, so they d
 3. Run `just probe check-accounts`.
 4. Before registering anything, compare with the other snapshots, because a new ID cannot recover a name already registered. If an ID exists only in another snapshot, combine them by hand into one JSON file in the same format, keeping every ID and resolving any conflict. Move the restored database aside too, and import the combined file, because import refuses a store that has entries.
 
-See `docs/design.md` for ownership, `docs/decisions.md` for rationale and `docs/protocol/attack-queue.md` for the evidence behind attack handling.
-
 ## Dependencies
 
 Use `cargo add -p <member> <crate>`. All deps go through `[workspace.dependencies]`.
 
-## Code Style
+## Code style
+
+- Follow the [design guide](docs/design.md) for ownership and terminology.
+- Check [past decisions](docs/decisions.md) before revisiting a design choice.
+- Read the [attack queue evidence](docs/protocol/attack-queue.md) before changing attack handling.
 
 Re-export public surface through `prelude`, excluding `Result` and `Error` aliases. Import those by explicit path.
 
-Name protocol types and channel ends after the sender (client or server). Use message for a receiver outcome, event for an application event and packet for Socket.IO framing. Keep wire names intact. Use the vocabulary in `docs/design.md`.
+Name protocol types and channel ends after the sender (client or server). Use message for a receiver outcome, event for an application event and packet for Socket.IO framing. Keep wire names intact.
 
 Descriptive names over abbreviations: `packet` and `event`, not `pkt` and `evt`. Single letters are fine for short-lived bindings.
 
-## Writing Style
+## Documentation
 
-Minimal and concise. Plain English transitions over punctuation. ASCII punctuation only.
-
-## Docstrings
-
-Third-person declarative. Doctests must compile and run.
+Use ASCII punctuation in project documentation. Write doc comments in the third person. Doctests must compile and run.
 
 ## Comments
 
