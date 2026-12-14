@@ -13,7 +13,7 @@ The real bot played 3 complete matches in a row on one connection: it solved wit
 | **O** | Observed live from the production server. |
 | **U** | Unknown. |
 
-Source: `https://generals.io/generals-main-prod-v31.4.6-df40179d.js`, SHA-256 `558140f5d7b4f7475933c48bec1978ab174909b020caf33d91260dd4ee99251e`, fetched 2026-11-07. Bracketed numbers are zero-based code-unit offsets into that file. This release is newer than 31.4.4, which the [protocol ledger](../../.agents/skills/generals-protocol/references/ground-truth.md) audited, and only the code cited here was re-read. The bundle holds two copies of the simulation; offsets refer to the prototype-style copy unless noted.
+Source: `https://generals.io/generals-main-prod-v31.4.6-df40179d.js`, SHA-256 `558140f5d7b4f7475933c48bec1978ab174909b020caf33d91260dd4ee99251e`, fetched 2026-11-07. Bracketed numbers are zero-based code-unit offsets into that file. This release is newer than 31.4.4, which the [protocol ledger](evidence.md) audited, and only the code cited here was re-read. The bundle holds two copies of the simulation; offsets refer to the prototype-style copy unless noted.
 
 ## Findings
 
@@ -22,7 +22,7 @@ Source: `https://generals.io/generals-main-prod-v31.4.6-df40179d.js`, SHA-256 `5
 | Finding | Level | Source |
 | --- | --- | --- |
 | The queue is FIFO and server-side. Moves sent in one burst ran in order, one per tick. | **O**, L | `bufferAttack` [1327380] |
-| The browser also keeps a display-only list, and drops entries with `attackIndex <= inbound attackIndex`. It does not resend them. | B | `UPDATE_ATTACK_INDEX` [475851] |
+| The browser also keeps a display-only list, and drops entries with `attackIndex <= server attackIndex`. It does not resend them. | B | `UPDATE_ATTACK_INDEX` [475851] |
 | Each tick takes entries from the front until one is valid, so one valid move runs per tick and invalid moves are discarded in that same tick. In `invalid`, the index went `1 -> 3` and the third move ran in that tick. | **O**, L | `getPlayerMovesPriorityV2` [1213175] |
 | A move is valid only if the player is alive, owns the source, the source has more than 1 army (with a teammate exception), and the map allows the move. | L | `checkAttackValid` [1328802] |
 | No capacity limit or expiry was found in the code read. | L | absence in the code read, not proof |
@@ -32,9 +32,9 @@ Source: `https://generals.io/generals-main-prod-v31.4.6-df40179d.js`, SHA-256 `5
 
 | Finding | Level | Source |
 | --- | --- | --- |
-| The client assigns the outbound index. The browser counter starts at 1 and increments per submitted attack. | B | `useState(1)` and `ADD_ATTACK` [480800] |
-| The inbound `attackIndex` starts at 0 and becomes `max(previous, index)` whenever an entry is taken from the queue, **whether or not the move is valid**. In `gaps`, indices 10, 30, 20, 0 reported 10, 30, 30, 30, and all four moves ran. | **O**, L | `checkAttackValidAndIncrementAttackIndex` [1329160], [1273081] |
-| So the inbound index means "taken from the queue up to here". It does not prove the move succeeded. In `early`, three moves with too few armies reported index 3 and moved nothing, so they are discarded rather than deferred. | **O** | deduction from the two above |
+| The client assigns the client index. The browser counter starts at 1 and increments per submitted attack. | B | `useState(1)` and `ADD_ATTACK` [480800] |
+| The server `attackIndex` starts at 0 and becomes `max(previous, index)` whenever an entry is taken from the queue, **whether or not the move is valid**. In `gaps`, indices 10, 30, 20, 0 reported 10, 30, 30, 30, and all four moves ran. | **O**, L | `checkAttackValidAndIncrementAttackIndex` [1329160], [1273081] |
+| So the server index means "taken from the queue up to here". It does not prove the move succeeded. In `early`, three moves with too few armies reported index 3 and moved nothing, so they are discarded rather than deferred. | **O** | deduction from the two above |
 | Every update for a player carries that player's index. | **O**, L | `sendGameUpdate` [1321111] |
 | The Rust type also allows absent and `-1`. No live update sent either. | **O** for these games | see `GameUpdateData` |
 
@@ -141,5 +141,7 @@ just live-match 3
 | `speed` | Update cadence at double speed |
 
 ## Fixtures
+
+The probe writes `client_event`, `server_event` and `server_packet`. Older captures use `out`, `in` and `signal`, respectively.
 
 [`crates/shuai/src/game/fixtures/live/`](../../crates/shuai/src/game/fixtures/live) holds the probe captures, level O, and a test decodes every packet and rebuilds `GameState` from them. [`crates/shuai/src/opening/fixtures/`](../../crates/shuai/src/opening/fixtures) holds replayable decisions for `Execution`, labelled by evidence level: `live_moves_prove_in_the_next_update` uses real values, and the rest are derived from the findings above. There is no preemption fixture, because Opening never preempts: with one move in flight, nothing is queued to preempt.

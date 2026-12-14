@@ -16,7 +16,7 @@ Preserve raw bytes and hashes. JavaScript string offsets are UTF-16 code units, 
 
 `socket.emit(name, a, b, callback)` usually sends `a` and `b` while registering the final function as an acknowledgement callback. Verify that behavior in the bundled Socket.IO implementation. Trace its callback parameters into state and UI to recover response objects. Timeout/promise wrappers may insert local errors.
 
-Trace incoming handler arguments through actions and reducers to their final consumers. A handler accepting a parameter does not prove the server always sends it. Truthiness and default expressions leave type/nullability questions. Local-game producers provide useful examples, labeled separately from network observations. Trace all call sites before claiming an exhaustive variant set.
+Trace server event arguments through actions and reducers to their final consumers. A handler accepting a parameter does not prove the server always sends it. Truthiness and default expressions leave type/nullability questions. Local-game producers provide useful examples, labeled separately from network observations. Trace all call sites before claiming an exhaustive variant set.
 
 ```text
 WebSocket or polling
@@ -31,16 +31,3 @@ A `42` text prefix can represent an Engine.IO message containing a Socket.IO eve
 ## Runtime inspection
 
 Use loaded resource URLs and passive network observations first. A socket may live in a module closure even when `window.io` is absent. Follow source-proven global bindings or available debugger facilities rather than executing the bundle outside the browser, where initialization could connect or mutate state. Read endpoint/namespace metadata without exposing credentials. Explain and seek approval for hooks that change methods, listeners, or timing.
-
-## Verified JS1 trace
-
-The ledger owns JS1's URL and hash. These zero-based UTF-16 offsets apply only to that build; rediscover aliases and module IDs for new builds.
-
-- Module `8007` spans `[2266763, 2267866)` and exports `io`, `connect`, `Socket`, and `Manager`. Its lookup returns `c.socket(n.path,e)`.
-- Application module `4080` spans `[68394, 102789)`. Around 75500, `var u=n(8007).io` imports the factory. Around 79116, `u(Z[it],...)` creates candidates in `rt`. The preceding hostname switch chooses endpoints.
-- At 79475 and 80690, selection assigns `At=rt[...]` and `n.g.socket=At`.
-- At 81422, `At.emit("get_username",I,function(t){...})` registers an ack.
-- Socket class module `6214` spans `[2273634, 2281383)`. Its `emit(t,...e)` prepends the event name, pops a final function, registers it, and assigns the packet's acknowledgement ID.
-- At 92985, `At.emit("join_1v1",I,w.NBK,t,null,e)` establishes five slots, including explicit null. Expression meanings require producer tracing.
-
-The ledger records the AST candidate counts, their module classification, and the source-coverage limits. These counts describe the fixed build only.

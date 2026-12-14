@@ -12,7 +12,7 @@ Raw terrain codes and semantic terrain values describe the same cells. The `shua
 
 Map and diff arrays use integer tokens. Map dimensions are positive and army counts are nonnegative JavaScript safe integers. Counts, positions, turns, score totals, and score tiles use `i64` with the same safe range. Score totals and tile counts also accept -1 for hidden Silent War values. Neutralization progress uses a finite nonnegative fraction rather than an integer delay. Player identifiers retain the client's nonnegative `i32` range. Start metadata also accepts `INDEX_SPECTATOR` for the local viewer. Teams, colors, and unrelated client events retain their existing `i32` declarations because their fields never hold armies or map/diff offsets.
 
-Outgoing `Attack` and `PingTile`, and incoming `PingTileOn`, retain their existing `i32` tile-index API. Future state-to-network adapters must use checked `i32::try_from` conversions or widen that API before emitting large positions. Current state processing is independent of the sender.
+Client events `Attack` and `PingTile` and server event `PingTileOn`, retain their existing `i32` tile-index API. Future state-to-network adapters must use checked `i32::try_from` conversions or widen that API before emitting large positions. Current state processing is independent of the sender.
 
 | Terrain code       | Semantic value   |
 | ------------------ | ---------------- |
