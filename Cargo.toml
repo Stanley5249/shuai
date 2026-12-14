@@ -14,7 +14,7 @@ shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
 shuai-cpsat = { path = "./crates/shuai-cpsat", version = "0.1.0" }
 
 # Socket.IO client, from Git until sioc 0.6 is on crates.io
-sioc = { git = "https://github.com/Stanley5249/sioc-rs", branch = "dev" }
+sioc = { git = "https://github.com/Stanley5249/sioc-rs" }
 
 # Async runtime
 tokio = { version = "1", default-features = false, features = [

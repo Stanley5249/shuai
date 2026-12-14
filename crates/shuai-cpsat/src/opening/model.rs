@@ -74,8 +74,8 @@ pub fn build(
         let selected: Vec<_> = graph.edges.iter().map(|_| model.new_var(Bool)).collect();
         let sink: Vec<_> = (0..vertex_count).map(|_| model.new_var(Bool)).collect();
         let new_visited: Vec<_> = (1..vertex_count).map(|_| model.new_var(Bool)).collect();
-        let visit_count: LinearExpr = vertices.iter().copied().sum();
-        let union_count: LinearExpr = new_visited.iter().copied().sum();
+        let visit_count: LinearExpr = vertices.iter().sum();
+        let union_count: LinearExpr = new_visited.iter().sum();
         model.add(visit_count.clone().le(&turn_increments[index]));
         // A true start self-loop denotes an empty route, so another cycle
         // must not collect disconnected tiles through bidirectional arcs.
