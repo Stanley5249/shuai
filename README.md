@@ -6,7 +6,7 @@ A [generals.io](https://generals.io) bot, named after 帥, the general in Chines
 - `shuai` - game state building blocks and the bot
 - `shuai-cpsat` - synchronous opening formulations
 
-Game data assumptions are in [game-spec.md](docs/game-spec.md). The opening model and offline examples are in [formulation/opening.md](docs/formulation/opening.md). Shuai is a concrete bot application with reusable libraries, as [architecture.md](docs/architecture.md) explains.
+Game data assumptions are in [game-spec.md](docs/game-spec.md). The opening model and offline examples are in [formulation/opening.md](docs/formulation/opening.md). See the [design](docs/design.md) for session ownership and the [decisions](docs/decisions.md) for its rationale.
 
 ## Requirements
 

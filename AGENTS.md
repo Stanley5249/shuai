@@ -31,7 +31,7 @@ Each change writes a JSON snapshot to `user/backups/`. They are local, so they d
 3. Run `just probe check-accounts`.
 4. Before registering anything, compare with the other snapshots, because a new ID cannot recover a name already registered. If an ID exists only in another snapshot, combine them by hand into one JSON file in the same format, keeping every ID and resolving any conflict. Move the restored database aside too, and import the combined file, because import refuses a store that has entries.
 
-See `docs/architecture.md` for ownership and `docs/protocol/attack-queue.md` for the evidence behind attack handling.
+See `docs/design.md` for ownership, `docs/decisions.md` for rationale and `docs/protocol/attack-queue.md` for the evidence behind attack handling.
 
 ## Dependencies
 
@@ -40,6 +40,8 @@ Use `cargo add -p <member> <crate>`. All deps go through `[workspace.dependencie
 ## Code Style
 
 Re-export public surface through `prelude`, excluding `Result` and `Error` aliases. Import those by explicit path.
+
+Name protocol types and channel ends after the sender (client or server). Use message for a receiver outcome, event for an application event and packet for Socket.IO framing. Keep wire names intact. Use the vocabulary in `docs/design.md`.
 
 Descriptive names over abbreviations: `packet` and `event`, not `pkt` and `evt`. Single letters are fine for short-lived bindings.
 
