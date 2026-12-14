@@ -1,10 +1,10 @@
-# Contributing to Shuai
+# Contributing
 
 Start with the [build requirements](README.md#try-the-solver-offline). Install [just](https://just.systems/man/en/packages.html), [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) and [Bun](https://bun.sh/docs/installation). Bun runs Oxfmt for documentation and configuration files.
 
 ## Check a change
 
-Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for the full test suite and API docs. On Windows without PowerShell 7, select Command Prompt with `just --shell cmd.exe --shell-arg /c check`.
+Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for the full test suite and API docs.
 
 Two test commands work without OR-Tools.
 

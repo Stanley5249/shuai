@@ -1,3 +1,5 @@
+# Agent instructions
+
 ## Project
 
 A generals.io bot, unaffiliated with generals.io.
