@@ -63,7 +63,7 @@ async fn check_accounts() -> Result<()> {
         .reconnection(None)
         .open()
         .into_diagnostic()?;
-    let (socket_tx, _rx) = client.connect("/").into_diagnostic()?;
+    let (socket_tx, _rx) = client.socket().connect().into_diagnostic()?;
     let tx = GeneralsIoSender::new(socket_tx);
     let entries = AccountStore::open().await?.entries().await?;
     for entry in entries {
@@ -88,7 +88,7 @@ async fn register(username: String) -> Result<()> {
         .reconnection(None)
         .open()
         .into_diagnostic()?;
-    let (socket_tx, mut rx) = client.connect("/").into_diagnostic()?;
+    let (socket_tx, mut rx) = client.socket().connect().into_diagnostic()?;
     let tx = GeneralsIoSender::new(socket_tx);
     let existing = tx.get_username(user_id.clone()).await.into_diagnostic()?;
     if existing.is_none() {

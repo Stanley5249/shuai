@@ -48,7 +48,7 @@ impl Probe {
             .reconnection(None)
             .open()
             .into_diagnostic()?;
-        let (socket_tx, rx) = client.connect("/").into_diagnostic()?;
+        let (socket_tx, rx) = client.socket().connect().into_diagnostic()?;
         Ok(Self {
             label,
             user_id: account_user_id(account).await?,

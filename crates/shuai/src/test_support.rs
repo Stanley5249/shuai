@@ -59,7 +59,7 @@ impl FakeServer {
             .reconnection(None)
             .open()
             .unwrap();
-        let (tx, rx) = client.connect("/").unwrap();
+        let (tx, rx) = client.socket().connect().unwrap();
         (client, GeneralsIoSender::new(tx), rx)
     }
 

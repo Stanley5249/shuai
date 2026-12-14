@@ -72,7 +72,7 @@ impl Session {
             .reconnection(None)
             .open()
             .into_diagnostic()?;
-        let (socket_tx, rx) = client.connect("/").into_diagnostic()?;
+        let (socket_tx, rx) = client.socket().connect().into_diagnostic()?;
         Ok(Self {
             client,
             tx: GeneralsIoSender::new(socket_tx),
