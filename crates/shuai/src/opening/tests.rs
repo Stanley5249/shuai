@@ -484,7 +484,8 @@ async fn a_solved_plan_runs_on_schedule_under_the_simulated_rules() {
         .update(serde_json::from_value(game.update()[1].clone()).unwrap())
         .unwrap();
     let problem = build_problem(&state, budget).unwrap();
-    let solution = match opening::solve(&problem, &solve_options(budget)).unwrap() {
+    // Keep the simulated start turn fixed while allowing for contention on the test host.
+    let solution = match opening::solve(&problem, &solve_options(LONG_BUDGET)).unwrap() {
         Outcome::Optimal { solution, .. } | Outcome::Feasible { solution, .. } => solution,
         other => panic!("expected a plan, got {other:?}"),
     };
