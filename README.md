@@ -6,7 +6,7 @@ Shuai is an independent project, unaffiliated with generals.io.
 
 ## Try the solver offline
 
-Install [Rust](https://rustup.rs/) and the [build tools for cpsat](https://github.com/Stanley5249/cpsat#installation). The first build downloads OR-Tools and compiles a C++ bridge. Run this from the repository root.
+Install the [build tools for cpsat](https://github.com/Stanley5249/cpsat#installation). The first build downloads OR-Tools and compiles a C++ bridge. Run this from the repository root.
 
 ```sh
 cargo run -p shuai-cpsat --example opening
