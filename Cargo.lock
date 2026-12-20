@@ -496,7 +496,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 [[package]]
 name = "cpsat"
 version = "0.1.0"
-source = "git+https://github.com/Stanley5249/cpsat#b77f3f82650cff9cb37c2c544d07a336dfecb52c"
+source = "git+https://github.com/Stanley5249/cpsat#807c15148e9df4080c43700d7fd28e657ba5d387"
 dependencies = [
  "buffa",
  "cpsat-sys",
@@ -506,7 +506,7 @@ dependencies = [
 [[package]]
 name = "cpsat-sys"
 version = "0.1.0"
-source = "git+https://github.com/Stanley5249/cpsat#b77f3f82650cff9cb37c2c544d07a336dfecb52c"
+source = "git+https://github.com/Stanley5249/cpsat#807c15148e9df4080c43700d7fd28e657ba5d387"
 dependencies = [
  "anyhow",
  "cc",
