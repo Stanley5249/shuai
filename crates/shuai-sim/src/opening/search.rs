@@ -1,4 +1,4 @@
-//! Finds the best plan, one entered tile at a time.
+//! Finds good plans, one entered tile at a time.
 //!
 //! A plan grows from its last wave to its first. Every partial plan has a bound, and one
 //! that cannot beat the goal is dropped.
@@ -12,9 +12,6 @@ use super::land::{HOME, Land, Side, Tiles};
 use super::moves::{self, Tree};
 use super::wave::{Later, Target};
 
-/// How much of the way down to the known plan the first look below the bound covers.
-const FIRST_LOOK: i64 = 1000;
-
 #[derive(Debug)]
 pub(super) struct Search<'a> {
     land: &'a Land,
@@ -22,12 +19,8 @@ pub(super) struct Search<'a> {
     bound: &'a Bound<'a>,
     values: &'a [i64],
     /// What a plan has to exceed. It is the value of `moves` once there are any.
-    goal: i64,
+    pub(super) goal: i64,
     pub(super) moves: Option<Vec<OpeningMove>>,
-    /// The highest value among plans that nobody knows how to play.
-    pub(super) unplayable: Option<i64>,
-    /// How many more tiles the search may enter.
-    pub(super) steps: usize,
 }
 
 /// The last waves of a plan. The earliest of them can still grow.
@@ -81,8 +74,6 @@ impl<'a> Search<'a> {
             values,
             goal,
             moves: None,
-            unplayable: None,
-            steps: 0,
         }
     }
 
@@ -111,59 +102,6 @@ impl<'a> Search<'a> {
                 })
                 .collect();
         }
-    }
-
-    /// Goes through all plans that beat the goal, or until it finds `any`.
-    ///
-    /// Returns whether it finished before it ran out of steps.
-    pub(super) fn exhaust(&mut self, any: bool) -> bool {
-        let mut seen = Seen::new();
-        let mut partials = vec![(i64::MAX, self.start())];
-        while let Some((bound, partial)) = partials.pop() {
-            if any && self.moves.is_some() {
-                break;
-            }
-            if bound <= self.goal {
-                continue;
-            }
-            if self.steps == 0 {
-                return false;
-            }
-            let others = partials.len();
-            partials.extend(self.grow(partial, &mut seen));
-            partials[others..].sort_by_key(|&(bound, _)| bound);
-        }
-        true
-    }
-
-    /// Finds the best plan by looking just below the bound first, and then further down.
-    ///
-    /// A goal near the bound drops most partial plans early, so either nothing is there
-    /// or the plan it finds is almost the best. Returns whether the plan is the best.
-    pub(super) fn close_in(&mut self) -> bool {
-        let (known, limit) = (self.goal, self.bound.value());
-        let mut depth = (limit - known) / FIRST_LOOK + 1;
-        while self.goal == known && limit - depth > known {
-            let goal = limit - depth;
-            // Keep most of the steps, in case the best plan is further down.
-            let saved = self.steps - self.steps / 4;
-            self.goal = goal;
-            self.steps -= saved;
-            let is_done = self.exhaust(false);
-            self.steps += saved;
-            if self.goal == goal {
-                self.goal = known;
-            } else if is_done {
-                return self.is_settled();
-            }
-            depth *= 2;
-        }
-        self.exhaust(false) && self.is_settled()
-    }
-
-    /// Returns whether no unplayable plan beats the best one.
-    fn is_settled(&self) -> bool {
-        self.unplayable.is_none_or(|value| value <= self.goal)
     }
 
     fn start(&self) -> Partial {
@@ -224,7 +162,6 @@ impl<'a> Search<'a> {
         mut tried: Tiles,
         grown: &mut Partials,
     ) {
-        self.steps = self.steps.saturating_sub(1);
         let wave = partial.waves.len() - 1;
         let left = partial.left - 1;
         tried.insert(tile);
@@ -266,10 +203,10 @@ impl<'a> Search<'a> {
     }
 
     fn open(&self, before: Rc<Open>, side: Side, wave: usize, most: usize) -> Rc<Open> {
-        let trees = self.bound.trees(wave, side.tile, side.onward);
+        let tree = |entered| self.bound.tree(wave, side, entered);
         Rc::new(Open {
             tile: side.tile,
-            trees: before.trees.with(trees, most),
+            trees: before.trees.with(tree, most),
             before: Some(before),
         })
     }
@@ -285,7 +222,7 @@ impl<'a> Search<'a> {
         let left = self.target.captures - later.captures;
         let wave = partial.waves.last();
         wave.is_none_or(|wave| is_trimmed(self.land, wave))
-            && is_reachable(self.land, &captured, &due, left)
+            && is_reachable(self.land, &captured, &due, left, self.target.largest_wave())
             && seen.insert((captured, due, later))
     }
 
@@ -305,8 +242,6 @@ impl<'a> Search<'a> {
         if let Some(moves) = moves::play(self.land, self.target.round, &waves) {
             self.goal = value;
             self.moves = Some(moves);
-        } else {
-            self.unplayable = self.unplayable.max(Some(value));
         }
     }
 }
@@ -351,9 +286,9 @@ fn is_trimmed(land: &Land, wave: &Tree) -> bool {
     (wave.iter()).all(|&(tile, captures)| captures || is_needed(tile))
 }
 
-/// Returns whether waves before the `captured` tiles can reach everything `due` and
-/// capture `left` tiles.
-fn is_reachable(land: &Land, captured: &Tiles, due: &Tiles, left: usize) -> bool {
+/// Returns whether waves of up to `most` tiles, before the `captured` ones, can reach
+/// everything `due` and capture `left` tiles.
+fn is_reachable(land: &Land, captured: &Tiles, due: &Tiles, left: usize, most: usize) -> bool {
     let mut missing = due.len();
     let mut free = 0;
     let mut reached = Tiles::default();
@@ -362,7 +297,7 @@ fn is_reachable(land: &Land, captured: &Tiles, due: &Tiles, left: usize) -> bool
         if missing == 0 && free >= left {
             return true;
         }
-        if distance == left {
+        if distance == left.min(most) {
             break;
         }
         for side in &land.sides[tile] {

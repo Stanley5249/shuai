@@ -7,15 +7,15 @@ use crate::grid::Grid;
 /// The general's number.
 pub(super) const HOME: usize = 0;
 
-/// Some sides of a tile, as bits.
-pub(super) type Sides = u8;
+/// Stands for the side that leads back to the general, which no tile lists.
+pub(super) const NO_WAY: usize = 4;
 
 /// A way out of a tile.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Side {
     pub(super) tile: usize,
-    /// The sides of `tile` that do not lead back.
-    pub(super) onward: Sides,
+    /// Which side of `tile` leads back.
+    pub(super) back: usize,
 }
 
 #[derive(Debug)]
@@ -28,17 +28,14 @@ pub(super) struct Land {
 }
 
 impl Land {
-    /// Collects the passable tiles within `radius` moves of the general.
-    pub(super) fn new(grid: Grid, general: usize, passable: &[bool], radius: usize) -> Self {
+    /// Collects the passable tiles that the general can reach.
+    pub(super) fn new(grid: Grid, general: usize, passable: &[bool]) -> Self {
         let mut numbers = vec![None; grid.size()];
         numbers[general] = Some(HOME);
         let mut tiles = vec![general];
         let mut distances = vec![0];
         let mut queue = VecDeque::from([HOME]);
         while let Some(number) = queue.pop_front() {
-            if distances[number] == radius {
-                continue;
-            }
             for next in grid.neighbors(tiles[number]) {
                 if passable[next] && numbers[next].is_none() {
                     numbers[next] = Some(tiles.len());
@@ -55,17 +52,17 @@ impl Land {
                     .collect()
             })
             .collect();
-        let onward = |tile: usize, from: usize| {
-            (neighbors[tile].iter().enumerate())
-                .filter(|&(_, &next)| next != from)
-                .fold(0, |sides, (side, _)| sides | 1 << side)
+        let back = |tile: usize, from: usize| {
+            (neighbors[tile].iter())
+                .position(|&next| next == from)
+                .unwrap_or(NO_WAY)
         };
         let sides = (neighbors.iter().enumerate())
             .map(|(from, next)| {
                 next.iter()
                     .map(|&tile| Side {
                         tile,
-                        onward: onward(tile, from),
+                        back: back(tile, from),
                     })
                     .collect()
             })
@@ -78,8 +75,8 @@ impl Land {
     }
 }
 
-/// Enough for all tiles within 16 moves, the largest radius that a wave has.
-const WORDS: usize = 9;
+/// Enough for all tiles within 17 moves. No wave has more than 16.
+const WORDS: usize = 10;
 
 /// A set of tiles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

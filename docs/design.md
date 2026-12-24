@@ -49,10 +49,10 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 `plan_opening` builds a plan from its last wave to its first. It asks for the most captures that a round allows, then for one less, until it finds a plan. For each count it does three things:
 
 1. A beam search looks for any plan. It keeps the best few partial plans for each number of captures and passes so far, and finds a plan on nearly every map.
-2. If it finds none, a depth-first search over the same steps finds a plan or proves that the count is impossible. It drops a partial plan once `Bound` shows that the rest cannot be worth enough.
-3. With tile weights, the same two searches look for the plan with the highest weights at that count. More land always beats weights.
+2. If it finds none, `refute` tries to prove that the count is impossible. `Bound` gives an upper limit for a group of plans. While the limit is too high, `refute` divides the plans by the wave that captures one tile, and looks at both parts.
+3. With tile weights, a beam search looks for a more valuable plan at that count. More land always beats weights, and nothing claims that the weights are the highest possible.
 
-The search uses simpler rules than the game, where an army can divide in any way. These rules allow every real move, so nothing beats the best plan under them. `moves::play` then turns the waves into real moves of a whole or half army. If it cannot, the search drops that plan and `is_optimal` stays false. The search counts steps instead of time, so a map always gives the same plan.
+The search uses simpler rules than the game, where an army can divide in any way. These rules allow every real move, so nothing beats the best plan under them. `moves::play` then turns the waves into real moves of a whole or half army. If it cannot, the search drops that plan and `is_optimal` stays false. `refute` counts the parts it looks at instead of time, so a map always gives the same plan.
 
 `just prove` checks the rules behind this with [Verus](https://github.com/verus-lang/verus):
 

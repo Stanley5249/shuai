@@ -4,7 +4,7 @@ use super::{Opening, ROUND, plan_opening, plan_round};
 use crate::generate;
 use crate::prelude::*;
 
-const STEPS: usize = 1_000_000;
+const PARTS: usize = 1000;
 
 /// A map for two whose first player has the general to plan for.
 struct Board {
@@ -54,7 +54,7 @@ impl Board {
     /// Plans an opening and plays it in the simulator, which has to agree about it.
     fn plan(&self, round: usize, weights: Option<&[u16]>) -> (Opening, Vec<usize>) {
         let (grid, general) = (self.setup.grid, self.general());
-        let opening = plan_round(round, grid, general, &self.passable, weights, STEPS);
+        let opening = plan_round(round, grid, general, &self.passable, weights, PARTS);
         let owned = play(&self.setup, &opening, round);
         assert_eq!(owned.len(), opening.captures);
         (opening, owned)
@@ -209,7 +209,7 @@ fn openings_on_generated_maps_play_as_planned() {
             let owned = play(&setup, opening, ROUND).into_iter();
             owned.map(|tile| usize::from(weights[tile])).sum::<usize>()
         };
-        let best = plan_opening(setup.grid, general, &passable, Some(&weights), STEPS / 50);
+        let best = plan_opening(setup.grid, general, &passable, Some(&weights), 0);
         assert_eq!(best.captures, quick.captures, "map {seed}");
         assert!(value(&best) >= value(&quick), "map {seed}");
     }

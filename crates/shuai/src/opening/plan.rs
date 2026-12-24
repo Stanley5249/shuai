@@ -39,9 +39,9 @@ pub(crate) fn check_supported(start: &GameStartData) -> Result<(), UnsupportedGa
     Ok(())
 }
 
-/// Search steps for a plan. Nearly every map needs less than half a second, and the hardest
-/// ones about two seconds, which is four turns.
-const STEPS: usize = 2_000_000;
+/// Parts of all plans to look at. Nearly every map needs less than half a second, and the
+/// hardest ones about two seconds, which is four turns.
+const PARTS: usize = 200;
 
 /// Plans the opening from the first observed map.
 ///
@@ -68,7 +68,7 @@ pub(super) fn plan(state: &GameState) -> Result<Opening, UnsupportedGame> {
         general,
         &passable_tiles(state, start, map),
         None,
-        STEPS,
+        PARTS,
     );
     if opening.moves.is_empty() {
         return Err(UnsupportedGame::Enclosed);
