@@ -87,7 +87,9 @@ export class Lobby {
     );
     client.on("chat_message", (_room, text) => {
       const message = text.trim().slice(0, MAX_MESSAGE);
-      if (message) this.#inMatch(client, (match) => match.chat(client, message));
+      if (!message) return;
+      this.#inRoom(client, (room) => room.chat(client, message));
+      this.#inMatch(client, (match) => match.chat(client, message));
     });
   }
 
@@ -109,7 +111,7 @@ export class Lobby {
     }
     this.#rooms.set(id, room);
     this.#places.set(client, { name: "room", room, id });
-    room.say(`${username} joined the custom lobby.`);
+    room.say({ text: `${username} joined the custom lobby.` });
   }
 
   #joinDuel(client: Client, userId: string) {

@@ -64,7 +64,7 @@ class Player {
   }
 }
 
-async function players<const Names extends string[]>(...names: Names) {
+async function players(...names: string[]) {
   return await Promise.all(
     names.map(async (name) => {
       const player = new Player();
@@ -106,10 +106,10 @@ test("two clients play a private game, whose replay the server lists", async () 
   await first!.next("game_won");
   await first!.next("game_over");
 
-  const listed = (await (await fetch(`${server.url}api/replays`)).json()) as ReplaySummary[];
+  const listed = (await (await fetch(`${server.url.href}api/replays`)).json()) as ReplaySummary[];
   expect(listed[0]).toMatchObject({ file: start.replay_id, ranking: ["first", "second"] });
   const replay = (await (
-    await fetch(`${server.url}api/replays/${start.replay_id}`)
+    await fetch(`${server.url.href}api/replays/${start.replay_id}`)
   ).json()) as ReplayGame;
   expect(replay.updates.at(-1)?.turn).toBe(last.turn);
 });
@@ -130,11 +130,12 @@ test("a spectator watches bots, and the game stops when nobody watches", async (
   await viewer!.next("game_update", grown);
   viewer!.socket.emit("leave_game");
 
-  let reply = null;
-  viewer!.socket.emit("get_username", "id of viewer", (username) => (reply = username));
+  const username = await new Promise((resolve) => {
+    viewer!.socket.emit("get_username", "id of viewer", resolve);
+  });
+  expect(username).toBe("viewer");
   viewer!.socket.emit("join_private", "elsewhere", "id of viewer");
   await viewer!.next("queue_update", count(1));
-  expect(reply!).toBe("viewer");
   expect(await Bun.file(join(replays, `${start.replay_id}.gior`)).exists()).toBe(true);
 });
 

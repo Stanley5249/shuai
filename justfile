@@ -7,19 +7,29 @@ set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
 [parallel]
 fmt: _fmt-rust _fmt-oxfmt _fmt-just
 
-# Check formatting and Rust lints without changing sources.
+# Check formatting, lints and types without changing sources.
 [parallel]
-check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint typecheck-web
+check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web typecheck-web typecheck-server
 
 # Lint every target, and game state, Session and the probe without the solver.
 lint: (_clippy "--workspace") (_clippy "-p shuai --no-default-features")
 
-# Check the types of the local server and the web client.
+# Lint the local server and the web client.
+[working-directory("web")]
+lint-web:
+    bun run eslint . --max-warnings 0
+
+# Check the types of the web client.
 [working-directory("web")]
 typecheck-web:
+    bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings --output human
+
+# Check the types of the local server.
+[working-directory("web")]
+typecheck-server:
     bun run tsc -p tsconfig.server.json
 
-# Run workspace target tests, doctests and the local server's tests.
+# Run workspace target tests, doctests and web tests.
 test: test-targets test-docs test-web
 
 # Run workspace target tests, such as `just test-targets --stress-count 10`.
@@ -30,7 +40,7 @@ test-targets *args:
 test-docs:
     cargo test --quiet --workspace --doc
 
-# Test the local server with real Socket.IO clients.
+# Test the web client's logic, and the local server with real Socket.IO clients.
 [working-directory("web")]
 test-web: _sim-wasm
     bun test
@@ -43,10 +53,15 @@ gen-docs:
 # Run the complete local validation gate.
 ci: check test gen-docs
 
-# Serve simulated games on http://127.0.0.1:8080 with the generals.io protocol.
+# Play simulated games on http://127.0.0.1:8080, with the generals.io protocol for bots.
 [working-directory("web")]
 serve: _sim-wasm
+    bun run vite build --logLevel warn
     bun server/main.ts
+
+# Work on the web client at http://localhost:5173, beside a local server.
+[parallel]
+dev: _dev-server _dev-web
 
 # Play the real bot against an idle bot on the production server.
 [env("RUST_LOG", "shuai=info")]
@@ -56,6 +71,14 @@ live-match *args:
 # Capture attack-queue scenarios, or manage live accounts, without the solver.
 probe *args:
     cargo run -p shuai --no-default-features --example attack_probe -- {{ args }}
+
+[working-directory("web")]
+_dev-server: _sim-wasm
+    bun --watch server/main.ts
+
+[working-directory("web")]
+_dev-web:
+    bun run vite
 
 _sim-wasm:
     cargo build --quiet --release --target wasm32-unknown-unknown -p shuai-sim-wasm

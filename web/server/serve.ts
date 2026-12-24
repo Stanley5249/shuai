@@ -1,5 +1,6 @@
 import { Server as Engine } from "@socket.io/bun-engine";
 import { Server } from "socket.io";
+import type { ReplayGame } from "../src/protocol.ts";
 import { Lobby } from "./lobby.ts";
 import { LIVE_TIMING } from "./match.ts";
 import type { Timing } from "./match.ts";
@@ -14,6 +15,18 @@ type Settings = {
   timing?: Timing;
 };
 
+/** Sends a replay, or why it cannot be shown. */
+async function replayResponse(open: () => Promise<ReplayGame | undefined>): Promise<Response> {
+  try {
+    const replay = await open();
+    if (replay) return Response.json(replay);
+    return new Response("There is no replay with this ID.", { status: 404 });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return new Response(`Cannot open this replay: ${reason}.`, { status: 400 });
+  }
+}
+
 /** Serves games over Socket.IO, their replays over HTTP, and the frontend. */
 export async function serve({ port, replays, site, timing = LIVE_TIMING }: Settings) {
   const sim = await Sim.load();
@@ -23,9 +36,8 @@ export async function serve({ port, replays, site, timing = LIVE_TIMING }: Setti
   io.bind(engine);
   new Lobby(sim, store, timing).listen(io);
 
-  const { fetch: _, ...sockets } = engine.handler();
   const http = Bun.serve({
-    ...sockets,
+    ...engine.handler(),
     port,
     // Bots and browsers on this computer are the only clients.
     hostname: "127.0.0.1",
@@ -33,24 +45,9 @@ export async function serve({ port, replays, site, timing = LIVE_TIMING }: Setti
       "/api/bots": () => Response.json(sim.bots()),
       "/api/replays": {
         GET: async () => Response.json(await store.list()),
-        POST: async (request) => {
-          try {
-            return Response.json(sim.replay(await request.bytes()));
-          } catch (error) {
-            return new Response(String(error), { status: 400 });
-          }
-        },
+        POST: (request) => replayResponse(async () => sim.replay(await request.bytes())),
       },
-      "/api/replays/:id": async (request) => {
-        try {
-          const replay = await store.open(request.params.id);
-          return replay
-            ? Response.json(replay)
-            : new Response("There is no replay with this ID.", { status: 404 });
-        } catch (error) {
-          return new Response(String(error), { status: 400 });
-        }
-      },
+      "/api/replays/:id": (request) => replayResponse(() => store.open(request.params.id)),
     },
     async fetch(request, server) {
       const { pathname } = new URL(request.url);

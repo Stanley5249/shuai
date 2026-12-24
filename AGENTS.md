@@ -20,6 +20,8 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 Start programs with `cargo run` or `just`, never from `target/` directly. They load the OR-Tools DLLs, which only Cargo puts on `PATH`, so Windows otherwise shows a blocking dialog for each missing DLL and the program never starts.
 
+`just serve` runs simulated games on `http://127.0.0.1:8080`. Set `GENERALS_IO_ENDPOINT` to that address to try the real bot there instead of on the production server.
+
 `just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 
 Live test accounts are in `user/accounts.db`, a Turso database under the directory Git ignores. Never commit anything under `user/` or print a `user_id`. Only one process can open the database at a time, so close other tools first. An entry with a `user_id` is registered. `just probe register <name>` registers a listed name, saving and backing up its ID before anything remote. Run it again after a failure: it reuses the saved ID.

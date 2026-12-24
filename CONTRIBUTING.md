@@ -4,6 +4,7 @@ For the full workspace, follow the [solver build requirements](README.md#try-the
 
 - Run project commands with [just](https://just.systems/man/en/packages.html).
 - Formatting uses [Bun](https://bun.sh/docs/installation) to run Oxfmt.
+- The web client and local server in `web/` need `bun install` there once.
 - Workspace tests use [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/).
 
 ## Check a change
@@ -18,6 +19,10 @@ Two test commands work without OR-Tools.
 On Windows, run solver examples through Cargo so they can find the OR-Tools DLLs.
 
 To investigate an intermittent failure, run `just test-targets --stress-count 10`. Leave retries off so you can see each failure.
+
+## Changing the web client
+
+Run `just dev` and open `http://localhost:5173`. It reloads the client and restarts the server as you edit. Restart it after changing Rust code.
 
 ## Changing the bot
 

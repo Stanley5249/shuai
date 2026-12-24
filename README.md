@@ -26,6 +26,25 @@ Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before
 
 A lost connection ends the session. Restart the bot to join again. If you deploy a compiled binary, copy the [OR-Tools runtime libraries](https://github.com/Stanley5249/cpsat/blob/main/docs/build.md#deployment) alongside it.
 
+## Play offline
+
+The simulator in `crates/shuai-sim` follows the rules of generals.io. A local server puts it behind the same protocol, with a web client to play, watch and replay games. Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html), then start it.
+
+```sh
+cd web && bun install && cd ..
+just serve
+```
+
+Open `http://127.0.0.1:8080`. To play against Shuai there, set `GENERALS_IO_ENDPOINT` to that address, `GENERALS_IO_USER_ID` to any text and `GENERALS_IO_ROOM` to the last part of the lobby's address. Then run `cargo run --bin shuai`.
+
+Finished games are saved in `replays/`. The replay page also opens `.gior` files and replay IDs from generals.io.
+
+To compare two bots without a server, let them play many games in one process.
+
+```sh
+cargo run --release -p shuai-sim --example arena -- expander idle 200
+```
+
 ## Write your own bot
 
 Pass an async function to `Session::run`. Shuai calls it once per match with a `MatchContext`. Your function reads server events and sends moves. The session handles joining and leaving rooms.

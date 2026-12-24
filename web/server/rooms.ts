@@ -1,5 +1,5 @@
 import { SPECTATOR_TEAM } from "../src/protocol.ts";
-import type { Options, QueueUpdate } from "../src/protocol.ts";
+import type { ChatMessage, Options, QueueUpdate } from "../src/protocol.ts";
 import type { Client, MatchSetup } from "./match.ts";
 
 const MAX_PLAYERS = 16;
@@ -138,9 +138,14 @@ export class Room {
       .flatMap(({ player }) => ("client" in player ? [player.client] : []));
   }
 
-  say(text: string) {
+  chat(client: Client, text: string) {
+    const member = this.#members[this.#indexOf(client)];
+    if (member) this.say({ text, username: member.username, playerColor: member.color });
+  }
+
+  say(message: ChatMessage) {
     for (const client of this.#clients()) {
-      client.emit("chat_message", `chat_custom_queue_${this.#id}`, { text });
+      client.emit("chat_message", `chat_custom_queue_${this.#id}`, message);
     }
   }
 }

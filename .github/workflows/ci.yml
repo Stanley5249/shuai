@@ -89,7 +89,16 @@ jobs:
       - run: bun install --frozen-lockfile
         working-directory: web
       - run: cargo build --locked --release --target wasm32-unknown-unknown -p shuai-sim-wasm
-      - run: bun run tsc -p tsconfig.server.json
+      - run: bun run eslint . --max-warnings 0
+        working-directory: web
+      - if: ${{ !cancelled() }}
+        run: bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings
+        working-directory: web
+      - if: ${{ !cancelled() }}
+        run: bun run tsc -p tsconfig.server.json
+        working-directory: web
+      - if: ${{ !cancelled() }}
+        run: bun run vite build
         working-directory: web
       - if: ${{ !cancelled() }}
         run: bun test
