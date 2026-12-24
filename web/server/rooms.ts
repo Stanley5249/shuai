@@ -16,8 +16,8 @@ type Place = { room: Room } | { match: Match };
 /**
  * Lets bots that speak the generals.io protocol play in private rooms.
  *
- * A room starts once all its clients vote for it. In a room named after a bot of the
- * simulator, one client is enough, because that bot plays against it.
+ * A room starts once all its clients vote for it. A room named after a bot of the simulator
+ * is different: each client has its own, and plays against that bot.
  */
 export class Rooms {
   readonly #module: WebAssembly.Module;
@@ -69,11 +69,12 @@ export class Rooms {
 
   #join(client: Client, id: string, userId: string) {
     this.#leave(client);
-    const room = this.#rooms.get(id) ?? { id, clients: [], votes: new Set() };
+    const shared = this.#bots.includes(id) ? undefined : this.#rooms.get(id);
+    const room = shared ?? { id, clients: [], votes: new Set() };
     if (room.clients.length === MAX_PLAYERS) return;
     client.data = { username: this.#username(userId) };
     room.clients.push(client);
-    this.#rooms.set(id, room);
+    if (!this.#bots.includes(id)) this.#rooms.set(id, room);
     this.#places.set(client, { room });
     this.#changed(room);
   }
