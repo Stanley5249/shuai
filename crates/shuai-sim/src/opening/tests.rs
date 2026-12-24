@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+use std::fs;
 use std::num::NonZero;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -248,4 +250,49 @@ fn openings_on_generated_maps_are_optimal() {
             });
         }
     });
+}
+
+/// `docs/design.md` names the functions outside the proof. They only give advice, so they
+/// must not promise anything, and no proof may skip a step.
+#[test]
+fn the_proof_trusts_nothing_of_ours() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut left_out = 0;
+    for path in rust_files(&folder) {
+        let text = fs::read_to_string(&path).unwrap();
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            let place = format!("{}: {line}", path.display());
+            if line == "#[cfg_attr(verus_only, verus_verify(external_body))]" {
+                left_out += 1;
+                let next = lines.peek().unwrap();
+                assert!(!next.contains("verus_spec"), "{place} promises something");
+            } else {
+                for escape in [
+                    "external",
+                    "assume(",
+                    "assume_specification",
+                    "admit(",
+                    "axiom fn",
+                ] {
+                    assert!(!line.contains(escape), "{place} has no proof");
+                }
+            }
+        }
+    }
+    assert_eq!(left_out, 5);
+}
+
+/// Lists the source files in a folder, without this one.
+fn rust_files(folder: &Path) -> Vec<PathBuf> {
+    let mut files = vec![];
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(rust_files(&path));
+        } else if !path.ends_with("opening/tests.rs") {
+            files.push(path);
+        }
+    }
+    files
 }
