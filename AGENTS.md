@@ -22,7 +22,9 @@ Start programs with `cargo run` or `just`, never from `target/` directly. The `s
 
 `GENERALS_IO_BOT=fighter` plays whole matches instead of openings.
 
-`just serve` runs simulated games on `http://127.0.0.1:8080`. Set `GENERALS_IO_ENDPOINT` to that address to try the real bot there instead of on the production server.
+`just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try the real bot there instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM` to `idle`, `expander` or `fighter`, which names its opponent.
+
+`just arena <bot> <bot> [games]` compares two simulated bots and prints lab addresses for the games that the first did not win.
 
 `just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 

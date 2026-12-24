@@ -20,21 +20,31 @@ A lost connection ends the session. Restart the bot to join again.
 
 ## Play offline
 
-The simulator in `crates/shuai-sim` follows the rules of generals.io. A local server puts it behind the same protocol, with a web client to play, watch and replay games. Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html), then start it.
+The simulator in `crates/shuai-sim` follows the rules of generals.io. The lab is a page for experiments with it. Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html), then start it.
 
 ```sh
 cd web && bun install && cd ..
 just serve
 ```
 
-Open `http://127.0.0.1:8080`. To play against Shuai there, set `GENERALS_IO_ENDPOINT` to that address, `GENERALS_IO_USER_ID` to any text and `GENERALS_IO_ROOM` to the last part of the lobby's address. Then run `cargo run --bin shuai`.
+Open `http://127.0.0.1:8080` to play against the fighter. The game is paused at first. Press space to play in real time, or the period key to play one turn.
 
-Finished games are saved in `replays/`. The replay page also opens `.gior` files and replay IDs from generals.io.
+- Go back to any turn, then branch from it to try something else.
+- Change who plays each side, or look through the fog of one player.
+- Start from a seed, a map you write as text, a `.gior` file or a replay ID from generals.io.
 
-To compare two bots without a server, let them play many games in one process.
+The address of the page starts the same game again, so you can bookmark it. Your own moves are only in the replay file, which you can save and open.
+
+To compare two bots, let them play many games. The result lists the address of each game that the first bot did not win, up to ten.
 
 ```sh
-cargo run --release -p shuai-sim --example arena -- fighter expander 200
+just arena fighter expander 200
+```
+
+To test the bot with its real connection, let it join a room of the local server. A room named after a simulated bot, such as `expander`, starts against that bot. Any other room waits for a second client. The lab lists the replays, which are saved in `replays/`.
+
+```sh
+GENERALS_IO_ENDPOINT=http://127.0.0.1:8080 GENERALS_IO_USER_ID=local GENERALS_IO_ROOM=expander cargo run --bin shuai
 ```
 
 ## Write your own bot

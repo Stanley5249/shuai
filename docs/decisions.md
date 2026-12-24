@@ -25,3 +25,15 @@ A successful send only puts an attack in the local queue. Even the server's atta
 ## Plan openings with a dedicated search
 
 CP-SAT needed one to six seconds for a plan. Its budget ran out on 10 of 24 generated maps, where it owned one to three tiles less than possible. It also needed a native library, a worker that could outlive a match, and a schedule that left room for the solve. The search in `shuai-sim` uses the shape of the problem instead: at most 24 captures, short paths from one tile, and few free tiles beside it. The CP-SAT model remains as an independent formulation.
+
+## Simulate for experiments
+
+generals.io is built for strangers who play online. Shuai's simulator is built for one developer who tests bots, so it shares the rules and not the service. Turns, fog, move order, captures and updates follow the site exactly, because a bot tested against other rules learns the wrong lesson.
+
+The lab leaves out matchmaking, chat, rematches, accounts and idle kicks. It adds what an online game cannot have: pausing, rewinding, branching, changing who plays, and maps as text. Terrain and modifiers that ladder games do not use stay out until a bot needs them.
+
+Maps come from Shuai's own generator, which follows the site's style. It has not been compared with the site's generator. The live server may also run other rules than the script it sends to browsers.
+
+## Run the simulator in the browser
+
+A server that owned the games would need a protocol for every tool of the lab, and state for every open page. The module runs a turn in well under a millisecond, so the page calls it directly. The local server remains only for programs that speak Socket.IO.
