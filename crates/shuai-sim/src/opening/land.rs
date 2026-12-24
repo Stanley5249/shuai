@@ -4,13 +4,19 @@ use std::collections::VecDeque;
 
 use crate::grid::Grid;
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
 /// The general's number.
+#[cfg_attr(verus_only, verus_verify)]
 pub(super) const HOME: usize = 0;
 
 /// Stands for the side that leads back to the general, which no tile lists.
+#[cfg_attr(verus_only, verus_verify)]
 pub(super) const NO_WAY: usize = 4;
 
 /// A way out of a tile.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Side {
     pub(super) tile: usize,
@@ -18,6 +24,7 @@ pub(super) struct Side {
     pub(super) back: usize,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug)]
 pub(super) struct Land {
     /// The grid's index of each tile.

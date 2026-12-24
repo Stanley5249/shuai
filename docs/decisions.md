@@ -34,9 +34,9 @@ CP-SAT needed one to six seconds for a plan. Its budget ran out on 10 of 24 gene
 
 Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. A model of the rules that the planner uses now found no plan on any of the 12 without a hint, and its bound was about twice as loose. The search in `shuai-sim` proves 998 of 1,000 generated maps within its budget, which takes 0.04 seconds on average and 1.6 at most. It needs no native library, so it also runs in WebAssembly. The CP-SAT model remains as an independent formulation.
 
-## Prove the rules, test the search
+## Prove the limit, test the plans
 
-The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claims about every possible play, which tests cannot cover. The code of the search stays outside the proofs. Its loops and tables would need more proof than code, and a brute-force search on small maps can check them. The [design](design.md#opening) lists both sides.
+The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claims about every possible play, which tests cannot cover. The proofs cover the code that rules out a count, down to its loops and tables. The advice on prices and splits stays outside them, because bad advice only makes a proof slower. The beam search needs no proof either, because the simulator can play every plan that it finds. The [design](design.md#opening) lists both sides.
 
 Verus has its own compiler and takes about a minute, so `just prove` is not part of `just ci`.
 

@@ -10,6 +10,16 @@
     feature(allocator_ext, proc_macro_hygiene, sized_hierarchy)
 )]
 
+/// Proof steps inside functions, which an ordinary build skips.
+#[cfg(not(verus_only))]
+macro_rules! proof {
+    ($($tokens:tt)*) => {};
+}
+#[cfg(not(verus_only))]
+macro_rules! proof_decl {
+    ($($tokens:tt)*) => {};
+}
+
 pub mod arena;
 pub mod bot;
 mod game;

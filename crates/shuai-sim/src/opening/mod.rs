@@ -24,9 +24,9 @@ mod search;
 mod tests;
 mod wave;
 
-use bound::{Bound, Node};
+use bound::{Bound, Node, STAGES};
 use land::Land;
-use refute::{all_plans, refute};
+use refute::{good_prices, is_impossible};
 use search::Search;
 use wave::Target;
 
@@ -117,6 +117,7 @@ fn plan_round(
     weights: Option<&[u16]>,
     mut parts: usize,
 ) -> Opening {
+    assert!(round <= ROUND, "the tables cover no longer round");
     let land = Land::new(grid, general, passable);
     let most = round.saturating_sub(1) / 2;
     let mut is_optimal = true;
@@ -156,7 +157,12 @@ fn find(land: &Land, target: Target, parts: &mut usize) -> (Option<Vec<OpeningMo
             .iter()
             .map(|&distance| u16::try_from(distance).expect("a round is short")),
     );
-    let bound = Bound::new(land, target, &values, &Node::root(land));
+    let bound = Bound::new(
+        land,
+        target,
+        &values,
+        &Node::all(vec![[0; STAGES]; values.len()]),
+    );
     let mut search = Search::new(land, target, &bound, &values, -1);
     for width in WIDTHS {
         search.sample(width);
@@ -168,14 +174,14 @@ fn find(land: &Land, target: Target, parts: &mut usize) -> (Option<Vec<OpeningMo
         return (None, false);
     }
     let values = vec![0; values.len()];
-    let node = all_plans(land, target, &values, -1);
-    let bound = Bound::new(land, target, &values, &node);
+    let prices = good_prices(land, target, &values, -1);
+    let bound = Bound::new(land, target, &values, &Node::all(prices.clone()));
     let mut search = Search::new(land, target, &bound, &values, -1);
     search.sample(WIDEST);
     if search.moves.is_some() {
         return (search.moves, true);
     }
-    (None, refute(land, target, node, parts))
+    (None, is_impossible(land, target, prices, parts))
 }
 
 /// Looks for a plan with higher weights.
@@ -190,8 +196,8 @@ fn improve(
     captured.sort_unstable();
     captured.dedup();
     let value = captured.iter().map(|&tile| values[tile]).sum();
-    let node = all_plans(land, target, &values, value);
-    let bound = Bound::new(land, target, &values, &node);
+    let prices = good_prices(land, target, &values, value);
+    let bound = Bound::new(land, target, &values, &Node::all(prices));
     let mut search = Search::new(land, target, &bound, &values, value);
     search.moves = Some(moves);
     search.sample(WIDEST);

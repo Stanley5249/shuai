@@ -6,9 +6,6 @@
 //! and a wave can only pass a tile that an earlier one captured.
 //!
 //! - [`waves_fit`] shows that `Target::most_entered` is a limit for every play.
-//! - [`waves_are_connected`] shows that a wave leaves through one neighbor of the general
-//!   and enters only tiles next to ones it entered before.
-//! - [`prices_are_paid_back`] shows that prices never make a plan look worse than it is.
 
 use vstd::prelude::*;
 
@@ -110,25 +107,37 @@ pub(crate) open spec fn is_play(map: Map, play: Play) -> bool {
 }
 
 /// The sum of `f` over the numbers below `n`.
-pub(crate) open spec fn total(f: spec_fn(int) -> nat, n: nat) -> nat
+pub(crate) open spec fn total(f: spec_fn(int) -> int, n: nat) -> int
     decreases n,
 {
     if n == 0 { 0 } else { total(f, (n - 1) as nat) + f(n - 1) }
 }
 
 /// How many tiles the waves up to `last` captured.
-pub(crate) open spec fn captures(map: Map, s: State, last: int) -> nat {
-    total(|x: int| if 0 < (s.captor)(x) <= last { 1nat } else { 0 }, map.tiles)
+pub(crate) open spec fn captures(map: Map, s: State, last: int) -> int {
+    total(captured(s, last), map.tiles)
+}
+
+pub(crate) open spec fn captured(s: State, last: int) -> spec_fn(int) -> int {
+    |x: int| if 0 < (s.captor)(x) <= last { 1int } else { 0 }
 }
 
 /// How many tiles a wave entered.
-pub(crate) open spec fn size(map: Map, entered: spec_fn(int, int) -> bool, wave: int) -> nat {
-    total(|x: int| if entered(x, wave) { 1nat } else { 0 }, map.tiles)
+pub(crate) open spec fn size(map: Map, entered: spec_fn(int, int) -> bool, wave: int) -> int {
+    total(tiles_of(entered, wave), map.tiles)
+}
+
+pub(crate) open spec fn tiles_of(entered: spec_fn(int, int) -> bool, wave: int) -> spec_fn(int) -> int {
+    |x: int| if entered(x, wave) { 1int } else { 0 }
 }
 
 /// The sizes of the waves from `first` on, before `end`.
-pub(crate) open spec fn sizes(map: Map, entered: spec_fn(int, int) -> bool, first: int, end: nat) -> nat {
-    total(|w: int| if w >= first { size(map, entered, w) } else { 0 }, end)
+pub(crate) open spec fn sizes(map: Map, entered: spec_fn(int, int) -> bool, first: int, end: nat) -> int {
+    total(sizes_from(map, entered, first), end)
+}
+
+pub(crate) open spec fn sizes_from(map: Map, entered: spec_fn(int, int) -> bool, first: int) -> spec_fn(int) -> int {
+    |w: int| if w >= first { size(map, entered, w) } else { 0 }
 }
 
 /// What [`Target::most_entered`](super::wave::Target::most_entered) returns.
@@ -164,79 +173,13 @@ pub(crate) proof fn waves_fit(map: Map, play: Play, kept: spec_fn(int, int) -> b
     entries_take_time(map, play, round, wave, end);
     invariants(map, play, round);
 
-    let entries = |entered: spec_fn(int, int) -> bool, first: int|
-        |w: int| if w >= first { size(map, entered, w) } else { 0 };
-    let (all, some) = (entries(s.entered, wave as int), entries(kept, wave as int));
+    let (all, some) = (sizes_from(map, s.entered, wave as int), sizes_from(map, kept, wave as int));
     assert forall|w: int| #![trigger all(w)] 0 <= w < end implies some(w) <= all(w) by {
-        smaller(|x: int| if kept(x, w) { 1nat } else { 0 }, |x: int| if (s.entered)(x, w) { 1nat } else { 0 }, map.tiles);
+        smaller(tiles_of(kept, w), tiles_of(s.entered, w), map.tiles);
     }
     smaller(some, all, end);
-    change(some, entries(kept, wave as int + 1), end, wave as int);
-    smaller(
-        |x: int| if kept(x, wave as int) { 1nat } else { 0 },
-        |x: int| if 0 < (s.captor)(x) <= wave { 1nat } else { 0 },
-        map.tiles,
-    );
-}
-
-/// A wave starts with one neighbor of the general, and grows from tiles it has entered.
-pub(crate) proof fn waves_are_connected(map: Map, play: Play, turn: nat, x: int, wave: int) -> (since: nat)
-    requires
-        is_play(map, play),
-        turn <= play.len(),
-        (state(play, turn).entered)(x, wave),
-    ensures
-        since < turn,
-        !(state(play, since).entered)(x, wave),
-        (state(play, since + 1).entered)(x, wave),
-        ({
-            let m = play[since as int].unwrap();
-            &&& m.end == x && (map.near)(m.start, x)
-            &&& if m.start == 0 { wave == since + 1 } else { (state(play, since).entered)(m.start, wave) }
-        }),
-    decreases turn,
-{
-    let before = (turn - 1) as nat;
-    if (state(play, before).entered)(x, wave) {
-        waves_are_connected(map, play, before, x, wave)
-    } else {
-        invariants(map, play, before);
-        assert(play[before as int].is_some());
-        before
-    }
-}
-
-/// What one tile adds to a plan with prices, before the refund.
-///
-/// Its captor gets the value back with the price of every later wave that may pass it.
-pub(crate) open spec fn priced(s: State, x: int, value: int, again: int, early: spec_fn(int) -> nat, end: nat) -> int {
-    let captor = (s.captor)(x);
-    let gain = value - again + total(|w: int| if w > captor { early(w) } else { 0 }, end);
-    let tolls = total(|w: int| if (s.entered)(x, w) && w != captor { early(w) } else { 0 }, end);
-    if captor > 0 { gain - tolls } else { -(tolls as int) }
-}
-
-/// Prices never make a tile look worse than it is, once the refund of `again` is added.
-pub(crate) proof fn prices_are_paid_back(map: Map, play: Play, x: int, value: int, again: nat, early: spec_fn(int) -> nat)
-    requires
-        is_play(map, play),
-        0 < x < map.tiles,
-    ensures
-        ({
-            let s = state(play, play.len());
-            let worth = if (s.captor)(x) > 0 { value } else { 0 };
-            priced(s, x, value, again as int, early, play.len() + 1) + again >= worth
-        }),
-{
-    let end = play.len() + 1;
-    let s = state(play, play.len());
-    let captor = (s.captor)(x);
-    invariants(map, play, play.len());
-    let tolls = |w: int| if (s.entered)(x, w) && w != captor { early(w) } else { 0 };
-    smaller(tolls, |w: int| if w > captor { early(w) } else { 0 }, end);
-    if captor == 0 {
-        nothing(tolls, end);
-    }
+    change(some, sizes_from(map, kept, wave as int + 1), end, wave as int);
+    smaller(tiles_of(kept, wave as int), captured(s, wave as int), map.tiles);
 }
 
 /// The rules do allow plays, so the theorems are about something.
@@ -261,16 +204,16 @@ proof fn a_play_captures_a_tile()
 // The rest are the steps of these proofs.
 
 /// Armies that the waves up to `last` brought, as far as tiles still have them.
-spec fn brought(map: Map, s: State, last: int) -> nat {
+spec fn brought(map: Map, s: State, last: int) -> int {
     total(share(s, last), map.tiles)
 }
 
-spec fn share(s: State, last: int) -> spec_fn(int) -> nat {
+spec fn share(s: State, last: int) -> spec_fn(int) -> int {
     |x: int|
         if x == 0 {
             0
         } else if 0 < (s.wave)(x) <= last {
-            (s.armies)(x)
+            (s.armies)(x) as int
         } else if 0 < (s.captor)(x) <= last {
             1
         } else {
@@ -278,9 +221,13 @@ spec fn share(s: State, last: int) -> spec_fn(int) -> nat {
         }
 }
 
-spec fn holds(map: Map, s: State, turn: nat) -> bool {
+pub(crate) open spec fn owned(s: State) -> spec_fn(int) -> int {
+    |x: int| (s.armies)(x) as int
+}
+
+pub(crate) open spec fn holds(map: Map, s: State, turn: nat) -> bool {
     &&& (s.wave)(0) == 0 && (s.captor)(0) == 0 && (s.armies)(0) >= 1
-    &&& total(s.armies, map.tiles) == 1 + turn / 2
+    &&& total(owned(s), map.tiles) == 1 + turn / 2
     &&& forall|x: int| #![trigger (s.wave)(x)] #![trigger (s.captor)(x)]
             0 < x < map.tiles ==> is_consistent(s, x, turn)
     // A wave passes a tile only after an earlier one captured it.
@@ -288,14 +235,14 @@ spec fn holds(map: Map, s: State, turn: nat) -> bool {
             ==> 0 < x < map.tiles && 0 < (s.captor)(x) <= w <= (s.wave)(x)
 }
 
-spec fn is_consistent(s: State, x: int, turn: nat) -> bool {
+pub(crate) open spec fn is_consistent(s: State, x: int, turn: nat) -> bool {
     let (wave, captor) = ((s.wave)(x), (s.captor)(x));
     &&& ((s.armies)(x) > 0) == (wave > 0) && (captor > 0) == (wave > 0)
     &&& 0 <= captor <= wave <= turn
     &&& wave > 0 ==> (s.entered)(x, wave) && (s.entered)(x, captor)
 }
 
-proof fn invariants(map: Map, play: Play, turn: nat)
+pub(crate) proof fn invariants(map: Map, play: Play, turn: nat)
     requires
         is_play(map, play),
         turn <= play.len(),
@@ -304,9 +251,9 @@ proof fn invariants(map: Map, play: Play, turn: nat)
     decreases turn,
 {
     if turn == 0 {
-        let none = |x: int| 0nat;
+        let none = |x: int| 0int;
         nothing(none, map.tiles);
-        change(none, start().armies, map.tiles, 0);
+        change(none, owned(start()), map.tiles, 0);
     } else {
         let before = (turn - 1) as nat;
         invariants(map, play, before);
@@ -326,13 +273,13 @@ proof fn one_turn(map: Map, s: State, m: Option<Move>, turn: nat)
     let after = next(s, m, turn);
     let moved = match m { Some(m) => play_move(s, m, turn), None => s };
     if let Some(m) = m {
-        let left = |x: int| if x == m.start { ((s.armies)(x) - m.armies) as nat } else { (s.armies)(x) };
-        change(s.armies, left, map.tiles, m.start);
-        change(left, moved.armies, map.tiles, m.end);
+        let left = |x: int| (s.armies)(x) - if x == m.start { m.armies as int } else { 0 };
+        change(owned(s), left, map.tiles, m.start);
+        change(left, owned(moved), map.tiles, m.end);
         assert(m.start != 0 ==> (s.wave)(m.start) > 0);
         assert(m.end != 0 ==> (s.wave)(m.end) >= 0);
     }
-    change(moved.armies, after.armies, map.tiles, 0);
+    change(owned(moved), owned(after), map.tiles, 0);
     assert forall|x: int| #![trigger (after.wave)(x)] #![trigger (after.captor)(x)]
             0 < x < map.tiles implies is_consistent(after, x, turn + 1) by {
         assert(is_consistent(s, x, turn));
@@ -368,16 +315,16 @@ proof fn captures_take_time(map: Map, play: Play, turn: nat, last: nat)
         }
     } else {
         // One army is always at the general, and one more if it was just made.
-        let outside = |x: int| if x == 0 { 0nat } else { (s.armies)(x) };
+        let outside = |x: int| if x == 0 { 0int } else { (s.armies)(x) as int };
         smaller(share(s, last as int), outside, map.tiles);
-        change(s.armies, outside, map.tiles, 0);
+        change(owned(s), outside, map.tiles, 0);
         assert(before % 2 == 1 ==> (s.armies)(0) >= 2);
     }
-    smaller(|x: int| if 0 < (s.captor)(x) <= last { 1nat } else { 0 }, share(s, last as int), map.tiles);
+    smaller(captured(s, last as int), share(s, last as int), map.tiles);
 }
 
 /// Every tile that a wave enters takes a turn after the wave left.
-proof fn entries_take_time(map: Map, play: Play, turn: nat, first: nat, end: nat)
+pub(crate) proof fn entries_take_time(map: Map, play: Play, turn: nat, first: nat, end: nat)
     requires
         is_play(map, play),
         0 < first,
@@ -388,12 +335,12 @@ proof fn entries_take_time(map: Map, play: Play, turn: nat, first: nat, end: nat
     decreases turn,
 {
     let s = state(play, turn);
-    let all = |w: int| if w >= first { size(map, s.entered, w) } else { 0 };
+    let all = sizes_from(map, s.entered, first as int);
     if turn + 1 <= first {
         invariants(map, play, turn);
         assert forall|w: int| 0 <= w < end implies #[trigger] all(w) == 0 by {
             if w >= first {
-                nothing(|x: int| if (s.entered)(x, w) { 1nat } else { 0 }, map.tiles);
+                nothing(tiles_of(s.entered, w), map.tiles);
             }
         }
         nothing(all, end);
@@ -405,26 +352,17 @@ proof fn entries_take_time(map: Map, play: Play, turn: nat, first: nat, end: nat
         let m = play[before as int];
         assert(m.is_some() ==> is_legal(map, old, m.unwrap()));
         let who = if m.is_some() { mover(old, m.unwrap(), before) } else { 0 };
-        let sizes = |w: int| if w >= first { size(map, old.entered, w) } else { 0 };
+        let sizes = sizes_from(map, old.entered, first as int);
         assert forall|w: int| #![trigger sizes(w)] #![trigger all(w)] 0 <= w < end && w != who implies sizes(w) == all(w) by {
-            same(
-                |x: int| if (old.entered)(x, w) { 1nat } else { 0 },
-                |x: int| if (s.entered)(x, w) { 1nat } else { 0 },
-                map.tiles,
-            );
+            same(tiles_of(old.entered, w), tiles_of(s.entered, w), map.tiles);
         }
         change(sizes, all, end, who);
         let at = if m.is_some() { m.unwrap().end } else { 0 };
-        change(
-            |x: int| if (old.entered)(x, who) { 1nat } else { 0 },
-            |x: int| if (s.entered)(x, who) { 1nat } else { 0 },
-            map.tiles,
-            at,
-        );
+        change(tiles_of(old.entered, who), tiles_of(s.entered, who), map.tiles, at);
     }
 }
 
-proof fn change(f: spec_fn(int) -> nat, g: spec_fn(int) -> nat, n: nat, at: int)
+pub(crate) proof fn change(f: spec_fn(int) -> int, g: spec_fn(int) -> int, n: nat, at: int)
     requires
         0 <= at < n,
         forall|x: int| #![trigger f(x)] #![trigger g(x)] 0 <= x < n && x != at ==> f(x) == g(x),
@@ -439,7 +377,7 @@ proof fn change(f: spec_fn(int) -> nat, g: spec_fn(int) -> nat, n: nat, at: int)
     }
 }
 
-proof fn same(f: spec_fn(int) -> nat, g: spec_fn(int) -> nat, n: nat)
+pub(crate) proof fn same(f: spec_fn(int) -> int, g: spec_fn(int) -> int, n: nat)
     requires
         forall|x: int| #![trigger f(x)] #![trigger g(x)] 0 <= x < n ==> f(x) == g(x),
     ensures
@@ -451,7 +389,7 @@ proof fn same(f: spec_fn(int) -> nat, g: spec_fn(int) -> nat, n: nat)
     }
 }
 
-proof fn smaller(f: spec_fn(int) -> nat, g: spec_fn(int) -> nat, n: nat)
+pub(crate) proof fn smaller(f: spec_fn(int) -> int, g: spec_fn(int) -> int, n: nat)
     requires
         forall|x: int| #![trigger f(x)] #![trigger g(x)] 0 <= x < n ==> f(x) <= g(x),
     ensures
@@ -463,7 +401,19 @@ proof fn smaller(f: spec_fn(int) -> nat, g: spec_fn(int) -> nat, n: nat)
     }
 }
 
-proof fn nothing(f: spec_fn(int) -> nat, n: nat)
+pub(crate) proof fn added(f: spec_fn(int) -> int, g: spec_fn(int) -> int, sum: spec_fn(int) -> int, n: nat)
+    requires
+        forall|x: int| #![trigger sum(x)] 0 <= x < n ==> sum(x) == f(x) + g(x),
+    ensures
+        total(sum, n) == total(f, n) + total(g, n),
+    decreases n,
+{
+    if n > 0 {
+        added(f, g, sum, (n - 1) as nat);
+    }
+}
+
+pub(crate) proof fn nothing(f: spec_fn(int) -> int, n: nat)
     requires
         forall|x: int| 0 <= x < n ==> #[trigger] f(x) == 0,
     ensures

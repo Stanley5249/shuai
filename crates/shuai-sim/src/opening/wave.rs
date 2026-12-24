@@ -75,6 +75,8 @@ impl Target {
             forall|captures: int, passes: int| 0 <= captures <= self.captures && 0 <= passes
                 ==> #[trigger] proof::most_entered(
                     self.captures as int, self.round as int, captures, passes) <= most,
+            most <= self.captures,
+            2 * most <= self.round - self.captures,
     ))]
     pub(super) fn largest_wave(self) -> usize {
         self.captures.min((self.round - self.captures) / 2)
