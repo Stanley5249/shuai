@@ -158,3 +158,20 @@ test("duelists rematch, and one who disconnects loses on the next turn", async (
   await second!.next("disable_rematch");
   await second!.next("game_won");
 });
+
+test("a game ends without a winner when its last players leave together", async () => {
+  const [first, second, viewer] = await players("leaver", "follower", "witness");
+  const room = "deserted";
+  for (const [index, name] of ["leaver", "follower", "witness"].entries()) {
+    [first, second, viewer][index]!.socket.emit("join_private", room, `id of ${name}`);
+    await first!.next("queue_update", count(index + 1));
+  }
+  viewer!.socket.emit("set_custom_team", room, 17);
+  await first!.next("queue_update", ({ teams }) => teams.includes(17));
+  first!.socket.emit("set_force_start", room, true);
+  second!.socket.emit("set_force_start", room, true);
+  await viewer!.next("pre_game_start");
+  first!.socket.emit("leave_game");
+  second!.socket.emit("leave_game");
+  await viewer!.next("game_over");
+});

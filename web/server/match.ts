@@ -7,7 +7,7 @@ import type { Sim } from "./sim.ts";
 export type Client = Socket<ClientEvents, ServerEvents>;
 
 /** Who plays a color: a connected client or a bot. */
-export type Seat = {
+type Seat = {
   username: string;
   color: number;
   team: number;
@@ -85,7 +85,7 @@ export class Match {
       this.#emit("disable_rematch");
       this.#say({ ...this.#speaker(player), text: `${this.#name(player)} left.` });
     }
-    // Nobody is watching a game between bots any more.
+    // With nobody left to play or watch, even a game between bots ends.
     if (this.#clients.every((clients) => clients.size === 0)) this.#finish();
   }
 
@@ -158,10 +158,12 @@ export class Match {
     this.#send(game);
   }
 
-  /** Sends everyone the current state, and ends the game if a team has won. */
+  /** Sends everyone the current state, and ends the game if at most one team is left. */
   #send(game: number) {
     const { seats } = this.#setup;
     const { updates, winning_team } = this.#sim.updates(game);
+    // Nobody wins when the last players leave on the same turn.
+    const isDeserted = updates[0]?.scores.every(({ dead }) => dead) ?? true;
     for (const [viewer, update] of updates.entries()) {
       this.#turn = update.turn;
       const scores = update.scores.map((score) => ({
@@ -170,7 +172,7 @@ export class Match {
       }));
       this.#emitTo(viewer, "game_update", { ...update, scores });
     }
-    if (winning_team === null) return;
+    if (winning_team === null && !isDeserted) return;
     const winners = seats.keys().filter((player) => seats[player]?.team === winning_team);
     for (const player of winners) this.#emitTo(player, "game_won");
     this.#finish();

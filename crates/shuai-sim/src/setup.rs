@@ -39,7 +39,7 @@ pub enum SetupError {
     /// The map has no tiles.
     #[error("the map has no tiles")]
     EmptyMap,
-    /// The player count is outside 2 to [`MAX_PLAYERS`], or the teams do not match it.
+    /// The player count is outside 2 to 16, or the teams do not match it.
     #[error("{players} generals and {teams} teams do not make a game")]
     Players {
         /// The number of generals.

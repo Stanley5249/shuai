@@ -52,16 +52,16 @@ export class Room {
     // Only the first member, who opened the room, can change the game.
     if (this.#clients()[0] !== client) return;
     const speed = options.game_speed;
-    if (typeof speed === "number") {
-      this.#options = { game_speed: Math.min(Math.max(speed, 0.25), 20) };
-    }
+    if (typeof speed !== "number") return;
+    this.#options = { game_speed: Math.min(Math.max(speed, 0.25), 20) };
     this.#changed();
   }
 
   setTeam(client: Client, team: number) {
     const member = this.#members[this.#indexOf(client)];
     const valid = Number.isInteger(team) && team >= 1 && team <= SPECTATOR_TEAM;
-    if (member && valid) member.team = team;
+    if (!member || !valid) return;
+    member.team = team;
     this.#changed();
   }
 

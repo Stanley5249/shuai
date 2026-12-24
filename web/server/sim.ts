@@ -12,8 +12,8 @@ type Exports = {
   call: (start: number, length: number) => bigint;
 };
 
-export type Defeat = { player: number; killer: number | null };
-export type Updates = { updates: GameUpdate[]; winning_team: number | null };
+type Defeat = { player: number; killer: number | null };
+type Updates = { updates: GameUpdate[]; winning_team: number | null };
 
 /** The Rust simulator. Its crate `shuai-sim-wasm` documents each request. */
 export class Sim {
