@@ -18,6 +18,7 @@ mod grid;
 pub mod opening;
 mod order;
 pub mod replay;
+pub mod sandbox;
 mod setup;
 mod turn;
 pub mod update;
@@ -26,11 +27,12 @@ mod view;
 /// Convenience exports for running and observing a game.
 pub mod prelude {
     pub use crate::arena::{Bot, play};
-    pub use crate::game::{Attack, Event, Game, Move};
+    pub use crate::game::{Attack, Defeat, Game, Move};
     pub use crate::generate::random_map;
     pub use crate::grid::Grid;
     pub use crate::replay::{Playback, Replay, ReplayError};
-    pub use crate::setup::{City, Setup, SetupError};
+    pub use crate::sandbox::{Sandbox, SandboxError};
+    pub use crate::setup::{City, Setup, SetupError, check_teams};
     pub use crate::update::{GameUpdate, Updates};
     pub use crate::view::{Score, Terrain, View};
 }

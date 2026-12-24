@@ -10,4 +10,4 @@ const { url } = await serve({
   replays: process.env["REPLAYS"] ?? path("../../replays"),
   ...(existsSync(site) && { site }),
 });
-console.log(`Playing on ${url.href}`);
+console.log(`Serving the lab on ${url.href}`);

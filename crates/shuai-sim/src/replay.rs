@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::game::{Attack, Event, Game, Move};
+use crate::game::{Attack, Defeat, Game, Move};
 use crate::grid::Grid;
 use crate::setup::{City, Setup, SetupError};
 
@@ -63,6 +63,8 @@ pub struct Replay {
     pub id: String,
     /// The players' names.
     pub usernames: Vec<String>,
+    /// The number of each player's color.
+    pub colors: Vec<usize>,
     /// How the game started.
     pub setup: Setup,
     /// Every executed move, oldest first.
@@ -77,6 +79,7 @@ impl Replay {
     pub fn record(id: String, usernames: Vec<String>, setup: Setup, game: &Game) -> Self {
         Self {
             id,
+            colors: (0..usernames.len()).collect(),
             usernames,
             setup,
             moves: game.moves().to_vec(),
@@ -153,6 +156,10 @@ impl Replay {
         Ok(Self {
             id: fields.read(1)?,
             usernames: fields.read(4)?,
+            colors: match fields.list(18)? {
+                colors if colors.is_empty() => (0..setup.generals.len()).collect(),
+                colors => colors,
+            },
             setup,
             moves,
             exits,
@@ -205,7 +212,7 @@ impl Replay {
             armies(neutrals),
             empty,
             empty,
-            (0..players).collect::<Vec<_>>(),
+            self.colors,
             empty,
             [speed, &0.5, &0.5, &0.0, &0.5, &0.5, &0.0, &0.0, &0.0],
             empty,
@@ -248,10 +255,10 @@ impl Replay {
     /// # Panics
     /// Panics if the setup was changed into one that cannot start a game.
     #[must_use]
-    pub fn play(&self) -> Playback<'_> {
+    pub fn play(&self) -> Playback {
         Playback {
             game: Game::new(&self.setup).expect("a replay has a valid setup"),
-            replay: self,
+            replay: self.clone(),
             next_move: 0,
             next_exit: 0,
         }
@@ -260,18 +267,24 @@ impl Replay {
 
 /// A recorded game being played again.
 #[derive(Debug, Clone)]
-pub struct Playback<'a> {
+pub struct Playback {
     game: Game,
-    replay: &'a Replay,
+    replay: Replay,
     next_move: usize,
     next_exit: usize,
 }
 
-impl Playback<'_> {
+impl Playback {
     /// Returns the game at the current turn.
     #[must_use]
     pub fn game(&self) -> &Game {
         &self.game
+    }
+
+    /// Returns the recorded game.
+    #[must_use]
+    pub fn replay(&self) -> &Replay {
+        &self.replay
     }
 
     /// Applies the next recorded surrender of the current turn.
@@ -296,8 +309,8 @@ impl Playback<'_> {
         true
     }
 
-    /// Plays one recorded turn.
-    pub fn tick(&mut self) -> Vec<Event> {
+    /// Plays one recorded turn. Returns who lost.
+    pub fn tick(&mut self) -> Vec<Defeat> {
         while self.surrender() {}
         while let Some(step) = self.replay.moves.get(self.next_move)
             && step.turn <= self.game.turn()

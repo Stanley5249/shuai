@@ -6,9 +6,9 @@ Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-of
 | --- | --- |
 | `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
 | `shuai-cpsat` | [Opening schedules](formulation/opening.md) over a graph, as a CP-SAT model that the bot does not use |
-| `shuai-sim` | The game rules offline: turns, fog, server updates, replay files, the opening planner and bots |
-| `shuai-sim-wasm` | The simulator as a WebAssembly module that takes and returns JSON |
-| `web` | A local Socket.IO server over that module, and the web client |
+| `shuai-sim` | The game rules offline: turns, fog, server updates, replay files, the sandbox, the opening planner and bots |
+| `shuai-sim-wasm` | One sandbox as a WebAssembly module that takes and returns JSON |
+| `web` | The lab, a page that runs that module, and a local server for bots that speak the protocol |
 | `shuai` | [Game state](game-spec.md), session policy, gameplay and the executable |
 
 The binary, examples and tests share the application library.
@@ -75,14 +75,44 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 
 ## Fighter
 
-`Fighter` in `shuai-sim` decides one move from each `View`, so it plays the same in the arena, in the local server and through `play_fighter`. Its `Memory` keeps what the fog hides again and guesses where the opponent's general is. After the planned opening, every round of 50 turns collects one army, pushes it toward that guess and spends the other moves on land. Defense comes first.
+`Fighter` in `shuai-sim` decides one move from each `View`, so it plays the same in the arena, in the lab and through `play_fighter`. Its `Memory` keeps what the fog hides again and guesses where the opponent's general is. After the planned opening, every round of 50 turns collects one army, pushes it toward that guess and spends the other moves on land. Defense comes first.
 
 `play_fighter` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
+
+## Lab
+
+The simulator is for experiments on this computer, so it is a [chosen subset](decisions.md#simulate-for-experiments) of generals.io.
+
+```text
+address -> readStart -> Lab -> Sim (JSON) -> Sandbox -> Game
+                         |                      |
+                       board               bots, Replay
+```
+
+`Sandbox` owns one game and its timeline. `Timeline::Live` holds the game with its bots, and `Timeline::Past` holds a recording at one of its turns. `seek` makes the timeline past. Playing on from the last turn, or `branch` from an earlier one, makes it live again. Commands need the last turn, so nobody changes the past by accident.
+
+A recording keeps moves instead of boards. Going back plays it again from the start, which takes a few milliseconds. Going live shows each new bot every view up to that turn, so it remembers what it saw. Bots decide from their views alone, so a branch repeats the original until someone acts differently.
+
+The browser runs the module, so the lab needs no server to play. The page's address holds the players, teams and seed or map. A link or a reload therefore starts the same game, and `arena` prints such links for the games its first bot did not win.
+
+`Rooms` and `Match` in `web/server` offer the part of the protocol that `Session` uses in private rooms. They check the real bot end to end, and the lab opens the replays they save.
+
+The lab follows the [design language](design-language.md) of generals.io. Its look has three layers, and lint keeps them apart.
+
+| Layer | Holds |
+| --- | --- |
+| `theme.css`, and `theme.ts` for the board | Every color, size and space, as the only raw values |
+| `parts.css` | Each part, such as a button or a table, styled once with those values |
+| Components | Where the parts go, without a look of their own |
+
+To give a screen something new, read the design language first, then change the theme or a part.
 
 ## Vocabulary
 
 | Term | Meaning |
 | --- | --- |
+| lab | The page that plays, rewinds, branches and replays simulated games |
+| branch | To forget the turns after the shown one and continue from there |
 | match | One played game, from `game_start` to `game_over`. Session and gameplay use this |
 | game | The server's word for a match, kept in its events and in `GameState` |
 | room | A private game lobby, named by its `room_id`. It outlives a match |

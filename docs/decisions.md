@@ -33,3 +33,19 @@ Tuning did not close the gap. With five seconds, the best variant with a hint pr
 The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claims about every possible play, which tests cannot cover. The code of the search stays outside the proofs. Its loops and tables would need more proof than code, and a brute-force search on small maps can check them. The [design](design.md#opening) lists both sides.
 
 Verus has its own compiler and takes about a minute, so `just prove` is not part of `just ci`.
+
+## Simulate for experiments
+
+generals.io is built for strangers who play online. Shuai's simulator is built for one developer who tests bots, so it shares the rules and not the service. Turns, fog, move order, captures and updates follow the site exactly, because a bot tested against other rules learns the wrong lesson.
+
+The lab leaves out matchmaking, chat, rematches, accounts and idle kicks. It adds what an online game cannot have: pausing, rewinding, branching, changing who plays, and maps as text. Terrain and modifiers that ladder games do not use stay out until a bot needs them.
+
+Maps come from Shuai's own generator, which follows the site's style. It has not been compared with the site's generator. The live server may also run other rules than the script it sends to browsers.
+
+## Style the lab without a component library
+
+The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and the browser provides the behavior of each. A component library brings its own look, and the lab would override all of it to match the [design language](design-language.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the lab needs a control that browsers lack, such as a searchable menu.
+
+## Run the simulator in the browser
+
+A server that owned the games would need a protocol for every tool of the lab, and state for every open page. The module runs a turn in well under a millisecond, so the page calls it directly. The local server remains only for programs that speak Socket.IO.

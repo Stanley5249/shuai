@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use serde::Serialize;
+
 use crate::grid::Grid;
 use crate::setup::{Setup, SetupError};
 use crate::view::Terrain;
@@ -8,7 +10,7 @@ use crate::view::Terrain;
 const SURRENDER_TURNS: f64 = 50.0;
 
 /// A move a player asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Attack {
     /// The tile the army leaves.
     pub start: usize,
@@ -33,21 +35,13 @@ pub struct Move {
     pub turn: u32,
 }
 
-/// Something that happened to a player during a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
-    /// The killer took the victim's general, and with it all of the victim's land.
-    Captured {
-        /// Whose general fell. This player may have surrendered before.
-        victim: usize,
-        /// Who took it.
-        killer: usize,
-    },
-    /// The game ran too long or stood still, so this player lost to the largest one.
-    TimedOut {
-        /// Who lost.
-        player: usize,
-    },
+/// A player who lost during a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Defeat {
+    /// Who lost.
+    pub player: usize,
+    /// Who took the general, or `None` if the game ran too long or stood still.
+    pub killer: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +201,14 @@ impl Game {
         }
     }
 
+    /// Returns the attacks a player has queued, next one first.
+    ///
+    /// # Panics
+    /// Panics if there is no such player.
+    pub fn queue(&self, player: usize) -> impl Iterator<Item = Attack> {
+        self.players[player].queue.iter().map(|&(attack, _)| attack)
+    }
+
     /// Removes the newest attack from a player's queue.
     ///
     /// # Panics
@@ -301,7 +303,9 @@ impl Game {
             .collect()
     }
 
-    pub(crate) fn owner(&self, tile: usize) -> Option<usize> {
+    /// Returns who owns a tile.
+    #[must_use]
+    pub fn owner(&self, tile: usize) -> Option<usize> {
         match self.terrain.get(tile)? {
             Terrain::Player(player) => Some(usize::from(*player)),
             _ => None,

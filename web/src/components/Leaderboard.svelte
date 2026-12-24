@@ -1,104 +1,66 @@
 <script lang="ts">
-  import { COLORS } from "../names.ts";
-  import type { Score } from "../protocol.ts";
+  import type { Lab } from "../lab.svelte.ts";
+  import { botOf, HUMAN } from "../start.ts";
+  import { colorOf } from "../theme.ts";
 
-  type Props = {
-    scores: Score[];
-    usernames: string[];
-    teams: number[];
-    /** The team whose view is shown, in a replay. */
-    perspective?: number | undefined;
-    onperspective?: (team: number | undefined) => void;
-  };
-  let { scores, usernames, teams, perspective, onperspective }: Props = $props();
-
-  const groups = $derived.by(() => {
-    const byTeam = Map.groupBy(scores, (score) => teams[score.i] ?? score.i);
-    return [...byTeam].map(([team, members]) => ({
-      team,
-      members,
-      total: members.reduce((sum, { total }) => sum + total, 0),
-      tiles: members.reduce((sum, { tiles }) => sum + tiles, 0),
-    }));
-  });
-  const hasTeams = $derived(groups.length < scores.length);
+  let { lab }: { lab: Lab } = $props();
+  const { view, start } = $derived(lab);
+  const hasTeams = $derived(new Set(view.teams).size < view.teams.length);
 </script>
 
-{#snippet eye(team: number)}
-  {#if onperspective}
-    <td>
-      <input
-        type="checkbox"
-        aria-label="Show only what this team sees"
-        checked={perspective === team}
-        onchange={() => onperspective(perspective === team ? undefined : team)}
-      />
-    </td>
-  {/if}
-{/snippet}
-
-<table>
-  <thead>
-    <tr>
-      {#if onperspective}<th>View</th>{/if}
-      <th>Player</th>
-      <th>Army</th>
-      <th>Land</th>
-    </tr>
-  </thead>
-  <tbody>
-    {#each groups as { team, members, total, tiles } (team)}
-      {#if hasTeams}
-        <tr class="team">
-          {@render eye(team)}
-          <td>Team {team}</td>
+<div>
+  <table>
+    <thead>
+      <tr>
+        <th>POV</th>
+        {#if hasTeams}<th>Team</th>{/if}
+        <th>Player</th>
+        <th>Played By</th>
+        <th class="number">Army</th>
+        <th class="number">Land</th>
+      </tr>
+    </thead>
+    <tbody>
+      {#each view.scores as { i, dead, total, tiles } (i)}
+        <tr class={{ dead }}>
+          <td>
+            <input
+              type="checkbox"
+              aria-label={`Show only what ${start.usernames[i] ?? i} sees`}
+              checked={lab.viewer === i}
+              onchange={() => lab.look(lab.viewer === i ? undefined : i)}
+            />
+          </td>
+          {#if hasTeams}<td>{view.teams[i]}</td>{/if}
+          <td class="player" style:--player={colorOf(start.colors[i])}>{start.usernames[i]}</td>
+          <td>
+            <select
+              aria-label={`Who plays ${start.usernames[i] ?? i}`}
+              value={view.players[i] ?? HUMAN}
+              onchange={({ currentTarget }) => {
+                lab.assign(i, botOf(currentTarget.value));
+                // The keyboard goes back to the game.
+                currentTarget.blur();
+              }}
+            >
+              {#each [HUMAN, ...lab.bots] as name (name)}<option>{name}</option>{/each}
+            </select>
+          </td>
           <td>{total}</td>
           <td>{tiles}</td>
         </tr>
-      {/if}
-      {#each members as score (score.i)}
-        <tr class={{ dead: score.dead }}>
-          {#if hasTeams && onperspective}<td></td>{:else}{@render eye(team)}{/if}
-          <td class="name" style:background={COLORS[score.color]}>{usernames[score.i]}</td>
-          <td>{score.total}</td>
-          <td>{score.tiles}</td>
-        </tr>
       {/each}
-    {/each}
-  </tbody>
-</table>
+    </tbody>
+  </table>
+</div>
 
 <style>
-  table {
-    position: fixed;
-    top: 0;
-    right: 0;
-    z-index: 25;
-    min-width: 300px;
-    background: black;
-  }
-
-  :is(td, th) {
-    max-width: 250px;
-    padding: 5px;
-    overflow: hidden;
-    color: black;
-    text-align: center;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    background: white;
-  }
-
-  .name {
-    color: white;
-  }
-
-  .team td {
-    font-weight: 700;
-    background: #ddd;
-  }
-
-  .dead {
-    opacity: 0.4;
+  div {
+    grid-area: players;
+    align-self: start;
+    justify-self: end;
+    max-width: 100%;
+    max-height: 100%;
+    overflow: auto;
   }
 </style>

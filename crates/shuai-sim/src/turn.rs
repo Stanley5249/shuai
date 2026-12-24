@@ -1,6 +1,6 @@
 //! What happens during one turn.
 
-use crate::game::{Event, Game, Move, as_owner};
+use crate::game::{Defeat, Game, Move, as_owner};
 use crate::order::{Rank, execution_order};
 use crate::view::Terrain;
 
@@ -14,23 +14,23 @@ const MAX_TURNS: f64 = 50_000.0;
 const MAX_IDLE_TURNS: f64 = 2_000.0;
 
 impl Game {
-    /// Plays one turn: at most one move per player, then growth.
+    /// Plays one turn: at most one move per player, then growth. Returns who lost.
     ///
     /// A finished game stays as it is.
-    pub fn tick(&mut self) -> Vec<Event> {
-        let mut events = Vec::new();
+    pub fn tick(&mut self) -> Vec<Defeat> {
+        let mut defeats = Vec::new();
         if self.winning_team.is_some() {
-            return events;
+            return defeats;
         }
         let moves = self.take_moves();
         if moves.is_empty() {
             self.idle_turns += 1;
         } else {
             self.idle_turns = 0;
-            self.execute(&moves, &mut events);
+            self.execute(&moves, &mut defeats);
         }
         if self.turn > self.scaled(MAX_TURNS) || self.idle_turns > self.scaled(MAX_IDLE_TURNS) {
-            self.time_out(&mut events);
+            self.time_out(&mut defeats);
         }
         self.turn += 1;
         self.grow();
@@ -41,7 +41,7 @@ impl Game {
         }
         self.refresh_visibility();
         self.settle();
-        events
+        defeats
     }
 
     /// Takes each player's first valid attack, dropping the invalid ones before it.
@@ -78,7 +78,7 @@ impl Game {
         execution_order(ranked)
     }
 
-    fn execute(&mut self, moves: &[Move], events: &mut Vec<Event>) {
+    fn execute(&mut self, moves: &[Move], defeats: &mut Vec<Defeat>) {
         let mut swapped = None;
         for (position, &step) in moves.iter().enumerate() {
             if swapped == Some(position) || self.owner(step.start) != Some(step.player) {
@@ -92,7 +92,7 @@ impl Game {
                 self.moves.push(answer);
                 self.swap_land(step, answer);
             } else {
-                self.attack(step, events);
+                defeats.extend(self.attack(step));
             }
         }
     }
@@ -125,7 +125,8 @@ impl Game {
             }
     }
 
-    fn attack(&mut self, step: Move, events: &mut Vec<Event>) {
+    /// Moves an army and fights at its target. Returns whom that defeats.
+    fn attack(&mut self, step: Move) -> Option<Defeat> {
         // Earlier moves of this turn may have taken the army this one relied on.
         let moving = self.moving_army(step).max(0);
         let target = self.owner(step.end);
@@ -137,10 +138,10 @@ impl Game {
             if !self.is_general(step.end) && self.armies[step.start] > 0 {
                 self.terrain[step.end] = as_owner(step.player);
             }
-            return;
+            return None;
         }
         if moving == 0 {
-            return;
+            return None;
         }
         let defending = self.armies[step.end];
         self.armies[step.start] -= moving;
@@ -152,17 +153,16 @@ impl Game {
             let general_fell = self.is_general(step.end);
             self.terrain[step.end] = as_owner(step.player);
             if let Some(victim) = target.filter(|_| general_fell) {
-                self.capture(victim, step.player);
-                events.push(Event::Captured {
-                    victim,
-                    killer: step.player,
-                });
+                return self.capture(victim, step.player);
             }
         }
+        None
     }
 
     /// Gives the victim's land to the killer at half its army.
-    fn capture(&mut self, victim: usize, killer: usize) {
+    ///
+    /// This defeats only a victim that has not surrendered before.
+    fn capture(&mut self, victim: usize, killer: usize) -> Option<Defeat> {
         for (terrain, army) in self.terrain.iter_mut().zip(&mut self.armies) {
             if *terrain == as_owner(victim) {
                 *terrain = as_owner(killer);
@@ -171,9 +171,14 @@ impl Game {
         }
         self.cities.extend(self.players[victim].general.take());
         self.players[killer].has_kill = true;
-        if !self.players[victim].dead {
-            self.kill(victim);
+        if self.players[victim].dead {
+            return None;
         }
+        self.kill(victim);
+        Some(Defeat {
+            player: victim,
+            killer: Some(killer),
+        })
     }
 
     /// Returns whether two moves would each take the other player's general.
@@ -223,7 +228,7 @@ impl Game {
     }
 
     /// Leaves only the largest player alive.
-    fn time_out(&mut self, events: &mut Vec<Event>) {
+    fn time_out(&mut self, defeats: &mut Vec<Defeat>) {
         let mut living = self.living_players(|_| true);
         let totals = self.totals();
         living.sort_by_key(|&player| (totals[player], player));
@@ -231,7 +236,10 @@ impl Game {
         for player in living {
             self.exits.push((player, self.turn));
             self.kill(player);
-            events.push(Event::TimedOut { player });
+            defeats.push(Defeat {
+                player,
+                killer: None,
+            });
         }
     }
 
@@ -258,4 +266,46 @@ impl Game {
 
 fn halved(army: i32) -> i32 {
     (army + 1) / 2
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::*;
+
+    #[test]
+    fn a_player_is_defeated_once_even_if_its_general_falls_later() {
+        let setup = Setup {
+            grid: Grid {
+                width: 4,
+                height: 1,
+            },
+            generals: vec![0, 1, 3],
+            teams: vec![1, 2, 3],
+            mountains: Vec::new(),
+            cities: Vec::new(),
+            neutrals: Vec::new(),
+            speed: 1.0,
+        };
+        let capture = Attack {
+            start: 0,
+            end: 1,
+            half: false,
+        };
+        for surrenders in [false, true] {
+            let mut game = Game::new(&setup).unwrap();
+            // One army wins the tile once the first general outgrows the second.
+            game.armies[0] = 9;
+            if surrenders {
+                game.surrender(1);
+            }
+            game.push_attack(0, capture, 1);
+            let defeat = Defeat {
+                player: 1,
+                killer: Some(0),
+            };
+            let expected = if surrenders { vec![] } else { vec![defeat] };
+            assert_eq!(game.tick(), expected);
+            assert_eq!(game.scores()[0].land, 2);
+        }
+    }
 }

@@ -1,23 +1,37 @@
 <script lang="ts">
-  import Menu from "./pages/Menu.svelte";
-  import Play from "./pages/Play.svelte";
-  import Replay from "./pages/Replay.svelte";
-  import Replays from "./pages/Replays.svelte";
-  import { page } from "./router.svelte.ts";
+  import Setup from "./components/Setup.svelte";
+  import { Lab } from "./lab.svelte.ts";
+  import LabPage from "./Lab.svelte";
 
-  const [section = "", id] = $derived(page.path.split("/").slice(1).map(decodeURIComponent));
+  let lab = $state.raw<Lab>();
+  let error = $state<string>();
+  let setup = $state<Setup>();
+
+  async function show(loading: Promise<Lab>) {
+    try {
+      lab = await loading;
+      error = undefined;
+      setup?.close();
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason);
+      // The form is where the user corrects a game that cannot start.
+      setup?.show();
+    }
+  }
+
+  async function openFile(file: File) {
+    await show(Lab.open(await file.bytes()));
+  }
+
+  function startOver() {
+    error = undefined;
+    setup?.show();
+  }
+
+  void show(Lab.load(location.search));
 </script>
 
-{#key page.path}
-  {#if section === "games" && id}
-    <Play room={id} />
-  {:else if section === "1v1"}
-    <Play />
-  {:else if section === "replays" && id}
-    <Replay {id} />
-  {:else if section === "replays"}
-    <Replays />
-  {:else}
-    <Menu />
-  {/if}
-{/key}
+{#if lab}
+  {#key lab}<LabPage {lab} onsetup={startOver} />{/key}
+{/if}
+<Setup bind:this={setup} currentMap={lab?.start.map} {error} onopen={openFile} />

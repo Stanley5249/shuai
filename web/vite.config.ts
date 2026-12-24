@@ -5,11 +5,12 @@ export default defineConfig({
   plugins: [svelte()],
   server: {
     port: 5173,
+    // The simulator is built in the workspace of this directory.
+    fs: { allow: [".."] },
     strictPort: true,
-    // `just dev` runs the game server beside Vite.
+    // `just dev` runs the local server beside Vite.
     proxy: {
-      "/api": "http://127.0.0.1:8080",
-      "/socket.io": { target: "http://127.0.0.1:8080", ws: true },
+      "/replays": "http://127.0.0.1:8080",
     },
   },
 });

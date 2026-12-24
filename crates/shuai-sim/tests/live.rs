@@ -51,7 +51,7 @@ impl Simulation {
 
     fn send(&mut self) {
         for (player, updates) in self.updates.iter_mut().enumerate() {
-            let update = updates.next(&self.game, Some(player));
+            let update = updates.next(&self.game, player);
             self.sent[player].push(serde_json::to_value(update).unwrap());
         }
     }
@@ -163,6 +163,11 @@ fn replays_survive_a_round_trip_and_play_the_same_moves() {
         assert_eq!(game.moves(), replay.moves, "{name}");
         assert_eq!(game.exits(), replay.exits, "{name}");
     }
+}
+
+#[test]
+fn a_replay_keeps_the_colors_players_chose() {
+    assert_eq!(replay("2v2").colors, [0, 7, 1, 10]);
 }
 
 /// The standings come from the site's own replay viewer.

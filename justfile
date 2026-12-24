@@ -9,18 +9,23 @@ fmt: _fmt-rust _fmt-oxfmt _fmt-just
 
 # Check formatting, lints and types without changing sources.
 [parallel]
-check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web typecheck-web typecheck-server
+check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web lint-styles typecheck-web typecheck-server
 
 # Lint every Rust target.
 lint:
     cargo clippy --quiet --workspace --all-targets -- -D warnings
 
-# Lint the local server and the web client.
+# Lint the lab and the local server.
 [working-directory("web")]
 lint-web:
     bun run eslint . --max-warnings 0
 
-# Check the types of the web client.
+# Reject colors, sizes and spaces outside the lab's theme.
+[working-directory("web")]
+lint-styles:
+    bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0
+
+# Check the types of the lab.
 [working-directory("web")]
 typecheck-web:
     bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings --output human
@@ -41,7 +46,7 @@ test-targets *args:
 test-docs:
     cargo test --quiet --workspace --doc
 
-# Test the web client's logic, and the local server with real Socket.IO clients.
+# Test the lab's logic, and the local server with real Socket.IO clients.
 [working-directory("web")]
 test-web: _sim-wasm
     bun test
@@ -58,15 +63,19 @@ gen-docs:
 # Run the complete local validation gate.
 ci: check test gen-docs
 
-# Play simulated games on http://127.0.0.1:8080, with the generals.io protocol for bots.
+# Open the lab on http://127.0.0.1:8080, beside rooms for bots that speak the generals.io protocol.
 [working-directory("web")]
 serve: _sim-wasm
     bun run vite build --logLevel warn
     bun server/main.ts
 
-# Work on the web client at http://localhost:5173, beside a local server.
+# Work on the lab at http://localhost:5173, beside a local server.
 [parallel]
 dev: _dev-server _dev-web
+
+# Compare two simulated bots, such as `just arena fighter expander 200`.
+arena *args:
+    cargo run --quiet --release -p shuai-sim --example arena -- {{ args }}
 
 # Play the real bot against an idle bot on the production server.
 [env("RUST_LOG", "shuai=info")]

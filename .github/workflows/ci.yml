@@ -89,6 +89,9 @@ jobs:
       - run: bun run eslint . --max-warnings 0
         working-directory: web
       - if: ${{ !cancelled() }}
+        run: bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0
+        working-directory: web
+      - if: ${{ !cancelled() }}
         run: bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings
         working-directory: web
       - if: ${{ !cancelled() }}

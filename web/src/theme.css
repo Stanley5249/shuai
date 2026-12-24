@@ -1,0 +1,53 @@
+/*
+ * Every color, size and space of the page, as docs/design-language.md describes them.
+ * Lint rejects raw values anywhere else. The colors of the board are in theme.ts.
+ */
+:root {
+  --ground: #222;
+  --paper: white;
+  --sheet: #f9f9f9;
+  --bar: #bbb;
+  --ink: black;
+  --line-color: gray;
+  --accent: teal;
+  --accent-hover: #006e6e;
+  --alert: rgb(255 0 0 / 25%);
+  --shade: rgb(0 0 0 / 50%);
+  /* The markup sets it to the color of one player. */
+  --player: gray;
+  --faded: 0.4;
+  --motion: 0.2s ease-in-out;
+
+  --font: Quicksand, "Liberation Sans", sans-serif;
+  --font-code: monospace;
+  --text: 16px;
+  --text-button: 18px;
+  --text-title: 32px;
+
+  --space-1: 5px;
+  --space-2: 10px;
+  --space-3: 20px;
+  /* How far the setup dialog is from the top, so that its tabs stay in place. */
+  --space-sheet: 10vh;
+  /* Centers the thumb of a slider on its track. */
+  --space-thumb: -7px;
+  --line: 2px;
+  --line-thin: 1px;
+  --line-inset: -2px;
+  --corner: 4px;
+  --shadow: 2px 2px var(--accent);
+  --shadow-hover: 3px 3px var(--accent);
+  --shadow-inverted: 2px 2px var(--ink);
+  --shadow-inverted-hover: 3px 3px var(--ink);
+
+  --size-track: 4px;
+  --size-thumb-width: 12px;
+  --size-thumb-height: 18px;
+  --size-check: 18px;
+  --size-tab: 30px;
+  --size-number: 50px;
+  --size-name: 150px;
+  --size-field: 240px;
+  --size-sheet: 620px;
+  --size-sheet-height: 80%;
+}

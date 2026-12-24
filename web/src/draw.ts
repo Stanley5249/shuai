@@ -1,6 +1,7 @@
 import { FOG, FOG_OBSTACLE, MOUNTAIN, neighbors } from "./board.ts";
-import type { Board } from "./board.ts";
-import type { Orders } from "./orders.ts";
+import type { Cursor } from "./cursor.ts";
+import type { View } from "./sim.ts";
+import { BOARD } from "./theme.ts";
 
 /** Where the map's top left corner is on the canvas, and how wide a tile is. */
 export type Camera = { x: number; y: number; cell: number };
@@ -25,35 +26,41 @@ const ARROWS = [
 ];
 const ARROW = new Path2D("M-4 -3.5L3 0L-4 3.5Z");
 
-function background(board: Board, tile: number, colors: string[]): string {
+function background(board: View, tile: number, colors: string[]): string {
   const terrain = board.terrain[tile] ?? FOG;
-  if (terrain >= 0) return colors[terrain] ?? "#dcdcdc";
-  if (terrain === FOG || terrain === FOG_OBSTACLE) return "#393939";
-  if (terrain === MOUNTAIN) return "#bbbbbb";
-  return board.cities.has(tile) || board.armies[tile] ? "#808080" : "#dcdcdc";
+  if (terrain >= 0) return colors[terrain] ?? BOARD.empty;
+  if (terrain === FOG || terrain === FOG_OBSTACLE) return BOARD.fog;
+  if (terrain === MOUNTAIN) return BOARD.mountain;
+  return board.cities.includes(tile) || board.armies[tile] ? BOARD.neutral : BOARD.empty;
 }
 
-function icon(board: Board, tile: number): Path2D | undefined {
+function icon(board: View, tile: number): Path2D | undefined {
   const terrain = board.terrain[tile];
   if (terrain === MOUNTAIN || terrain === FOG_OBSTACLE) return ICONS.mountain;
   if (board.generals.includes(tile)) return ICONS.crown;
-  return board.cities.has(tile) ? ICONS.city : undefined;
+  return board.cities.includes(tile) ? ICONS.city : undefined;
 }
 
 function drawText(context: CanvasRenderingContext2D, text: string, y = 16) {
-  context.font = "700 12px Quicksand, sans-serif";
+  context.font = "400 12px Quicksand, sans-serif";
   context.textAlign = "center";
   context.textBaseline = "middle";
   context.lineWidth = 2;
-  context.strokeStyle = "rgb(0 0 0 / 60%)";
+  context.lineJoin = "round";
+  context.strokeStyle = BOARD.outline;
   context.strokeText(text, 16, y, 30);
-  context.fillStyle = "white";
+  context.fillStyle = BOARD.mark;
   context.fillText(text, 16, y, 30);
+}
+
+/** Returns the width of a border: a whole number of pixels, which grows with the tile. */
+function line(cell: number): number {
+  return (Math.max(1, Math.round(cell / 32)) * 32) / cell;
 }
 
 function drawTile(
   context: CanvasRenderingContext2D,
-  board: Board,
+  board: View,
   tile: number,
   colors: string[],
   cell: number,
@@ -62,29 +69,33 @@ function drawTile(
   context.fillRect(0, 0, 32, 32);
   const terrain = board.terrain[tile] ?? FOG;
   if (terrain !== FOG && terrain !== FOG_OBSTACLE) {
-    // One pixel at any zoom, like the borders of the site.
-    context.lineWidth = 32 / cell;
-    context.strokeStyle = "black";
+    context.lineWidth = line(cell);
+    context.strokeStyle = BOARD.line;
     context.strokeRect(0, 0, 32, 32);
   }
   const shape = icon(board, tile);
   if (shape) {
-    context.lineWidth = 1.6;
-    context.strokeStyle = "black";
+    context.lineWidth = 1.2;
+    context.strokeStyle = BOARD.line;
     context.stroke(shape);
   }
   const army = board.armies[tile];
   if (army) drawText(context, String(army));
 }
 
-function drawOrders(context: CanvasRenderingContext2D, board: Board, orders: Orders, cell: number) {
+function drawOrders(
+  context: CanvasRenderingContext2D,
+  board: View,
+  cursor: Cursor | undefined,
+  cell: number,
+) {
   const at = (tile: number, draw: () => void) => {
     context.save();
     context.translate((tile % board.width) * 32, Math.floor(tile / board.width) * 32);
     draw();
     context.restore();
   };
-  for (const { start, end } of orders.queue) {
+  for (const { start, end } of board.queues.flat()) {
     const direction = [1, board.width, -1, -board.width].indexOf(end - start);
     const arrow = ARROWS[direction];
     if (!arrow) continue;
@@ -92,36 +103,35 @@ function drawOrders(context: CanvasRenderingContext2D, board: Board, orders: Ord
       context.translate(arrow.x * 32, arrow.y * 32);
       context.rotate(arrow.angle);
       context.lineWidth = 1.5;
-      context.strokeStyle = "rgb(0 0 0 / 60%)";
+      context.strokeStyle = BOARD.outline;
       context.stroke(ARROW);
-      context.fillStyle = "white";
+      context.fillStyle = BOARD.mark;
       context.fill(ARROW);
     });
   }
 
-  const { selected, half } = orders;
-  if (selected === undefined) return;
-  for (const tile of neighbors(board, selected)) {
+  if (!cursor) return;
+  for (const tile of neighbors(board, cursor.tile)) {
     if (board.terrain[tile] === MOUNTAIN) continue;
     at(tile, () => {
-      context.fillStyle = "rgb(0 0 0 / 40%)";
+      context.fillStyle = BOARD.reachable;
       context.fillRect(0, 0, 32, 32);
     });
   }
-  at(selected, () => {
-    context.lineWidth = 64 / cell;
-    context.strokeStyle = "white";
+  at(cursor.tile, () => {
+    context.lineWidth = 2 * line(cell);
+    context.strokeStyle = BOARD.mark;
     context.strokeRect(0, 0, 32, 32);
-    if (half) drawText(context, "50%", 26);
+    if (cursor.half) drawText(context, "50%", 26);
   });
 }
 
-/** Draws the board with the player's queued moves on a canvas measured in CSS pixels. */
+/** Draws the board with the queued moves and the selection on a canvas of device pixels. */
 export function drawBoard(
   context: CanvasRenderingContext2D,
-  board: Board,
+  board: View,
   colors: string[],
-  orders: Orders,
+  cursor: Cursor | undefined,
   camera: Camera,
 ) {
   // Whole pixels leave no seams between tiles.
@@ -139,6 +149,6 @@ export function drawBoard(
     drawTile(context, board, tile, colors, cell);
     context.restore();
   }
-  drawOrders(context, board, orders, cell);
+  drawOrders(context, board, cursor, cell);
   context.restore();
 }
