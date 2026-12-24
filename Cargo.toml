@@ -58,3 +58,7 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 assertions_on_result_states = "warn"
 pedantic = { level = "warn", priority = -1 }
+
+# The opening search is too slow to play with unoptimized code.
+[profile.dev.package.shuai-sim]
+opt-level = 3

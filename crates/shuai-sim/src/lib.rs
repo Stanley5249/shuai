@@ -11,6 +11,7 @@ pub mod bot;
 mod game;
 mod generate;
 mod grid;
+pub mod opening;
 mod order;
 pub mod replay;
 mod setup;
