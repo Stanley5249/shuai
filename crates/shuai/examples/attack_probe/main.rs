@@ -29,7 +29,6 @@ use shuai_client::prelude::*;
 use sioc::prelude::*;
 use url::Url;
 
-#[path = "../support/accounts.rs"]
 mod accounts;
 mod probe;
 mod scenarios;

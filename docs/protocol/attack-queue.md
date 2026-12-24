@@ -121,7 +121,7 @@ The goal is that a wrong guess about the queue costs a match, never a false succ
 
 ## Reproducing this
 
-[`crates/shuai/examples/attack_probe/`](../../crates/shuai/examples/attack_probe/) plays scripted games in new private rooms and records every packet. [`crates/shuai/examples/live_match/`](../../crates/shuai/examples/live_match) runs the real bot against an idle bot. Both use the registered accounts in `user/accounts.db`, which Git ignores:
+[`crates/shuai/examples/attack_probe/`](../../crates/shuai/examples/attack_probe/) plays scripted games in new private rooms and records every packet. [`crates/shuai/examples/live_match/`](../../crates/shuai/examples/live_match) runs the real bot against an idle bot. The probe uses the registered accounts in `user/accounts.db`, and the live match uses two from `.env`. Git ignores both files:
 
 ```sh
 just probe <out-dir> [scenario...]

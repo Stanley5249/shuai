@@ -1,22 +1,16 @@
 //! Plays one room of matches on the production server, between the real bot and an idle
 //! opponent, and prints the replay URLs.
 //!
-//! It uses the first two registered accounts in `user/accounts.db`. Their IDs are never
-//! printed.
+//! `GENERALS_IO_USER_ID` is the account of the bot, and `GENERALS_IO_OPPONENT_USER_ID` the
+//! account of its opponent. `just` reads both from `.env`.
 //!
 //! The bots rejoin one room between matches, unless `--new-room` gives each match its
 //! own.
 //!
 //! ```sh
-//! RUST_LOG=shuai=info cargo run --example live_match -- [matches] [--new-room]
+//! just live-match [matches] [--new-room]
 //! ```
 
-#[path = "../support/accounts.rs"]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "this example only reads the accounts")
-)]
-mod accounts;
 mod room;
 #[cfg(test)]
 #[path = "../../src/test_support.rs"]
@@ -60,17 +54,13 @@ async fn main() -> Result<()> {
         .into_diagnostic()
         .wrap_err("the match count must be a positive number")?;
     let endpoint = Url::parse(ENDPOINT).into_diagnostic()?;
-    let mut user_ids = accounts::registered_user_ids().await?.into_iter();
-    let (Some(first), Some(second)) = (user_ids.next(), user_ids.next()) else {
-        return Err(miette!("user/accounts.db needs two registered accounts"));
-    };
     let bot = Account {
         endpoint: endpoint.clone(),
-        user_id: first,
+        user_id: read_user_id("GENERALS_IO_USER_ID")?,
     };
     let opponent = Account {
         endpoint,
-        user_id: second,
+        user_id: read_user_id("GENERALS_IO_OPPONENT_USER_ID")?,
     };
 
     let ctrl_c = CancellationToken::new();
@@ -88,6 +78,13 @@ async fn main() -> Result<()> {
         println!("{}", replay_url(&replay_id));
     }
     Ok(())
+}
+
+fn read_user_id(variable: &str) -> Result<String> {
+    std::env::var(variable)
+        .ok()
+        .filter(|user_id| !user_id.is_empty())
+        .ok_or_else(|| miette!("{variable} is not set, so fill it in `.env`"))
 }
 
 /// Plays `matches` in one new room, and returns the verified replay IDs.

@@ -25,4 +25,4 @@ Read the [design](docs/design.md) for session and gameplay ownership. After chan
 
 For protocol changes, check the [event index](docs/protocol/README.md) and preserve wire names.
 
-`just ci` needs no live account. Run `just live-match` only when you intend to play on the production server. It runs Shuai against an idle bot in a private room. Never commit `user/`. Remove user IDs from logs before sharing them.
+`just ci` needs no live account. Run `just live-match` only when you intend to play on the production server. It runs Shuai against an idle bot in a private room, with the two accounts in `.env`. Copy `.env.example` to create it. Never commit `.env` or `user/`. Remove user IDs from logs before sharing them.

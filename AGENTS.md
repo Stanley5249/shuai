@@ -24,9 +24,9 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `just arena <bot> <bot> [games]` compares two simulated bots and prints lab addresses for the games that the first did not win.
 
-`just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
+`just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It reads both accounts from `.env`, which can sit in the main checkout for every worktree. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 
-Live test accounts are in `user/accounts.db`, a Turso database under the directory Git ignores. Never commit anything under `user/` or print a `user_id`. Only one process can open the database at a time, so close other tools first. An entry with a `user_id` is registered. `just probe register <name>` registers a listed name, saving and backing up its ID before anything remote. Run it again after a failure: it reuses the saved ID.
+The test accounts of `just probe` are in `user/accounts.db`, a Turso database under the directory Git ignores. Never commit anything under `user/` or print a `user_id`. Only one process can open the database at a time, so close other tools first. An entry with a `user_id` is registered. `just probe register <name>` registers a listed name, saving and backing up its ID before anything remote. Run it again after a failure: it reuses the saved ID.
 
 ### Recovering accounts
 
