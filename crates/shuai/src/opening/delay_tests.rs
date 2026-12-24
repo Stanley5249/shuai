@@ -102,8 +102,12 @@ fn play(
     }
 }
 
+/// Plans whose waves overlap, or leave the general on two turns in a row.
+const TANGLED_MAPS: [u64; 5] = [82, 86, 98, 103, 142];
+
 fn plans() -> Vec<(Setup, Opening)> {
     (0..20)
+        .chain(TANGLED_MAPS)
         .map(|seed| {
             let setup = random_map(&[0, 1], seed);
             let view = Game::new(&setup).unwrap().view(0, false);
@@ -113,32 +117,43 @@ fn plans() -> Vec<(Setup, Opening)> {
         .collect()
 }
 
-/// Returns how many turns after its plan each move ran, and checks that each ran once.
+/// Returns how many turns after its plan each move ran, and checks that each ran at most
+/// once. A late plan may skip a move over its own land, and a complete one took the rest.
 fn ticks_late(opening: &Opening, played: &Played) -> Vec<usize> {
     assert!(played.is_complete, "the plan should finish");
-    assert_eq!(played.ran.len(), opening.moves.len());
-    (played.ran.iter().zip(&opening.moves))
-        .map(|(ran, planned)| {
-            assert_eq!((ran.start, ran.end), (planned.start, planned.end));
+    let mut planned = opening.moves.iter();
+    (played.ran.iter())
+        .map(|ran| {
+            let planned = (planned.find(|next| (next.start, next.end) == (ran.start, ran.end)))
+                .unwrap_or_else(|| panic!("{ran:?} is not the next move"));
             assert!(ran.turn >= planned.turn, "{ran:?} ran before {planned:?}");
             ran.turn - planned.turn
         })
         .collect()
 }
 
-/// Nothing can be queued ahead of a wave that had to wait for its armies, so only an
-/// update that such a wave leaves on may cost turns and land.
+/// Nothing can be queued ahead of a wave that had to wait for its armies, or behind a
+/// departure from the same tile. Only an update that such a move leaves on may cost turns
+/// and land.
 #[test]
 fn one_late_update_delays_no_move_with_one_before_it() {
     for (setup, opening) in plans() {
-        let follows = |turn| opening.moves.iter().any(|before| before.turn + 1 == turn);
+        let follows = |turn| {
+            (opening.moves.windows(2)).any(|pair| {
+                pair[1].turn == turn && pair[0].turn + 1 == turn && pair[0].start != pair[1].start
+            })
+        };
         for late_turn in 1..ROUND {
             let down = |turn| USUAL + if turn == late_turn { 600 } else { 0 };
             let played = play(&setup, &opening, "idle", down, |_| USUAL);
             let late = ticks_late(&opening, &played);
             let is_start = opening.moves.iter().any(|next| next.turn == late_turn);
             if !is_start || follows(late_turn) {
-                assert_eq!(late.iter().max(), Some(&0), "late update {late_turn}");
+                assert_eq!(
+                    late,
+                    vec![0; opening.moves.len()],
+                    "late update {late_turn}"
+                );
                 assert_eq!(played.land, opening.captures);
             } else {
                 assert!(
@@ -169,15 +184,17 @@ fn a_burst_of_old_updates_does_not_stop_the_plan() {
 fn moves_run_once_and_in_order_over_a_jittery_connection() {
     for (seed, (setup, opening)) in (0..).zip(plans()) {
         let mut random = Rng::with_seed(seed);
-        let mut other = random.fork();
-        let played = play(
-            &setup,
-            &opening,
-            "idle",
-            |_| USUAL + random.u32(0..800),
-            |_| USUAL + other.u32(0..800),
-        );
-        ticks_late(&opening, &played);
+        for _ in 0..50 {
+            let mut other = random.fork();
+            let played = play(
+                &setup,
+                &opening,
+                "idle",
+                |_| USUAL + random.u32(0..800),
+                |_| USUAL + other.u32(0..800),
+            );
+            ticks_late(&opening, &played);
+        }
     }
 }
 

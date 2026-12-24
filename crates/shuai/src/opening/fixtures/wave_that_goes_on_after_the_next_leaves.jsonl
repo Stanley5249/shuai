@@ -1,0 +1,7 @@
+{"evidence": "L", "source": "docs/protocol/attack-queue.md", "description": "The first path makes its last capture after the second one left. It waits for the armies of that capture too, and the second one only for its own.", "plan": [{"start_turn": 4, "vertices": [0, 1, 2]}, {"start_turn": 6, "vertices": [0, 3]}, {"start_turn": 7, "vertices": [2, 4]}]}
+{"turn": 4, "attack_index": 0, "owned": {"0": 3}, "expect": "wait_armies"}
+{"turn": 6, "attack_index": 0, "owned": {"0": 4}, "expect": [[0, 1, 1], [1, 2, 2]]}
+{"turn": 7, "attack_index": 1, "owned": {"0": 1, "1": 3}, "expect": [0, 3, 3]}
+{"turn": 8, "attack_index": 2, "owned": {"0": 2, "1": 1, "2": 2}, "expect": [2, 4, 4]}
+{"turn": 9, "attack_index": 3, "owned": {"0": 1, "1": 1, "2": 2, "3": 1}, "expect": "wait_index_advance"}
+{"turn": 10, "attack_index": 4, "owned": {"0": 2, "1": 1, "2": 1, "3": 1, "4": 1}, "expect": "complete"}

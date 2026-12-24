@@ -56,8 +56,8 @@ pub(super) enum Deviation {
     UnexplainedIndex,
     /// The next move's source is not owned.
     SourceLost,
-    /// A wave ran out of armies with captures still ahead, and only a general
-    /// generates more before the opening ends.
+    /// The armies for a capture are missing, and only a general generates more before the
+    /// opening ends.
     TooFewArmies,
 }
 
@@ -94,8 +94,8 @@ struct PlannedMove {
     earliest_turn: i64,
     planned_turn: i64,
     starts_wave: bool,
-    /// The moves of the wave from this one on.
-    ahead: Vec<OpeningMove>,
+    /// How many waves had left the general when these armies did.
+    wave: usize,
 }
 
 /// A submitted move that no update has proved yet.
@@ -123,25 +123,35 @@ pub(super) struct Execution {
 }
 
 impl Execution {
-    /// Splits the moves into waves from the general, and holds each wave until its turn.
+    /// Tells which wave from the general makes each move, and holds each wave until its
+    /// turn. A wave may leave while the one before it still goes on.
     #[must_use]
     pub(super) fn new(moves: &[OpeningMove]) -> Self {
-        let general = moves.first().map(|first| first.start);
-        let turn = |planned: &OpeningMove| i64::try_from(planned.turn).expect("a round is short");
-        let waves = moves.chunk_by(|_, next| Some(next.start) != general);
-        let moves = waves
-            .flat_map(|wave| {
-                wave.iter()
-                    .enumerate()
-                    .map(|(position, planned)| PlannedMove {
-                        from: planned.start,
-                        to: planned.end,
-                        half: planned.half,
-                        earliest_turn: turn(&wave[0]),
-                        planned_turn: turn(planned),
-                        starts_wave: position == 0,
-                        ahead: wave[position..].to_vec(),
-                    })
+        let mut latest_wave = 0;
+        let mut earliest_turn = 0;
+        let mut waves = HashMap::new();
+        let moves: Vec<PlannedMove> = (moves.iter())
+            .map(|planned| {
+                let planned_turn = i64::try_from(planned.turn).expect("a round is short");
+                let starts_wave = planned.start == moves[0].start;
+                if starts_wave {
+                    latest_wave += 1;
+                    earliest_turn = planned_turn;
+                    waves.insert(planned.start, latest_wave);
+                }
+                let wave = waves.get(&planned.start).copied().unwrap_or(latest_wave);
+                // Where armies meet, they belong to the later wave.
+                let end = waves.entry(planned.end).or_insert(wave);
+                *end = wave.max(*end);
+                PlannedMove {
+                    from: planned.start,
+                    to: planned.end,
+                    half: planned.half,
+                    earliest_turn,
+                    planned_turn,
+                    starts_wave,
+                    wave,
+                }
             })
             .collect();
         Self {
@@ -246,21 +256,23 @@ impl Execution {
             if !source.owned {
                 break Step::Deviated(Deviation::SourceLost);
             }
-            let is_owned = |end| tile(end).owned;
             if planned.starts_wave {
                 // A late departure leaves fewer armies for the next wave, so a wave
                 // waits for its general. The plan's own schedule never waits here.
-                if source.army < armies_for(&planned.ahead, is_owned) {
+                if source.army < armies_for(&self.moves[next_move..], tile) {
                     break Step::Wait(WaitReason::Armies);
                 }
             } else if source.army < 2 {
-                if planned.ahead.iter().any(|ahead| !is_owned(ahead.end)) {
+                if !tile(planned.to).owned {
                     break Step::Deviated(Deviation::TooFewArmies);
                 }
-                // The rest of this wave only crosses owned land. The move cannot run
-                // and would gain nothing, so nothing is left to prove.
+                // The move cannot run, and it would only cross owned land.
                 next_move += 1;
                 continue;
+            }
+            // If the move in flight runs late, it takes along what this one would move.
+            if ahead.is_some_and(|ahead| ahead.from == planned.from) {
+                break Step::Wait(WaitReason::IndexAdvance);
             }
             break Step::Attack(PlannedAttack {
                 from: planned.from,
@@ -327,21 +339,29 @@ fn moved(army: i64, half: bool) -> i64 {
     if half { army / 2 } else { (army - 1).max(0) }
 }
 
-/// Returns the fewest armies on the general with which a wave captures all of its tiles.
+/// Returns the fewest armies on the general with which the wave of the first move captures
+/// all of its tiles.
 ///
 /// More armies never hurt, because every stack of the wave is then at least as large.
-fn armies_for(wave: &[OpeningMove], is_owned: impl Fn(usize) -> bool) -> i64 {
+fn armies_for(plan: &[PlannedMove], tile: impl Fn(usize) -> Tile) -> i64 {
+    let first = &plan[0];
     let is_enough = |&armies: &i64| {
-        let mut stacks = HashMap::from([(wave[0].start, armies)]);
-        wave.iter().all(|planned| {
-            let start = stacks.get(&planned.start).copied().unwrap_or(0);
+        let mut stacks = HashMap::from([(first.from, armies)]);
+        let mut without_later = plan.iter().filter(|planned| planned.wave <= first.wave);
+        without_later.all(|planned| {
+            let army = |at| {
+                stacks.get(&at).copied().unwrap_or_else(|| {
+                    let Tile { owned, army } = tile(at);
+                    if owned { army } else { 0 }
+                })
+            };
+            let (start, end) = (army(planned.from), army(planned.to));
             let moved = moved(start, planned.half);
-            let end = (stacks.get(&planned.end).copied())
-                .unwrap_or_else(|| i64::from(is_owned(planned.end)));
-            stacks.insert(planned.start, start - moved);
-            stacks.insert(planned.end, end + moved);
-            // A move over owned land may fail, because nothing depends on it.
-            moved > 0 || end > 0
+            stacks.insert(planned.from, start - moved);
+            stacks.insert(planned.to, end + moved);
+            // A move over owned land may fail, because nothing depends on it. No army here
+            // helps a wave that left before.
+            moved > 0 || end > 0 || planned.wave < first.wave
         })
     };
     let most = i64::try_from(ROUND).expect("a round is short");
@@ -491,6 +511,7 @@ mod tests {
         one_update_shows_two_ticks,
         revisit_of_owned_tile,
         late_departure_waits_for_armies,
+        wave_that_goes_on_after_the_next_leaves,
         path_short_of_armies_stops_the_plan,
         path_tail_over_owned_land_is_skipped,
         lost_source_stops_the_plan,
