@@ -63,6 +63,8 @@ pub struct Replay {
     pub id: String,
     /// The players' names.
     pub usernames: Vec<String>,
+    /// The number of each player's color.
+    pub colors: Vec<usize>,
     /// How the game started.
     pub setup: Setup,
     /// Every executed move, oldest first.
@@ -77,6 +79,7 @@ impl Replay {
     pub fn record(id: String, usernames: Vec<String>, setup: Setup, game: &Game) -> Self {
         Self {
             id,
+            colors: (0..usernames.len()).collect(),
             usernames,
             setup,
             moves: game.moves().to_vec(),
@@ -153,6 +156,10 @@ impl Replay {
         Ok(Self {
             id: fields.read(1)?,
             usernames: fields.read(4)?,
+            colors: match fields.list(18)? {
+                colors if colors.is_empty() => (0..setup.generals.len()).collect(),
+                colors => colors,
+            },
             setup,
             moves,
             exits,
@@ -205,7 +212,7 @@ impl Replay {
             armies(neutrals),
             empty,
             empty,
-            (0..players).collect::<Vec<_>>(),
+            self.colors,
             empty,
             [speed, &0.5, &0.5, &0.0, &0.5, &0.5, &0.0, &0.0, &0.0],
             empty,

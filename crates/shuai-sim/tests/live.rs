@@ -165,6 +165,11 @@ fn replays_survive_a_round_trip_and_play_the_same_moves() {
     }
 }
 
+#[test]
+fn a_replay_keeps_the_colors_players_chose() {
+    assert_eq!(replay("2v2").colors, [0, 7, 1, 10]);
+}
+
 /// The standings come from the site's own replay viewer.
 #[test]
 fn games_with_combat_end_with_the_recorded_standings() {
