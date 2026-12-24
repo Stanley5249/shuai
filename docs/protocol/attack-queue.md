@@ -142,6 +142,6 @@ just live-match 3
 
 ## Fixtures
 
-The probe writes `client_event`, `server_event` and `server_packet`. Older captures use `out`, `in` and `signal`, respectively.
+The probe writes `client_event`, `server_event` and `server_packet`, which older captures call `out`, `in` and `signal`. It writes `closed` with the reason when a connection ends.
 
 [`crates/shuai/src/game/fixtures/live/`](../../crates/shuai/src/game/fixtures/live) holds the probe captures, level O, and a test decodes every packet and rebuilds `GameState` from them. [`crates/shuai/src/opening/fixtures/`](../../crates/shuai/src/opening/fixtures) holds replayable decisions for `Execution`, labelled by evidence level: `live_moves_prove_in_the_next_update` uses real values, and the rest are derived from the findings above. There is no preemption fixture, because Opening never preempts: with one move in flight, nothing is queued to preempt.

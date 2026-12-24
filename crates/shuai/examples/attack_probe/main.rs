@@ -105,8 +105,8 @@ async fn register(username: String) -> Result<()> {
                             return event.into_result().map(|_| ()).into_diagnostic();
                         }
                     }
-                    GeneralsIoMessage::Disconnected { .. } => {
-                        return Err(miette!("connection closed"));
+                    GeneralsIoMessage::Closed(reason) => {
+                        return Err(reason).into_diagnostic();
                     }
                     _ => {}
                 }

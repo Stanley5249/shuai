@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use miette::{IntoDiagnostic, Report, Result};
 use shuai_client::prelude::*;
+use sioc::error::CloseReason;
 use sioc::prelude::*;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, instrument};
@@ -141,7 +142,12 @@ impl Session {
             let cleanup = self.close().await;
             match (lifecycle, cleanup) {
                 (Err(error), Err(cleanup)) => {
-                    tracing::error!(error = %cleanup, "failed to clean up after session error");
+                    // Both carry the same reason once a phase saw the connection end.
+                    if !(error.is::<SessionConnectionError>()
+                        && cleanup.is::<SessionConnectionError>())
+                    {
+                        tracing::error!(error = ?cleanup, "failed to clean up after session error");
+                    }
                     Err(error)
                 }
                 (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
@@ -498,9 +504,8 @@ impl Session {
         }
     }
 
-    /// Releases the connection, and reports a connection failure that no phase saw.
-    /// The receiver drains to its end meanwhile, because only the end reveals the
-    /// failure.
+    /// Releases the connection, and reports a connection failure, which no phase may
+    /// have seen. The receiver drains meanwhile, because a full one stalls the client.
     #[instrument(skip_all)]
     async fn close(self) -> Result<()> {
         let Self {
@@ -510,7 +515,6 @@ impl Session {
             active_match,
             ..
         } = self;
-        let reported = rx.terminal_error().is_some();
         let close = async move {
             if let Some(surrender) = active_match {
                 // A failure here is only logged: the disconnect that follows also
@@ -528,9 +532,9 @@ impl Session {
         tokio::time::timeout(CLEANUP_GRACE, async { tokio::join!(close, drain) })
             .await
             .map_err(|_| Report::new(LifecycleError::CleanupTimedOut))?;
-        match rx.terminal_error() {
-            Some(cause) if !reported => {
-                Err(SessionConnectionError::Disconnected { cause: Some(cause) }.into())
+        match rx.close_reason() {
+            Some(reason @ CloseReason::Connection(_)) => {
+                Err(SessionConnectionError(reason.clone()).into())
             }
             _ => Ok(()),
         }

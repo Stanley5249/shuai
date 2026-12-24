@@ -9,6 +9,7 @@ use miette::{IntoDiagnostic, Result, miette};
 use serde_json::{Value, json};
 use shuai::game::{GameState, Terrain};
 use shuai_client::prelude::*;
+use sioc::error::CloseReason;
 use sioc::prelude::*;
 use tokio::task::JoinSet;
 use url::Url;
@@ -81,14 +82,21 @@ impl Probe {
 
     /// Receives one packet, records it, and applies game events to the state.
     pub(crate) async fn receive(&mut self) -> Result<Option<GeneralsIoEvent>> {
-        let packet = self
-            .rx
-            .recv()
-            .await
-            .ok_or_else(|| miette!("{} connection closed", self.label))?;
-        let ServerPacket::Event(event) = packet else {
-            self.record(&json!({"server_packet": packet_label(&packet)}))?;
-            return Ok(None);
+        let event = match self.rx.recv().await {
+            Some(ServerPacket::Event(event)) => event,
+            Some(ServerPacket::Connect(connect)) => {
+                self.record(&json!({"server_packet": format!("Connect({})", connect.sid)}))?;
+                return Ok(None);
+            }
+            None => {
+                let reason = self
+                    .rx
+                    .close_reason()
+                    .expect("sioc sets the reason before it ends the receiver")
+                    .to_string();
+                self.record(&json!({"closed": reason}))?;
+                return Err(miette!("{} connection closed: {reason}", self.label));
+            }
         };
         let payload = event.payload.clone();
         let raw: Value = serde_json::from_str(&payload).into_diagnostic()?;
@@ -275,7 +283,6 @@ impl Probe {
         self.trace.flush().into_diagnostic()?;
         let client = self.client.take().expect("a probe closes once");
         let Self { tx, mut rx, .. } = self;
-        let reported = rx.terminal_error().is_some();
         let join = async {
             tx.disconnect();
             drop(tx);
@@ -285,20 +292,10 @@ impl Probe {
         tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(join, drain) })
             .await
             .into_diagnostic()?;
-        match rx.terminal_error() {
-            Some(cause) if !reported => Err(miette!("{} connection failed: {cause}", self.label)),
+        match rx.close_reason() {
+            Some(reason @ CloseReason::Connection(_)) => Err(miette!("{}: {reason}", self.label)),
             _ => Ok(()),
         }
-    }
-}
-
-/// Labels a non-event packet in the format that earlier traces recorded.
-fn packet_label(packet: &ServerPacket) -> String {
-    match packet {
-        ServerPacket::Connect(connect) => format!("Connect({})", connect.sid),
-        ServerPacket::ConnectError(error) => format!("ConnectError({})", error.message),
-        ServerPacket::Disconnect => "Disconnect".to_owned(),
-        ServerPacket::Event(_) => "Event".to_owned(),
     }
 }
 

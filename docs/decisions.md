@@ -12,7 +12,7 @@ A forwarding task introduces a second queue at exactly the point where a rematch
 
 ## Preserve the connection boundary
 
-A reconnect starts a new server session. The old map diffs and queued moves cannot establish its state. Shuai disables automatic reconnection. It reads raw packets because a typed event listener skips namespace refusals and disconnects. Critical decoding failures stop play because later diffs depend on the missing update.
+A reconnect starts a new server session. The old map diffs and queued moves cannot establish its state. Shuai disables automatic reconnection. It reads raw packets because a typed event listener loses the payload of an event it cannot decode. Critical decoding failures stop play because later diffs depend on the missing update.
 
 ## Confirm exit before requeueing
 

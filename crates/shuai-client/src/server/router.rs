@@ -2,7 +2,7 @@
 
 use crate::prelude::*;
 use bytestring::ByteString;
-use sioc::error::{EventError, TerminalError};
+use sioc::error::{CloseReason, EventError};
 use sioc::prelude::*;
 use thiserror::Error;
 
@@ -186,17 +186,8 @@ pub enum GeneralsIoMessage {
     },
     /// A known event, or a nameless packet, that failed to decode.
     MalformedEvent(MalformedEvent),
-    /// The server rejected the namespace connection.
-    ConnectRejected {
-        /// The server's rejection message.
-        message: String,
-    },
-    /// The namespace or the connection ended.
-    Disconnected {
-        /// Why the connection failed, or `None` if the server or this client ended
-        /// the namespace.
-        cause: Option<TerminalError>,
-    },
+    /// The namespace ended, and why.
+    Closed(CloseReason),
 }
 
 impl From<DynEvent> for GeneralsIoMessage {
@@ -225,14 +216,20 @@ fn wire_event_name(payload: &str) -> Option<String> {
 /// Receives the next message from the connection.
 ///
 /// Cancel safe: the only suspend point is the channel receive. The end of the
-/// receiver is reported as [`GeneralsIoMessage::Disconnected`], which is terminal
-/// for the connection.
+/// receiver is reported as [`GeneralsIoMessage::Closed`], which is terminal for the
+/// connection.
+///
+/// # Panics
+///
+/// Panics if sioc ends the receiver without a reason, which would be a bug in sioc.
 pub async fn next_message(rx: &mut SocketReceiver) -> GeneralsIoMessage {
     match rx.recv().await {
         Some(packet) => packet.into(),
-        None => GeneralsIoMessage::Disconnected {
-            cause: rx.terminal_error(),
-        },
+        None => GeneralsIoMessage::Closed(
+            rx.close_reason()
+                .expect("sioc sets the reason before it ends the receiver")
+                .clone(),
+        ),
     }
 }
 
@@ -241,10 +238,6 @@ impl From<ServerPacket> for GeneralsIoMessage {
         match packet {
             ServerPacket::Connect(_) => Self::Connected,
             ServerPacket::Event(event) => event.into(),
-            ServerPacket::ConnectError(error) => Self::ConnectRejected {
-                message: error.message.to_string(),
-            },
-            ServerPacket::Disconnect => Self::Disconnected { cause: None },
         }
     }
 }

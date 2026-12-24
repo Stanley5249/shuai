@@ -5,6 +5,7 @@ use std::time::Duration;
 use miette::miette;
 use serde_json::{Value, json};
 use shuai_client::prelude::*;
+use sioc::error::CloseReason;
 use sioc::prelude::*;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -374,7 +375,7 @@ async fn server_disconnect_in_queue_is_an_error_and_does_not_hang() {
     let error = h.finish(&[]).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref(),
-        Some(SessionConnectionError::Disconnected { cause: None })
+        Some(SessionConnectionError(CloseReason::Server))
     ));
 }
 
@@ -386,7 +387,39 @@ async fn transport_loss_in_queue_reports_its_cause() {
     let error = h.finish(&[]).await.unwrap_err();
     assert!(matches!(
         error.downcast_ref(),
-        Some(SessionConnectionError::Disconnected { cause: Some(_) })
+        Some(SessionConnectionError(CloseReason::Connection(_)))
+    ));
+}
+
+#[tokio::test]
+async fn transport_loss_behind_unread_events_is_reported_on_shutdown() {
+    let mut server = FakeServer::start().await;
+    let shutdown = CancellationToken::new();
+    let session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
+        .unwrap()
+        .with_queue_mode(fixed());
+    // Gameplay stops after the connection ended, but before it read that far.
+    let run = session.run(async |context: MatchContext<'_>| {
+        while context.rx.close_reason().is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!context.rx.is_empty());
+        shutdown.cancel();
+        Ok(())
+    });
+    let script = async {
+        server.expect("get_username").await;
+        server.expect_private_join().await;
+        server.send(&game_start("game0"));
+        server.send(&json!(["pong_server"]));
+        server.drop_transport();
+    };
+    let (result, ()) = tokio::time::timeout(LONG, async { tokio::join!(run, script) })
+        .await
+        .expect("the session should stop");
+    assert!(matches!(
+        result.unwrap_err().downcast_ref(),
+        Some(SessionConnectionError(CloseReason::Connection(_)))
     ));
 }
 

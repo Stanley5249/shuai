@@ -1,29 +1,14 @@
 use miette::{Diagnostic, IntoDiagnostic, Result};
 use shuai_client::prelude::*;
-use sioc::error::{TerminalError, TryRecvError};
+use sioc::error::{CloseReason, TryRecvError};
 use sioc::prelude::*;
 use thiserror::Error;
 
-/// A connection failure observed while waiting for an event.
+/// The end of the connection, observed while waiting for an event.
 #[derive(Debug, Error, Diagnostic)]
-pub enum SessionConnectionError {
-    /// The namespace or the connection ended.
-    #[error("connection closed")]
-    #[diagnostic(code(shuai::session::disconnected))]
-    Disconnected {
-        /// Why the connection failed, or `None` if the server or this client ended
-        /// the namespace.
-        #[source]
-        cause: Option<TerminalError>,
-    },
-    /// The server rejected the namespace connection.
-    #[error("server rejected the connection: {message}")]
-    #[diagnostic(code(shuai::session::connect_rejected))]
-    ConnectRejected {
-        /// The server's rejection message.
-        message: String,
-    },
-}
+#[error("connection closed")]
+#[diagnostic(code(shuai::session::connection_closed))]
+pub struct SessionConnectionError(#[source] pub CloseReason);
 
 /// Returns the next known event, applying the shared message policy.
 ///
@@ -47,8 +32,10 @@ pub(super) fn discard_received_events(rx: &mut SocketReceiver) -> Result<()> {
             Ok(message) => log_discarded(handle_message(message.into())?),
             Err(TryRecvError::Empty) => return Ok(()),
             Err(TryRecvError::Disconnected) => {
-                let cause = rx.terminal_error();
-                return Err(SessionConnectionError::Disconnected { cause }.into());
+                let reason = rx
+                    .close_reason()
+                    .expect("sioc sets the reason before it ends the receiver");
+                return Err(SessionConnectionError(reason.clone()).into());
             }
         }
     }
@@ -101,12 +88,7 @@ fn handle_message(message: GeneralsIoMessage) -> Result<Option<GeneralsIoEvent>>
             tracing::warn!(event.name = %error.name, error = %error.source, "skipped malformed event");
             Ok(None)
         }
-        GeneralsIoMessage::ConnectRejected { message } => {
-            Err(SessionConnectionError::ConnectRejected { message }.into())
-        }
-        GeneralsIoMessage::Disconnected { cause } => {
-            Err(SessionConnectionError::Disconnected { cause }.into())
-        }
+        GeneralsIoMessage::Closed(reason) => Err(SessionConnectionError(reason).into()),
     }
 }
 
@@ -132,6 +114,8 @@ fn is_critical_event(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use sioc::error::TerminalError;
+
     use super::*;
 
     fn admit(payload: &str) -> Result<Option<GeneralsIoEvent>> {
@@ -172,28 +156,20 @@ mod tests {
     }
 
     #[test]
-    fn connection_outcomes_keep_their_type() {
+    fn connection_outcomes_keep_their_reason() {
         assert!(matches!(
             handle_message(GeneralsIoMessage::Connected),
             Ok(None)
         ));
-        let disconnected = handle_message(GeneralsIoMessage::Disconnected {
-            cause: Some(TerminalError::HeartbeatTimeout),
-        })
+        let closed = handle_message(GeneralsIoMessage::Closed(CloseReason::Connection(
+            TerminalError::HeartbeatTimeout,
+        )))
         .unwrap_err();
         assert!(matches!(
-            disconnected.downcast_ref(),
-            Some(SessionConnectionError::Disconnected {
-                cause: Some(TerminalError::HeartbeatTimeout)
-            })
-        ));
-        let rejected = handle_message(GeneralsIoMessage::ConnectRejected {
-            message: "no".to_owned(),
-        })
-        .unwrap_err();
-        assert!(matches!(
-            rejected.downcast_ref(),
-            Some(SessionConnectionError::ConnectRejected { .. })
+            closed.downcast_ref(),
+            Some(SessionConnectionError(CloseReason::Connection(
+                TerminalError::HeartbeatTimeout
+            )))
         ));
     }
 }
