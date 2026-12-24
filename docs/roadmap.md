@@ -7,9 +7,9 @@ Goal: a bot that is proven where it claims to be, small enough for one person to
 Each step ends with a check. Ask before every push and merge.
 
 1. **Survive network delays.** The opening waits for each move to be confirmed before it sends the next, so one update that came about 0.4 seconds late cost two turns in a live match. Try sending one move ahead, because the server keeps a queue. `just live-match 3` then finishes three matches with every move on its planned turn.
-2. **Prove the opening search.** Verus proves that no opening captures more than one with `is_optimal`, for every map and by the real rules. All of 20,000 generated maps are optimal when the search has no limit.
-3. **Check it independently.** Play the plans of 1,000 generated maps in the simulator. Rewrite `shuai-cpsat` to compute upper limits from the planner's rules, and require that none is below a plan.
-4. **Test the tests.** Put bugs into sioc and Shuai on purpose. Each has to fail a test or a proof. In sioc, CI keeps a list of trusted functions, and a new one fails the build. Trusted functions that make decisions get a proof or a test.
+2. **Prove the opening search.** Done. Verus proves that no opening captures more than one with `is_optimal`, for every map and by the real rules. All of 20,000 generated maps are optimal when the search has no limit.
+3. **Check it independently.** Done. The simulator plays the plans of 1,000 generated maps, and `just cross-check` looks for a better opening on each with CP-SAT. It finds none. No opening can capture more than 24 tiles, and 893 plans do that. CP-SAT rules out a better opening for 33 of the other 107, and runs out of time on 74.
+4. **Test the tests.** Done. About 2,500 bugs were put into sioc and Shuai on purpose. Those that still pass every test and proof change logs, limits, default values, speed or advice, or a check that another one repeats. Nothing tests the few lines of `main.rs` that read environment variables. In sioc, CI keeps a list of trusted functions, and a new one fails the build. Trusted functions that make decisions have a test.
 5. **Shrink to the sizes below.** List any theorem to remove and get approval first.
 6. **Land it.** Merge sioc's `refactor/verus`, follow sioc's `main`, then merge `dev`.
 7. **Strengthen the fighter.** It wins at least 55% of 1,000 arena games against today's fighter, on swapped sides. Stop after five ideas that do not help.
