@@ -54,6 +54,19 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 
 The search uses simpler rules than the game, where an army can divide in any way. These rules allow every real move, so nothing beats the best plan under them. `moves::play` then turns the waves into real moves of a whole or half army. If it cannot, the search drops that plan and `is_optimal` stays false. The search counts steps instead of time, so a map always gives the same plan.
 
+`just prove` checks the rules behind this with [Verus](https://github.com/verus-lang/verus):
+
+| Claim                                                              | Checked by |
+| ------------------------------------------------------------------ | ---------- |
+| No play has a larger wave than `Target::most_entered` allows       | Proof      |
+| A wave leaves the general through one neighbor and stays connected | Proof      |
+| A wave passes only tiles that earlier waves captured               | Proof      |
+| Prices in `Bound` never make a plan look worse than it is          | Proof      |
+| `Target`, `Later` and `moved` compute what the proofs use          | Proof      |
+| `Bound` adds up its tables correctly                               | Tests      |
+| The search skips no plan that could win                            | Tests      |
+| The moves are legal and capture the land                           | Tests      |
+
 The tests compare plans with a brute-force search over the real rules on small maps, and replay the moves in the simulator.
 
 `Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. Opening waits for server progress before surrendering and keeps receiving until match exit.

@@ -5,6 +5,10 @@
 //! the live server's current rules for mountains, cities, neutral armies and teams.
 //! It leaves out swamps, deserts, tunnels, lookouts, observatories, strongholds and
 //! modifiers, which the ladder games do not use.
+#![cfg_attr(
+    verus_only,
+    feature(allocator_ext, proc_macro_hygiene, sized_hierarchy)
+)]
 
 pub mod arena;
 pub mod bot;

@@ -2,6 +2,9 @@
 
 use std::collections::HashSet;
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
 use super::OpeningMove;
 use super::land::{HOME, Land};
 
@@ -163,6 +166,12 @@ impl Player<'_> {
 }
 
 /// Returns how many of a tile's armies move. One always stays.
+#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_spec(armies =>
+    ensures
+        army >= 2 ==> 0 < armies < army,
+        army < 2 ==> armies == 0,
+))]
 pub(super) fn moved(army: usize, half: bool) -> usize {
     if half {
         army / 2

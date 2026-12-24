@@ -6,3 +6,4 @@
 /replays/
 node_modules/
 /web/dist/
+.pixi/

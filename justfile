@@ -46,6 +46,10 @@ test-docs:
 test-web: _sim-wasm
     bun test
 
+# Prove the rules of the opening planner with Verus, which Pixi installs into `spec`.
+prove:
+    pixi run --manifest-path spec/pixi.toml verus
+
 # Build API documentation with warnings treated as errors.
 [env("RUSTDOCFLAGS", "-D warnings")]
 gen-docs:

@@ -15,5 +15,12 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+# Only for proofs, so no ordinary build sees it.
+[target.'cfg(verus_only)'.dependencies]
+vstd.workspace = true
+
+[package.metadata.verus]
+verify = true
+
 [lints]
 workspace = true

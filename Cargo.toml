@@ -48,9 +48,16 @@ lz-str = "0.2"
 getrandom = "0.4"
 turso = { version = "0.8", default-features = false }
 
+# The library of the Verus release in spec/tools/verus
+vstd = "=0.0.0-2026-12-20-0236"
+
 # Test support
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[workspace.lints.rust]
+# Only `cargo verus` sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
 
 [workspace.lints.clippy]
 allow_attributes = "warn"

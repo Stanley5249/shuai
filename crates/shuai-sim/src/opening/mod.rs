@@ -9,10 +9,14 @@
 //! - `bound` tells how much a partial plan can still be worth.
 //! - `search` finds good plans and proves that nothing beats them.
 //! - `moves` turns waves into moves of the real game.
+//!
+//! `proof.rs` has the proofs behind these rules, and `just prove` checks them.
 
 mod bound;
 mod land;
 mod moves;
+#[cfg(verus_only)]
+mod proof;
 mod search;
 #[cfg(test)]
 mod tests;

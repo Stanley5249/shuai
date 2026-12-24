@@ -6,7 +6,7 @@ A generals.io bot, unaffiliated with generals.io.
 
 ## Build and test
 
-Use the root `justfile`. Run `just fmt` before committing, `just check` for a quick check and `just ci` for full validation. Investigate intermittent failures with `just test-targets --stress-count 10`. Keep retries off so you can see each failure.
+Use the root `justfile`. Run `just fmt` before committing, `just check` for a quick check and `just ci` for full validation. Run `just prove` after changing the rules in `crates/shuai-sim/src/opening`, which needs [Pixi](https://pixi.sh). Investigate intermittent failures with `just test-targets --stress-count 10`. Keep retries off so you can see each failure.
 
 ## Running
 
