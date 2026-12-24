@@ -78,3 +78,19 @@ jobs:
       - run: cargo nextest run --locked --workspace --all-targets
       - if: ${{ !cancelled() }}
         run: cargo test --locked --workspace --doc
+
+  web:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - run: cargo build --locked --release --target wasm32-unknown-unknown -p shuai-sim-wasm
+      - run: bun run tsc -p tsconfig.server.json
+        working-directory: web
+      - if: ${{ !cancelled() }}
+        run: bun test
+        working-directory: web

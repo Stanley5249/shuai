@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "target": "esnext",
+    "lib": ["ESNext"],
+    "types": ["bun"],
+    "module": "preserve",
+    "moduleResolution": "bundler"
+  },
+  "include": ["server/**/*.ts", "vite.config.ts"]
+}

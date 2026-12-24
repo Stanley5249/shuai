@@ -1,0 +1,10 @@
+{
+  "extends": ["@tsconfig/svelte/tsconfig.json", "./tsconfig.base.json"],
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "types": ["svelte", "vite/client", "bun"],
+    "moduleDetection": "force"
+  },
+  "include": ["src/**/*.ts", "src/**/*.svelte"]
+}
