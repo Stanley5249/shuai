@@ -34,6 +34,10 @@ The lab leaves out matchmaking, chat, rematches, accounts and idle kicks. It add
 
 Maps come from Shuai's own generator, which follows the site's style. It has not been compared with the site's generator. The live server may also run other rules than the script it sends to browsers.
 
+## Style the lab without a component library
+
+The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and the browser provides the behavior of each. A component library brings its own look, and the lab would override all of it to match the [design language](design-language.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the lab needs a control that browsers lack, such as a searchable menu.
+
 ## Run the simulator in the browser
 
 A server that owned the games would need a protocol for every tool of the lab, and state for every open page. The module runs a turn in well under a millisecond, so the page calls it directly. The local server remains only for programs that speak Socket.IO.

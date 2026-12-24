@@ -9,7 +9,7 @@ fmt: _fmt-rust _fmt-oxfmt _fmt-just
 
 # Check formatting, lints and types without changing sources.
 [parallel]
-check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web typecheck-web typecheck-server
+check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web lint-styles typecheck-web typecheck-server
 
 # Lint every Rust target.
 lint:
@@ -19,6 +19,11 @@ lint:
 [working-directory("web")]
 lint-web:
     bun run eslint . --max-warnings 0
+
+# Reject colors, sizes and spaces outside the lab's theme.
+[working-directory("web")]
+lint-styles:
+    bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0
 
 # Check the types of the lab.
 [working-directory("web")]

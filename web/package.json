@@ -15,6 +15,8 @@
     "@types/bun": "^1.5.0",
     "eslint": "^10.17.0",
     "eslint-plugin-svelte": "^3.24.1",
+    "postcss-html": "^2.0.1",
+    "stylelint": "^18.3.0",
     "svelte": "^5.63.0",
     "svelte-check": "^4.8.2",
     "typescript": "^6.0.3",

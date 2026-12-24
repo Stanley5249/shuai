@@ -26,6 +26,31 @@ export default defineConfig(
     },
   },
   {
+    // Stylelint checks the style sheets. This covers styles in markup and on the canvas.
+    files: ["src/**/*.ts", "src/**/*.svelte"],
+    ignores: ["src/theme.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "SvelteStyleDirective[key.name.name!='--player'], SvelteAttribute[key.name='style']",
+          message: "Style a part in parts.css instead.",
+        },
+        {
+          selector:
+            "Literal[value=/^(#[0-9a-f]{3,8}|(rgb|hsl|hwb|lab|lch|oklab|oklch|color)a?\\(.*)$/i]",
+          message: "Take the color from theme.ts.",
+        },
+        {
+          selector:
+            "AssignmentExpression[left.property.name=/^(fill|stroke)Style$/] > Literal.right",
+          message: "Take the color from theme.ts.",
+        },
+      ],
+    },
+  },
+  {
     files: ["**/*.svelte", "**/*.svelte.ts"],
     languageOptions: { parserOptions: { parser: tseslint.parser, svelteConfig } },
     rules: {

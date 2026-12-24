@@ -76,7 +76,15 @@ The browser runs the module, so the lab needs no server to play. The page's addr
 
 `Rooms` and `Match` in `web/server` offer the part of the protocol that `Session` uses in private rooms. They check the real bot end to end, and the lab opens the replays they save.
 
-The lab looks like the replay page of generals.io. `app.css` holds the few parts it is made of. Use those before adding a size, color or kind of control.
+The lab follows the [design language](design-language.md) of generals.io. Its look has three layers, and lint keeps them apart.
+
+| Layer | Holds |
+| --- | --- |
+| `theme.css`, and `theme.ts` for the board | Every color, size and space, as the only raw values |
+| `parts.css` | Each part, such as a button or a table, styled once with those values |
+| Components | Where the parts go, without a look of their own |
+
+To give a screen something new, read the design language first, then change the theme or a part.
 
 ## Vocabulary
 
