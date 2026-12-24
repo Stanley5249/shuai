@@ -321,6 +321,31 @@ async fn game_lost_without_game_over_reports_eliminated() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_won_game_waits_for_game_over() {
+    let mut played = Played::start(CONFIG, game_start_data()).await;
+    let mut game = Game::open_field(WIDTH);
+    game.tick_until_attack(&mut played.server).await;
+    played.server.send(&json!(["game_won"]));
+    tokio::time::sleep(SHORT).await;
+    assert!(!played.run.is_finished(), "game_won must not end the phase");
+    played.server.send(&json!(["game_over"]));
+    played.result().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn game_won_without_game_over_is_fatal() {
+    let bounded = OpeningConfig {
+        game_over_timeout: SHORT,
+    };
+    let mut played = Played::start(bounded, game_start_data()).await;
+    let mut game = Game::open_field(WIDTH);
+    game.tick_until_attack(&mut played.server).await;
+    played.server.send(&json!(["game_won"]));
+    let result = played.result().await;
+    assert!(matches!(result, Err(MatchError::Fatal(_))), "{result:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn surrender_without_any_answer_is_fatal() {
     let bounded = OpeningConfig {
         game_over_timeout: SHORT,

@@ -64,6 +64,8 @@ fn rectangular_views_borrow_one_buffer_and_round_trip() {
 fn controlled_mutation_and_numeric_contract() {
     let mut map = Map::try_from(snapshot()).unwrap();
     map.set_army(0, 1, MAX_SAFE_INTEGER).unwrap();
+    assert_eq!(map.view().armies[(0, 1)], MAX_SAFE_INTEGER);
+    map.set_army(2, 0, 1).unwrap_err();
     map.set_army(0, 1, MAX_SAFE_INTEGER + 1).unwrap_err();
     map.set_army(0, 1, -1).unwrap_err();
     map.set_terrain(0, 3, Terrain::Empty).unwrap_err();
@@ -82,6 +84,7 @@ fn controlled_mutation_and_numeric_contract() {
         vec![1, 0],
         vec![1, 1, 0],
         vec![1, 1, -1, -1],
+        vec![1, 1, 0, -5],
         vec![i64::MAX, 2],
     ] {
         Map::try_from(invalid).unwrap_err();
@@ -128,9 +131,9 @@ fn state_is_atomic_and_resets() {
         .unwrap_err();
     state.start(start()).unwrap();
     assert!(state.map().is_none());
-    state
-        .update(update(replace(&snapshot()), vec![0, 2, 0, 5]))
-        .unwrap();
+    let mut initial = update(replace(&snapshot()), vec![0, 2, 0, 5]);
+    initial.deserts_diff = Some(vec![0, 1, 4]);
+    state.update(initial).unwrap();
     let mut changed = update(vec![2, 1, 8, 11], vec![1]);
     changed.turn = 2;
     state.update(changed).unwrap();
@@ -152,6 +155,7 @@ fn state_is_atomic_and_resets() {
     assert!(state.map().is_none());
     assert!(state.observation().is_none());
     assert_eq!(state.cities(), &[] as &[i64]);
+    assert_eq!(state.deserts(), None);
     state
         .update(update(replace(&[1, 1, 0, -1]), vec![]))
         .unwrap();
@@ -250,6 +254,9 @@ fn header_changes_optional_fields_and_desert_patches() {
 fn an_update_checks_the_positions_that_came_before_the_map_size() {
     let mut state = GameState::default();
     let mut metadata = start();
+    metadata.swamps = Some(vec![-1]);
+    state.start(metadata).unwrap_err();
+    let mut metadata = start();
     metadata.swamps = Some(vec![6]);
     state.start(metadata).unwrap();
     let error = state.update(update(replace(&snapshot()), vec![]));
@@ -264,7 +271,7 @@ fn every_rejected_update_preserves_all_committed_fields() {
     initial.stars = Some(vec![Some(-9_007_199_254_740_991.0)]);
     initial.deserts_diff = Some(vec![0, 1, 4]);
     state.update(initial).unwrap();
-    for case in 0..11 {
+    for case in 0..12 {
         let mut event = update(vec![2, 1, 9, 11], vec![1]);
         event.turn = 2;
         match case {
@@ -277,7 +284,8 @@ fn every_rejected_update_preserves_all_committed_fields() {
             6 => event.scores[0].neutralize_in = Some(-1.0),
             7 => event.deserts_diff = Some(vec![0, 1, 6]),
             8 => event.map_diff = vec![0, 2, 1, 1],
-            9 => {
+            9 => event.scores[0].tiles = -2,
+            10 => {
                 event.pings = Some(vec![TilePingData {
                     tile_index: 0,
                     player_color: 0,
@@ -417,6 +425,8 @@ fn tunnel_limits_are_a_separate_optional_segment() {
     let limits = view.tunnel_limits.unwrap();
     assert_eq!(limits[2], 2);
     assert_eq!(limits[(1, 1)], -1);
+    let smallest = Map::try_from(vec![1, 1, 0, -1, 0]).unwrap();
+    assert!(smallest.view().tunnel_limits.is_some());
     assert!(
         Map::try_from(snapshot())
             .unwrap()

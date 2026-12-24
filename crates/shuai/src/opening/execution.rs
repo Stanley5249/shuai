@@ -546,6 +546,7 @@ mod tests {
         let mut execution = Execution::new(&moves.concat());
         let attacks = steps(&mut execution, &update(1, 0, &[(0, 3), (2, 3), (4, 3)]));
         assert_eq!(attacks.len(), 2);
+        assert_eq!(execution.current_move(), "move 1 of 3, from 0 to 1");
     }
 
     #[test]
@@ -557,8 +558,39 @@ mod tests {
         assert_eq!(execution.observe(&ran), Ok(Some(2)));
     }
 
+    /// Land that was owned before does not tell whether a move ran, but the turns do.
+    #[test]
+    fn two_moves_need_two_ticks() {
+        for (turn, owned, expected) in [
+            (3, [(0, 2), (1, 1), (2, 3)], Ok(Some(0))),
+            (2, [(0, 3), (1, 1), (2, 1)], Err(Deviation::MoveFailed)),
+        ] {
+            let mut execution = Execution::new(&path_moves(1, &[0, 1, 2]));
+            let sent = steps(&mut execution, &update(1, 0, &[(0, 3), (1, 2)]));
+            assert_eq!(sent.len(), 2);
+            assert_eq!(execution.observe(&update(turn, 2, &owned)), expected);
+        }
+    }
+
+    #[test]
+    fn an_index_before_any_attack_is_unexplained() {
+        let observed = Execution::new(&path_moves(1, &[0, 1])).observe(&update(1, 1, &[(0, 3)]));
+        assert_eq!(observed, Err(Deviation::UnexplainedIndex));
+    }
+
+    #[test]
+    fn armies_that_came_back_leave_as_a_new_wave() {
+        let execution = Execution::new(&path_moves(1, &[0, 1, 0, 2]));
+        let waves: Vec<usize> = execution.moves.iter().map(|planned| planned.wave).collect();
+        assert_eq!(waves, [1, 1, 2]);
+    }
+
     #[test]
     fn a_wave_waits_for_what_each_of_its_stacks_needs() {
+        assert_eq!(
+            [moved(6, true), moved(6, false), moved(0, false)],
+            [3, 5, 0]
+        );
         let armies = |moves: &[OpeningMove], foreign| {
             armies_for(&Execution::new(moves).moves, |tile| Tile {
                 owned: tile == 0,
@@ -573,6 +605,18 @@ mod tests {
         moves[1].half = true;
         moves.extend(path_moves(3, &[1, 3]));
         assert_eq!(armies(&moves, 0), 4);
+        // The wave before has too few armies for its last move, and no army here helps it.
+        let paths = [
+            path_moves(1, &[0, 4, 5]),
+            path_moves(3, &[0, 6]),
+            path_moves(4, &[5, 7]),
+        ];
+        let moves = Execution::new(&paths.concat()).moves;
+        let left = |tile| Tile {
+            owned: tile != 6 && tile != 7,
+            army: i64::from(tile != 6 && tile != 7),
+        };
+        assert_eq!(armies_for(&moves[2..], left), 2);
     }
 
     #[test]
