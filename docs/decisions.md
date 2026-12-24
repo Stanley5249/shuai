@@ -4,7 +4,7 @@ See [design](design.md) for the current session and match contracts.
 
 ## Pass a gameplay function
 
-[Session](https://github.com/Stanley5249/shuai/issues/1) and [Opening](https://github.com/Stanley5249/shuai/issues/5) share a match boundary. An idle opponent needs neither solver jobs nor an attack scheduler. A universal bot trait or shared game loop would impose those decisions on other strategies. Revisit this only when several implementations share a stable contract that removes real duplication.
+[Session](https://github.com/Stanley5249/shuai/issues/1) and [Opening](https://github.com/Stanley5249/shuai/issues/5) share a match boundary. An idle opponent needs neither a planner nor an attack scheduler. A universal bot trait or shared game loop would impose those decisions on other strategies. Revisit this only when several implementations share a stable contract that removes real duplication.
 
 ## Lend the receiver to each phase
 
@@ -22,6 +22,6 @@ A reconnect starts a new server session. The old map diffs and queued moves cann
 
 A successful send only puts an attack in the local queue. Even the server's attack index can advance on a discarded move. Opening checks ownership as well as progress and keeps one move in flight. Retrying a cancelled send could duplicate a move. See the [evidence and limits](protocol/attack-queue.md).
 
-## Stop the solver before starting another match
+## Plan openings with a dedicated search
 
-Dropping an async future cannot stop native CP-SAT work. Cooperative shutdown and a bounded wait prevent a second solve from overlapping a worker that failed to stop. Gameplay, recovery and shutdown share one surrender guard because all three can request the same exit.
+CP-SAT needed one to six seconds for a plan. Its budget ran out on 10 of 24 generated maps, where it owned one to three tiles less than possible. It also needed a native library, a worker that could outlive a match, and a schedule that left room for the solve. The search in `shuai-sim` uses the shape of the problem instead: at most 24 captures, short paths from one tile, and few free tiles beside it. The CP-SAT model remains as an independent formulation.

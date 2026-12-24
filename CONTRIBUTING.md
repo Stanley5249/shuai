@@ -1,6 +1,6 @@
 # Contributing
 
-For the full workspace, follow the [solver build requirements](README.md#try-the-solver-offline).
+The full workspace includes `shuai-cpsat`, which needs the [build tools for cpsat](https://github.com/Stanley5249/cpsat#installation). The first build downloads OR-Tools and compiles a C++ bridge.
 
 - Run project commands with [just](https://just.systems/man/en/packages.html).
 - Formatting uses [Bun](https://bun.sh/docs/installation) to run Oxfmt.
@@ -11,10 +11,7 @@ For the full workspace, follow the [solver build requirements](README.md#try-the
 
 Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for the full test suite and API docs.
 
-Two test commands work without OR-Tools.
-
-- Run `cargo test -p shuai-client` for protocol changes.
-- Run `cargo test -p shuai --no-default-features` for game state and sessions.
+Only `shuai-cpsat` needs OR-Tools. To test one other crate without it, name the crate, as in `cargo test -p shuai`.
 
 On Windows, run solver examples through Cargo so they can find the OR-Tools DLLs.
 

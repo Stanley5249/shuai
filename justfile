@@ -11,8 +11,9 @@ fmt: _fmt-rust _fmt-oxfmt _fmt-just
 [parallel]
 check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web typecheck-web typecheck-server
 
-# Lint every target, and game state, Session and the probe without the solver.
-lint: (_clippy "--workspace") (_clippy "-p shuai --no-default-features")
+# Lint every Rust target.
+lint:
+    cargo clippy --quiet --workspace --all-targets -- -D warnings
 
 # Lint the local server and the web client.
 [working-directory("web")]
@@ -70,7 +71,7 @@ live-match *args:
 
 # Capture attack-queue scenarios, or manage live accounts, without the solver.
 probe *args:
-    cargo run -p shuai --no-default-features --example attack_probe -- {{ args }}
+    cargo run -p shuai --example attack_probe -- {{ args }}
 
 [working-directory("web")]
 _dev-server: _sim-wasm
@@ -82,9 +83,6 @@ _dev-web:
 
 _sim-wasm:
     cargo build --quiet --release --target wasm32-unknown-unknown -p shuai-sim-wasm
-
-_clippy *args:
-    cargo clippy --quiet --all-targets {{ args }} -- -D warnings
 
 _fmt-rust *args:
     cargo fmt --all {{ args }}

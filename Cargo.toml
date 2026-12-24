@@ -11,7 +11,6 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
 shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
-shuai-cpsat = { path = "./crates/shuai-cpsat", version = "0.1.0" }
 shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
 
 # Socket.IO client, from Git until sioc 0.6 is on crates.io

@@ -1,18 +1,8 @@
 # Shuai
 
-Shuai is a [generals.io](https://generals.io) bot named after 帥, the general in Chinese chess. It uses CP-SAT to capture as much land as possible in the opening. Once it finishes the plan, it surrenders.
+Shuai is a [generals.io](https://generals.io) bot named after 帥, the general in Chinese chess. It captures as much land as possible in the opening, with a plan that is nearly always proven optimal. Once it finishes the plan, it surrenders.
 
 Shuai is an independent project, unaffiliated with generals.io.
-
-## Try the solver offline
-
-Install the [build tools for cpsat](https://github.com/Stanley5249/cpsat#installation). The first build downloads OR-Tools and compiles a C++ bridge. Run this from the repository root.
-
-```sh
-cargo run -p shuai-cpsat --example opening
-```
-
-The solver prints the paths and the number of tiles they reach, excluding the starting tile. See the [opening model](docs/formulation/opening.md) to try a larger map.
 
 ## Play against Shuai
 
@@ -24,7 +14,7 @@ The bot connects to the live server. Use a separate account for the bot and keep
 
 Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before disconnecting. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 
-A lost connection ends the session. Restart the bot to join again. If you deploy a compiled binary, copy the [OR-Tools runtime libraries](https://github.com/Stanley5249/cpsat/blob/main/docs/build.md#deployment) alongside it.
+A lost connection ends the session. Restart the bot to join again.
 
 ## Play offline
 
@@ -51,13 +41,13 @@ Pass an async function to `Session::run`. Shuai calls it once per match with a `
 
 The [idle bot](crates/shuai/examples/live_match/room.rs) waits for the match to end or the session to stop. The [bot entry point](crates/shuai/src/main.rs) shows how to pass a strategy to the session.
 
-To reuse the session and game state without OR-Tools, disable the default features.
+To reuse the session and game state, add the library.
 
 ```sh
-cargo add --git https://github.com/Stanley5249/shuai shuai --no-default-features
+cargo add --git https://github.com/Stanley5249/shuai shuai
 ```
 
-For typed events and commands alone, use `shuai-client`. It also works without OR-Tools.
+For typed events and commands alone, use `shuai-client`.
 
 ```sh
 cargo add --git https://github.com/Stanley5249/shuai shuai-client

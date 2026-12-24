@@ -5,13 +5,13 @@ Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-of
 | Crate | Owns |
 | --- | --- |
 | `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
-| `shuai-cpsat` | [Opening schedules](formulation/opening.md) over a graph |
-| `shuai-sim` | The game rules offline: turns, fog, server updates and replay files |
+| `shuai-cpsat` | [Opening schedules](formulation/opening.md) over a graph, as a CP-SAT model that the bot does not use |
+| `shuai-sim` | The game rules offline: turns, fog, server updates, replay files and the opening planner |
 | `shuai-sim-wasm` | The simulator as a WebAssembly module that takes and returns JSON |
 | `web` | A local Socket.IO server over that module, and the web client |
 | `shuai` | [Game state](game-spec.md), session policy, gameplay and the executable |
 
-The binary, examples and tests share the application library. The default `opening` feature links the solver and OR-Tools. The attack probe runs without it.
+The binary, examples and tests share the application library.
 
 ## One receiver per session
 
@@ -44,9 +44,11 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 
 ## Opening
 
-`play_opening` waits for a usable map, then runs one solver off the async receive path. It accepts feasible and optimal schedules. Its loop handles server messages, solver completion, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
+`play_opening` waits for a usable map and plans once on a blocking thread, which takes half a second at most. It cannot use that time to move, because a good first path waits for more armies than that. Its loop then handles server messages, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
 
-`Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. Opening waits for server progress before surrendering and keeps receiving until match exit. Cancellation requests a native solver stop and waits for the worker. A worker that outlives its grace period stops the session.
+`plan_opening` is a depth-first search over paths from the general. It drops a branch once the armies, turns and free tiles near the general that are left cannot reach the wanted land. When no branch is left, the plan before it is proven optimal. The search counts steps instead of time, so a map always gives the same plan.
+
+`Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. Opening waits for server progress before surrendering and keeps receiving until match exit.
 
 The [live match example](../crates/shuai/examples/live_match/room.rs) runs several gameplay functions in one private room and checks match counts and replay IDs.
 
@@ -63,11 +65,11 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 | tick | One step of that counter, used when counting a duration |
 | attack index | How far the server has taken moves from the attack queue |
 | acknowledgement | A Socket.IO reply to a request. An attack index is not one |
-| plan | The solver's paths for one opening |
+| plan | The timed moves of one opening |
 | path | One army's route in a plan, with a start turn |
 | move | One step of a path, from a tile to a neighbor |
 | attack | The command that submits a move |
-| opening | The Opening bot's work at a match's start: solve a plan, execute it, then surrender |
+| opening | The Opening bot's work at a match's start: plan it, execute the plan, then surrender |
 | phase | A part of Session's lifecycle: queue, match, rematch |
 | stage | A part of one opening: `Stage` |
 | surrender | Giving up the match on the server, at most once, through `SurrenderOnce` |

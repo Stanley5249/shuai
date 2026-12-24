@@ -43,7 +43,6 @@ impl FakeServer {
     }
 
     /// Connects a client to the root namespace, without reconnection.
-    #[cfg(feature = "opening")]
     pub fn connect(
         &self,
     ) -> (
@@ -137,10 +136,6 @@ impl FakeServer {
     }
 
     /// Returns the next client command if one arrives within `wait`.
-    #[cfg_attr(
-        not(feature = "opening"),
-        expect(dead_code, reason = "only Opening's tests watch for silence")
-    )]
     pub async fn next_within(&mut self, wait: Duration) -> Option<Vec<Value>> {
         tokio::time::timeout(wait, self.transcript.recv())
             .await
@@ -150,10 +145,6 @@ impl FakeServer {
     }
 
     /// Returns the next client command's name.
-    #[cfg_attr(
-        not(feature = "opening"),
-        expect(dead_code, reason = "only Opening's tests read commands by name")
-    )]
     pub async fn expect_next_name(&mut self) -> String {
         let (event, _) = tokio::time::timeout(EXPECT_TIMEOUT, self.transcript.recv())
             .await

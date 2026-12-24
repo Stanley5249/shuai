@@ -1,7 +1,6 @@
 //! Game data processing, the connection lifecycle, and concrete gameplay.
 
 pub mod game;
-#[cfg(feature = "opening")]
 pub mod opening;
 pub mod session;
 
@@ -13,7 +12,6 @@ pub mod prelude {
     pub use crate::game::{
         GameState, GridView, MAX_SAFE_INTEGER, Map, MapView, Observation, PlayerId, Terrain,
     };
-    #[cfg(feature = "opening")]
     pub use crate::opening::{OpeningConfig, play_opening, play_opening_with};
     pub use crate::session::{
         LifecycleError, MatchContext, MatchError, QueueMode, Session, SessionConnectionError,

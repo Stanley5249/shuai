@@ -2,7 +2,7 @@
 //!
 //! The rules and their evidence are in `docs/protocol/attack-queue.md`.
 
-use shuai_cpsat::opening::Path;
+use shuai_sim::opening::OpeningMove;
 
 /// How many ticks the index may stay behind a submitted move. One tick is normal, and
 /// the rest tolerates missed ticks.
@@ -105,23 +105,26 @@ pub(super) struct Execution {
 }
 
 impl Execution {
-    /// Flattens solver paths into moves, each gated by its path's start turn.
+    /// Splits the moves into paths from the general, and holds each path until its turn.
     #[must_use]
-    pub(super) fn new(paths: &[Path]) -> Self {
-        let mut moves = Vec::new();
-        for path in paths {
-            for (position, pair) in path.vertices.windows(2).enumerate() {
-                moves.push(PlannedMove {
-                    from: pair[0],
-                    to: pair[1],
-                    earliest_turn: path.start_turn,
-                    planned_turn: path.start_turn
-                        + i64::try_from(position).expect("paths are short"),
-                    starts_path: position == 0,
-                    ahead: path.vertices[position + 1..].to_vec(),
-                });
-            }
-        }
+    pub(super) fn new(moves: &[OpeningMove]) -> Self {
+        let general = moves.first().map(|first| first.start);
+        let turn = |planned: &OpeningMove| i64::try_from(planned.turn).expect("a round is short");
+        let paths = moves.chunk_by(|_, next| Some(next.start) != general);
+        let moves = paths
+            .flat_map(|path| {
+                path.iter()
+                    .enumerate()
+                    .map(|(position, planned)| PlannedMove {
+                        from: planned.start,
+                        to: planned.end,
+                        earliest_turn: turn(&path[0]),
+                        planned_turn: turn(planned),
+                        starts_path: position == 0,
+                        ahead: path[position..].iter().map(|ahead| ahead.end).collect(),
+                    })
+            })
+            .collect();
         Self {
             moves,
             next_move: 0,
@@ -129,7 +132,7 @@ impl Execution {
         }
     }
 
-    /// Returns the turn the solver's schedule gives the move now in flight, or next.
+    /// Returns the turn the plan gives the move now in flight, or next.
     #[must_use]
     pub(super) fn planned_turn(&self) -> Option<i64> {
         self.moves
@@ -149,12 +152,6 @@ impl Execution {
             ),
             None => format!("the end of {total} moves"),
         }
-    }
-
-    /// Returns how many moves the plan has.
-    #[must_use]
-    pub(super) fn move_count(&self) -> usize {
-        self.moves.len()
     }
 
     /// Applies one observation. Repeated turns are safe, so heartbeats need no filtering.
@@ -235,7 +232,7 @@ mod tests {
 
     #[derive(Deserialize)]
     struct PlannedPath {
-        start_turn: i64,
+        start_turn: usize,
         vertices: Vec<usize>,
     }
 
@@ -277,6 +274,16 @@ mod tests {
         }
     }
 
+    fn path_moves(start_turn: usize, vertices: &[usize]) -> Vec<OpeningMove> {
+        (vertices.windows(2).enumerate())
+            .map(|(position, pair)| OpeningMove {
+                turn: start_turn + position,
+                start: pair[0],
+                end: pair[1],
+            })
+            .collect()
+    }
+
     fn replay(name: &str, fixture: &str) {
         let mut lines = fixture.lines();
         let header: Header = serde_json::from_str(lines.next().unwrap()).unwrap();
@@ -284,16 +291,10 @@ mod tests {
             ["L", "O"].contains(&header.evidence.as_str()),
             "{name} needs an evidence level"
         );
-        let paths: Vec<Path> = header
-            .plan
-            .into_iter()
-            .map(|path| Path {
-                start_turn: path.start_turn,
-                duration: 0,
-                vertices: path.vertices,
-            })
+        let moves: Vec<OpeningMove> = (header.plan.iter())
+            .flat_map(|path| path_moves(path.start_turn, &path.vertices))
             .collect();
-        let mut execution = Execution::new(&paths);
+        let mut execution = Execution::new(&moves);
         for (number, line) in lines.enumerate() {
             let observation: Observation = serde_json::from_str(line).unwrap();
             let progress = Progress {
@@ -344,19 +345,8 @@ mod tests {
 
     #[test]
     fn planned_turn_follows_the_schedule_through_each_path() {
-        let paths = [
-            Path {
-                start_turn: 4,
-                duration: 2,
-                vertices: vec![0, 1, 2],
-            },
-            Path {
-                start_turn: 8,
-                duration: 1,
-                vertices: vec![0, 3],
-            },
-        ];
-        let mut execution = Execution::new(&paths);
+        let moves = [path_moves(4, &[0, 1, 2]), path_moves(8, &[0, 3])].concat();
+        let mut execution = Execution::new(&moves);
         let planned: Vec<i64> = execution.moves.iter().map(|m| m.planned_turn).collect();
         assert_eq!(planned, [4, 5, 8]);
         assert_eq!(execution.planned_turn(), Some(4));
@@ -366,12 +356,7 @@ mod tests {
 
     #[test]
     fn a_plan_without_moves_is_complete() {
-        let paths = [Path {
-            start_turn: 2,
-            duration: 0,
-            vertices: vec![0],
-        }];
-        let step = Execution::new(&paths).observe(&Progress {
+        let step = Execution::new(&[]).observe(&Progress {
             turn: 0,
             attack_index: None,
             tile: |_| Tile {

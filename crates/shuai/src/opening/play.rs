@@ -6,66 +6,48 @@ use std::time::Duration;
 
 use miette::{IntoDiagnostic, Report, WrapErr, miette};
 use shuai_client::prelude::*;
-use shuai_cpsat::opening::{self, Outcome, Path, Solution};
 use sioc::prelude::*;
-use tokio::task::JoinError;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
 use super::execution::{Execution, Progress, Step, Tile, WaitReason};
-use super::problem::{build_problem, check_supported, plan_is_applicable, solve_options};
-use super::solve::OpeningSolve;
+use super::plan::{check_supported, plan};
 use crate::game::{GameState, PlayerId, Terrain};
 use crate::session::{MatchContext, MatchError, SurrenderOnce, next_event};
 
-const SOLVE_BUDGET: Duration = Duration::from_millis(5700);
 const GAME_OVER_TIMEOUT: Duration = Duration::from_secs(10);
-const SOLVER_GRACE: Duration = Duration::from_secs(5);
 const REACTION_TARGET: Duration = Duration::from_millis(300);
 
 /// The time limits of one Opening match.
 #[derive(Debug, Clone, Copy)]
 pub struct OpeningConfig {
-    /// The solver's budget, which also sets the earliest possible first path.
-    pub solve_budget: Duration,
     /// How long to wait for `game_over` once the match should be ending.
     pub game_over_timeout: Duration,
-    /// How long to wait for a stopped solver before reporting it.
-    pub solver_grace: Duration,
 }
 
 impl Default for OpeningConfig {
     fn default() -> Self {
         Self {
-            solve_budget: SOLVE_BUDGET,
             game_over_timeout: GAME_OVER_TIMEOUT,
-            solver_grace: SOLVER_GRACE,
         }
     }
 }
 
 /// Where one match's opening stands.
 enum Stage {
-    /// No map has arrived, so there is nothing to solve.
+    /// No map has arrived, so there is nothing to plan.
     AwaitingMap,
-    /// The solver is running while events keep flowing.
-    Solving(OpeningSolve),
     /// The plan is being submitted and reconciled.
     Executing(Execution),
-    /// No more attacks. Reading until `game_over`, up to the deadline, while a solver
-    /// that was asked to stop finishes.
-    AwaitingGameOver {
-        deadline: Instant,
-        stopping: Option<OpeningSolve>,
-    },
+    /// No more attacks. Reading until `game_over`, up to the deadline.
+    AwaitingGameOver { deadline: Instant },
 }
 
 impl Stage {
     fn name(&self) -> &'static str {
         match self {
             Self::AwaitingMap => "awaiting_map",
-            Self::Solving(_) => "solving",
             Self::Executing(_) => "executing",
             Self::AwaitingGameOver { .. } => "awaiting_game_over",
         }
@@ -87,15 +69,12 @@ pub async fn play_opening(context: MatchContext<'_>) -> Result<(), MatchError> {
     play_opening_with(OpeningConfig::default(), context).await
 }
 
-/// Solves, executes and surrenders the opening of one match.
+/// Plans, executes and surrenders the opening of one match.
 ///
-/// Returns `Ok(())` after `game_over`, or when `shutdown` is requested, and only once
-/// any solver has been stopped and seen to end.
+/// Returns `Ok(())` after `game_over`, or when `shutdown` is requested.
 ///
 /// # Errors
-/// Returns a classified [`MatchError`] when the opening cannot continue. A solver that
-/// fails to stop is [`MatchError::Fatal`], whatever the match did, because the next
-/// match must not start while it runs.
+/// Returns a classified [`MatchError`] when the opening cannot continue.
 #[instrument(skip_all)]
 pub async fn play_opening_with(
     config: OpeningConfig,
@@ -119,11 +98,12 @@ pub async fn play_opening_with(
         last_wait: None,
     };
     let result = run.drive(start).await;
-    run.finish(result).await
+    run.log(&result);
+    result
 }
 
 /// One match's opening. Its state outlives [`OpeningRun::drive`], so that
-/// [`OpeningRun::finish`] cleans up however that returned.
+/// [`OpeningRun::log`] reports the match however that returned.
 struct OpeningRun<'a> {
     config: OpeningConfig,
     rx: &'a mut SocketReceiver,
@@ -149,7 +129,7 @@ impl<'a> OpeningRun<'a> {
         let mut eliminated = false;
         loop {
             let game_over_deadline = match &self.stage {
-                Stage::AwaitingGameOver { deadline, .. } => Some(*deadline),
+                Stage::AwaitingGameOver { deadline } => Some(*deadline),
                 _ => None,
             };
             tokio::select! {
@@ -172,10 +152,10 @@ impl<'a> OpeningRun<'a> {
                             "applied update"
                         );
                         if matches!(self.stage, Stage::AwaitingMap) {
-                            let budget = self.config.solve_budget;
-                            let problem = build_problem(&game, budget).map_err(abandon)?;
-                            tracing::info!(turn = current_turn(&game), ?budget, "solve started");
-                            self.stage = Stage::Solving(OpeningSolve::start(problem, solve_options(budget)));
+                            let execution;
+                            (game, execution) = plan_execution(game).await?;
+                            self.stage = Stage::Executing(execution);
+                            decision_trigger = Instant::now();
                         }
                     }
                     GeneralsIoEvent::GameLost(Event { payload, .. }) => {
@@ -192,22 +172,6 @@ impl<'a> OpeningRun<'a> {
                     }
                     _ => {}
                 },
-                result = solver_finished(&mut self.stage) => {
-                    if let Stage::AwaitingGameOver { stopping, .. } = &mut self.stage {
-                        *stopping = None;
-                        log_stopped_solver(&result);
-                    } else {
-                        let execution = accept_outcome(result, &game)?;
-                        tracing::info!(
-                            turn = current_turn(&game),
-                            first_planned_turn = execution.planned_turn(),
-                            move_count = execution.move_count(),
-                            "plan accepted"
-                        );
-                        decision_trigger = Instant::now();
-                        self.stage = Stage::Executing(execution);
-                    }
-                }
                 result = send_finished(&mut pending_send) => {
                     result.into_diagnostic().map_err(MatchError::Fatal)?;
                     let finished = pending_send.take().expect("only a pending send finishes");
@@ -274,7 +238,6 @@ impl<'a> OpeningRun<'a> {
                 tracing::info!(turn, "opening completed, surrendering");
                 self.stage = Stage::AwaitingGameOver {
                     deadline: Instant::now() + self.config.game_over_timeout,
-                    stopping: None,
                 };
                 Ok(Some(PendingSend {
                     send: Box::pin(self.surrender.send(self.tx)),
@@ -288,35 +251,15 @@ impl<'a> OpeningRun<'a> {
         }
     }
 
-    /// Waits for any solver and reports how the opening ended. A failure to stop the
-    /// solver replaces `result`, because the next match must not start.
-    async fn finish(self, result: Result<(), MatchError>) -> Result<(), MatchError> {
-        let stage = self.stage.name();
-        let cleanup = match self.stage {
-            Stage::Solving(solve)
-            | Stage::AwaitingGameOver {
-                stopping: Some(solve),
-                ..
-            } => solve.reap(self.config.solver_grace).await,
-            _ => Ok(()),
-        };
-        let result = match (result, cleanup) {
-            (result, Ok(())) => result,
-            (Ok(()), Err(cleanup)) => Err(MatchError::Fatal(cleanup)),
-            (Err(error), Err(cleanup)) => {
-                tracing::error!(?error, "match error replaced by a solver cleanup failure");
-                Err(MatchError::Fatal(cleanup))
-            }
-        };
-        let outcome = match &result {
+    fn log(&self, result: &Result<(), MatchError>) {
+        let outcome = match result {
             Ok(()) if self.shutdown.is_cancelled() => "shutdown",
             Ok(()) => "game_over",
             Err(MatchError::Abandon(_)) => "abandoned",
             Err(MatchError::Eliminated(_)) => "eliminated",
             Err(MatchError::Fatal(_)) => "fatal",
         };
-        self.reactions.log(stage, outcome);
-        result
+        self.reactions.log(self.stage.name(), outcome);
     }
 }
 
@@ -340,7 +283,7 @@ fn observe(execution: &mut Execution, game: &GameState) -> Option<Step> {
     }))
 }
 
-/// Stops further attacks and any solve, and starts the deadline for `game_over` unless
+/// Stops further attacks, and starts the deadline for `game_over` unless
 /// the opening's own surrender already started it. A blocked attack is dropped without
 /// a retry, because it can no longer serve a match with a known result.
 fn end_opening(
@@ -352,39 +295,9 @@ fn end_opening(
         return;
     }
     *pending_send = None;
-    let deadline = Instant::now() + config.game_over_timeout;
-    let awaiting = Stage::AwaitingGameOver {
-        deadline,
-        stopping: None,
+    *stage = Stage::AwaitingGameOver {
+        deadline: Instant::now() + config.game_over_timeout,
     };
-    if let Stage::Solving(solve) = std::mem::replace(stage, awaiting) {
-        solve.request_stop();
-        *stage = Stage::AwaitingGameOver {
-            deadline,
-            stopping: Some(solve),
-        };
-    }
-}
-
-/// Reports a solver that ended after the opening stopped needing it. Its result has no
-/// use, and a failure cannot affect the next match, because the worker has ended.
-fn log_stopped_solver(result: &Result<Result<Outcome, opening::Error>, JoinError>) {
-    match result {
-        Ok(Ok(_)) => tracing::debug!("stopped solver ended"),
-        Ok(Err(error)) => tracing::warn!(%error, "stopped solver failed"),
-        Err(error) => tracing::warn!(%error, "stopped solver worker failed"),
-    }
-}
-
-async fn solver_finished(stage: &mut Stage) -> Result<Result<Outcome, opening::Error>, JoinError> {
-    match stage {
-        Stage::Solving(solve)
-        | Stage::AwaitingGameOver {
-            stopping: Some(solve),
-            ..
-        } => solve.finished().await,
-        _ => pending().await,
-    }
 }
 
 async fn send_finished(pending_send: &mut Option<PendingSend<'_>>) -> sioc::error::Result<()> {
@@ -401,64 +314,29 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
     }
 }
 
-/// Accepts a solved plan if it still applies to the latest map.
-fn accept_outcome(
-    result: Result<Result<Outcome, opening::Error>, JoinError>,
-    game: &GameState,
-) -> Result<Execution, MatchError> {
-    let outcome = result
-        .into_diagnostic()
-        .wrap_err("solver worker failed")
-        .map_err(MatchError::Fatal)?
-        .map_err(|error| match error {
-            opening::Error::Input(_) => abandon(error),
-            error => MatchError::Fatal(Report::from_err(error).wrap_err("solver failed")),
-        })?;
-    let solution = match outcome {
-        Outcome::Optimal { solution, timings } => {
-            tracing::info!(objective = solution.objective, ?timings, "solved optimally");
-            solution
-        }
-        Outcome::Feasible { solution, timings } => {
-            tracing::info!(objective = solution.objective, ?timings, "solved feasibly");
-            solution
-        }
-        Outcome::Infeasible { timings } => {
-            return Err(MatchError::Abandon(miette!(
-                "no feasible opening, after {timings:?}"
-            )));
-        }
-        Outcome::NoIncumbent { status, timings } => {
-            return Err(MatchError::Abandon(miette!(
-                "no incumbent opening: {status:?}, after {timings:?}"
-            )));
-        }
-        Outcome::BudgetExhausted { timings } => {
-            return Err(MatchError::Abandon(miette!(
-                "solve budget exhausted, after {timings:?}"
-            )));
-        }
-    };
-    let Solution { paths, .. } = &solution;
-    check_applicable(paths, game)?;
-    Ok(Execution::new(paths))
-}
-
-fn check_applicable(paths: &[Path], game: &GameState) -> Result<(), MatchError> {
-    let applicable = game.map().is_some_and(|map| {
-        game.metadata()
-            .and_then(|start| PlayerId::try_from(start.player_index).ok())
-            .is_some_and(|player| {
-                plan_is_applicable(paths.iter().flat_map(|path| &path.vertices), map, player)
-            })
-    });
-    if applicable {
-        Ok(())
-    } else {
-        Err(MatchError::Abandon(miette!(
-            "solved plan no longer fits the map"
-        )))
-    }
+/// Plans off the async threads and returns the state it borrowed. Events wait meanwhile,
+/// which costs nothing, because no opening can move this early.
+async fn plan_execution(game: GameState) -> Result<(GameState, Execution), MatchError> {
+    let started = Instant::now();
+    let (game, opening) = tokio::task::spawn_blocking(move || {
+        let opening = plan(&game);
+        (game, opening)
+    })
+    .await
+    .into_diagnostic()
+    .wrap_err("the planner failed")
+    .map_err(MatchError::Fatal)?;
+    let opening = opening.map_err(abandon)?;
+    tracing::info!(
+        turn = current_turn(&game),
+        captures = opening.captures,
+        is_optimal = opening.is_optimal,
+        elapsed = ?started.elapsed(),
+        first_turn = opening.moves[0].turn,
+        moves = opening.moves.len(),
+        "opening planned"
+    );
+    Ok((game, Execution::new(&opening.moves)))
 }
 
 fn abandon(error: impl std::error::Error + Send + Sync + 'static) -> MatchError {
@@ -468,7 +346,7 @@ fn abandon(error: impl std::error::Error + Send + Sync + 'static) -> MatchError 
 /// Summarizes the attacks of one opening. A decision is when the bot chose and began
 /// submitting, after the update or the accepted plan that allowed it. Acceptance is when
 /// `sioc` took the packet, which can be later under backpressure. Neither says when the
-/// server received or ran the move. `most_ticks_late` is the departure from the solver's
+/// server received or ran the move. `most_ticks_late` is the departure from the plan's
 /// schedule, which includes legitimate waits for armies, so it is not a reaction delay.
 #[derive(Debug, Default)]
 struct Reactions {
@@ -511,23 +389,22 @@ impl Reactions {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::mpsc;
 
     use serde_json::{Value, json};
-    use shuai_cpsat::opening::{Solution, Timings};
+    use shuai_sim::opening::OpeningMove;
 
     use super::*;
     use crate::test_support::{FakeServer, game_start_data};
 
     /// Longer than `REACTION_TARGET`, so measuring from the wrong event misses the target.
     const GAP: Duration = Duration::from_millis(400);
-    const START_TURN: i64 = 5;
+    const START_TURN: usize = 5;
 
     fn start_payload() -> Box<GameStartData> {
         Box::new(serde_json::from_value(game_start_data()).unwrap())
     }
 
-    fn update(turn: i64) -> Value {
+    fn update(turn: usize) -> Value {
         // A 2x2 map, with a general on tile 0 that has armies to move.
         json!(["game_update", {
             "turn": turn, "scores": [], "attackIndex": 0, "generals": [0, -1],
@@ -536,107 +413,36 @@ mod tests {
         }])
     }
 
-    /// Plays with a solver worker that finishes only when told to, and returns the
-    /// measurements after `script` has run and ended the match.
-    async fn reactions_during(
-        script: impl AsyncFnOnce(&mut FakeServer, mpsc::Sender<()>),
-    ) -> Reactions {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_decision_is_timed_from_the_update_that_allows_it() {
         let mut server = FakeServer::start().await;
         let (_client, tx, mut rx) = server.connect();
         assert!(matches!(rx.recv().await, Some(ServerPacket::Connect(_))));
-
-        let (release, released) = mpsc::channel();
-        let worker = tokio::task::spawn_blocking(move || {
-            released.recv().unwrap();
-            Ok(Outcome::Optimal {
-                solution: Solution {
-                    paths: vec![Path {
-                        start_turn: START_TURN,
-                        duration: 1,
-                        vertices: vec![0, 1],
-                    }],
-                    objective: 1,
-                },
-                timings: Timings::default(),
-            })
-        });
-        let surrender = SurrenderOnce::default();
-        let shutdown = CancellationToken::new();
         let mut run = OpeningRun {
             config: OpeningConfig::default(),
             rx: &mut rx,
             tx: &tx,
-            surrender: &surrender,
-            shutdown: &shutdown,
-            stage: Stage::Solving(OpeningSolve::from_worker(worker)),
+            surrender: &SurrenderOnce::default(),
+            shutdown: &CancellationToken::new(),
+            stage: Stage::Executing(Execution::new(&[OpeningMove {
+                turn: START_TURN,
+                start: 0,
+                end: 1,
+            }])),
             reactions: Reactions::default(),
             last_wait: None,
         };
-        let (result, ()) = tokio::join!(run.drive(start_payload()), script(&mut server, release));
-        result.unwrap();
-        run.reactions
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_decision_at_plan_acceptance_is_not_timed_from_the_older_update() {
-        let reactions = reactions_during(async |server, release| {
-            server.send(&update(START_TURN));
-            tokio::time::sleep(GAP).await;
-            release.send(()).unwrap();
-            assert_eq!(server.expect_next_name().await, "attack");
-            server.send(&json!(["game_over"]));
-        })
-        .await;
-        assert_eq!(reactions.attacks, 1);
-        assert_eq!(reactions.missed_target, 0, "{reactions:?}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_decision_at_a_later_update_is_not_timed_from_plan_acceptance() {
-        let reactions = reactions_during(async |server, release| {
+        let script = async {
             server.send(&update(START_TURN - 1));
-            // The plan is checked against the map, so the update must arrive first.
-            tokio::time::sleep(GAP).await;
-            release.send(()).unwrap();
             tokio::time::sleep(GAP).await;
             server.send(&update(START_TURN));
             assert_eq!(server.expect_next_name().await, "attack");
             server.send(&json!(["game_over"]));
-        })
-        .await;
-        assert_eq!(reactions.attacks, 1);
-        assert_eq!(reactions.missed_target, 0, "{reactions:?}");
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_solver_that_does_not_stop_in_time_is_fatal() {
-        let server = FakeServer::start().await;
-        let (_client, tx, mut rx) = server.connect();
-        let (release, released) = mpsc::channel();
-        let worker = tokio::task::spawn_blocking(move || {
-            released.recv().unwrap();
-            Ok(Outcome::Infeasible {
-                timings: Timings::default(),
-            })
-        });
-        let surrender = SurrenderOnce::default();
-        let shutdown = CancellationToken::new();
-        let run = OpeningRun {
-            config: OpeningConfig {
-                solver_grace: Duration::ZERO,
-                ..OpeningConfig::default()
-            },
-            rx: &mut rx,
-            tx: &tx,
-            surrender: &surrender,
-            shutdown: &shutdown,
-            stage: Stage::Solving(OpeningSolve::from_worker(worker)),
-            reactions: Reactions::default(),
-            last_wait: None,
         };
-        let result = run.finish(Ok(())).await;
-        release.send(()).unwrap();
-        assert!(matches!(result, Err(MatchError::Fatal(_))), "{result:?}");
+        let (result, ()) = tokio::join!(run.drive(start_payload()), script);
+        result.unwrap();
+        assert_eq!(run.reactions.attacks, 1);
+        assert_eq!(run.reactions.missed_target, 0, "{:?}", run.reactions);
     }
 
     /// A send that never finishes, as under backpressure, holding `token` until dropped.
@@ -676,15 +482,12 @@ mod tests {
         let token = Arc::new(());
         let deadline = Instant::now();
         let mut pending_send = Some(blocked_send(&token, None));
-        let mut stage = Stage::AwaitingGameOver {
-            deadline,
-            stopping: None,
-        };
+        let mut stage = Stage::AwaitingGameOver { deadline };
         end_opening(&mut stage, &mut pending_send, OpeningConfig::default());
         assert!(pending_send.is_some());
         assert!(matches!(
             stage,
-            Stage::AwaitingGameOver { deadline: kept, .. } if kept == deadline
+            Stage::AwaitingGameOver { deadline: kept } if kept == deadline
         ));
     }
 }

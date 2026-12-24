@@ -51,9 +51,6 @@ jobs:
           path: .cpsat-cache
           key: ortools-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo clippy --locked --workspace --all-targets
-      # Game state, Session and the probe must build without the solver.
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p shuai --no-default-features --all-targets
       - if: ${{ !cancelled() }}
         run: cargo doc --locked --no-deps --workspace
 

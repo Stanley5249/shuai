@@ -2488,7 +2488,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shuai-client",
- "shuai-cpsat",
+ "shuai-sim",
  "sioc",
  "thiserror",
  "tokio",

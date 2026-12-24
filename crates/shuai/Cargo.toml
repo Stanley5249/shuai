@@ -11,13 +11,11 @@ categories = ["games"]
 [[bin]]
 name = "shuai"
 path = "src/main.rs"
-required-features = ["opening"]
 
 # Explicit, so that Clippy's --all-targets also checks this example's tests.
 [[example]]
 name = "live_match"
 path = "examples/live_match/main.rs"
-required-features = ["opening"]
 test = true
 
 [dependencies]
@@ -26,7 +24,7 @@ miette = { workspace = true, features = ["fancy"] }
 serde.workspace = true
 serde_json.workspace = true
 shuai-client.workspace = true
-shuai-cpsat = { workspace = true, optional = true }
+shuai-sim.workspace = true
 sioc.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -41,12 +39,6 @@ getrandom.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-tungstenite.workspace = true
 turso.workspace = true
-
-[features]
-default = ["opening"]
-# The Opening bot. It links the OR-Tools native libraries, which game state and
-# Session do not need.
-opening = ["dep:shuai-cpsat"]
 
 [lints]
 workspace = true
