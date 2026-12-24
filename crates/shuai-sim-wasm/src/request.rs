@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use shuai_sim::bot;
 use shuai_sim::prelude::*;
@@ -55,13 +55,6 @@ pub enum Request {
     Replay { file: Vec<u8> },
     /// Returns the names of the bots.
     Bots,
-}
-
-/// A defeat, as `game_lost` reports it.
-#[derive(Debug, Serialize)]
-struct Defeat {
-    player: usize,
-    killer: Option<usize>,
 }
 
 struct Match {
@@ -212,18 +205,7 @@ impl Match {
                 self.game.push_attack(player, attack, turn);
             }
         }
-        (self.game.tick().into_iter())
-            .map(|event| match event {
-                Event::Captured { victim, killer } => Defeat {
-                    player: victim,
-                    killer: Some(killer),
-                },
-                Event::TimedOut { player } => Defeat {
-                    player,
-                    killer: None,
-                },
-            })
-            .collect()
+        self.game.tick()
     }
 }
 

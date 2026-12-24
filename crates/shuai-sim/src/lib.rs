@@ -22,7 +22,7 @@ mod view;
 /// Convenience exports for running and observing a game.
 pub mod prelude {
     pub use crate::arena::{Bot, play};
-    pub use crate::game::{Attack, Event, Game, Move};
+    pub use crate::game::{Attack, Defeat, Game, Move};
     pub use crate::generate::random_map;
     pub use crate::grid::Grid;
     pub use crate::replay::{Playback, Replay, ReplayError};

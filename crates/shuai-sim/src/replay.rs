@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::game::{Attack, Event, Game, Move};
+use crate::game::{Attack, Defeat, Game, Move};
 use crate::grid::Grid;
 use crate::setup::{City, Setup, SetupError};
 
@@ -296,8 +296,8 @@ impl Playback<'_> {
         true
     }
 
-    /// Plays one recorded turn.
-    pub fn tick(&mut self) -> Vec<Event> {
+    /// Plays one recorded turn. Returns who lost.
+    pub fn tick(&mut self) -> Vec<Defeat> {
         while self.surrender() {}
         while let Some(step) = self.replay.moves.get(self.next_move)
             && step.turn <= self.game.turn()

@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
 
+use serde::Serialize;
+
 use crate::grid::Grid;
 use crate::setup::{Setup, SetupError};
 use crate::view::Terrain;
@@ -33,21 +35,13 @@ pub struct Move {
     pub turn: u32,
 }
 
-/// Something that happened to a player during a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
-    /// The killer took the victim's general, and with it all of the victim's land.
-    Captured {
-        /// Whose general fell. This player may have surrendered before.
-        victim: usize,
-        /// Who took it.
-        killer: usize,
-    },
-    /// The game ran too long or stood still, so this player lost to the largest one.
-    TimedOut {
-        /// Who lost.
-        player: usize,
-    },
+/// A player who lost during a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Defeat {
+    /// Who lost.
+    pub player: usize,
+    /// Who took the general, or `None` if the game ran too long or stood still.
+    pub killer: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
