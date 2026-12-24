@@ -1,4 +1,5 @@
-//! Runs the simulator from JavaScript, without bindings to generate.
+//! Runs a [`Sandbox`](shuai_sim::sandbox::Sandbox) from JavaScript, without bindings to
+//! generate. An instance of the module holds one game.
 //!
 //! JavaScript writes a JSON [`Request`](request::Request) into a buffer from
 //! [`allocate`] and passes it to [`call`], which returns a JSON reply. Both numbers of

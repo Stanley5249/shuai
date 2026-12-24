@@ -51,7 +51,7 @@ impl Simulation {
 
     fn send(&mut self) {
         for (player, updates) in self.updates.iter_mut().enumerate() {
-            let update = updates.next(&self.game, Some(player));
+            let update = updates.next(&self.game, player);
             self.sent[player].push(serde_json::to_value(update).unwrap());
         }
     }

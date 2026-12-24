@@ -1,36 +1,41 @@
 <script lang="ts">
-  import type { Board } from "../board.ts";
+  import type { Cursor } from "../cursor.ts";
+  import { devicePixelRatio, innerHeight, innerWidth } from "svelte/reactivity/window";
   import { drawBoard } from "../draw.ts";
   import type { Camera } from "../draw.ts";
-  import { NO_ORDERS } from "../orders.ts";
-  import type { Orders } from "../orders.ts";
+  import type { View } from "../sim.ts";
 
   type Props = {
-    board: Board;
+    board: View;
     /** Each player's color. */
     colors: string[];
-    orders?: Orders;
-    onpick?: (tile: number) => void;
+    cursor: Cursor | undefined;
+    onpick: (tile: number) => void;
   };
-  let { board, colors, orders = NO_ORDERS, onpick }: Props = $props();
+  let { board, colors, cursor, onpick }: Props = $props();
 
+  /** The pixels above and below a fitted map, which the controls cover. */
+  const MARGIN = { top: 10, bottom: 110 };
   const ZOOM = { min: 10, max: 80 };
   /** How far the pointer moves, in pixels, before a click becomes a drag. */
   const DRAG = 5;
 
   let canvas: HTMLCanvasElement;
-  let width = $state(0);
-  let height = $state(0);
+  const width = $derived(innerWidth.current ?? 0);
+  const height = $derived(innerHeight.current ?? 0);
+  /** Device pixels per CSS pixel. It also changes with the zoom of the browser. */
+  const ratio = $derived(devicePixelRatio.current ?? 1);
   /** Where the user moved the map, or `undefined` to fit it in the window. */
   let moved = $state.raw<Camera>();
   let drag: { x: number; y: number; camera: Camera; moving: boolean } | undefined;
 
   const fitted = $derived.by((): Camera => {
-    const largest = Math.min((width * 0.95) / board.width, (height * 0.9) / board.height, 40);
+    const space = height - MARGIN.top - MARGIN.bottom;
+    const largest = Math.min((width * 0.95) / board.width, space / board.height, 40);
     const cell = Math.max(Math.floor(largest), ZOOM.min);
     return {
       x: (width - board.width * cell) / 2,
-      y: (height - board.height * cell) / 2,
+      y: MARGIN.top + (space - board.height * cell) / 2,
       cell,
     };
   });
@@ -57,13 +62,12 @@
   }
 
   $effect(() => {
-    const ratio = window.devicePixelRatio;
-    canvas.width = width * ratio;
-    canvas.height = height * ratio;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
     const context = canvas.getContext("2d");
     if (!context) return;
-    context.scale(ratio, ratio);
-    drawBoard(context, board, colors, orders, camera);
+    const { x, y, cell } = camera;
+    drawBoard(context, board, colors, cursor, { x: x * ratio, y: y * ratio, cell: cell * ratio });
   });
 
   function pointerdown(event: PointerEvent) {
@@ -85,7 +89,7 @@
     const column = Math.floor((event.clientX - camera.x) / camera.cell);
     const row = Math.floor((event.clientY - camera.y) / camera.cell);
     const inside = column >= 0 && column < board.width && row >= 0 && row < board.height;
-    if (inside) onpick?.(row * board.width + column);
+    if (inside) onpick(row * board.width + column);
   }
 
   function wheel(event: WheelEvent) {
@@ -94,7 +98,6 @@
   }
 </script>
 
-<svelte:window bind:innerWidth={width} bind:innerHeight={height} />
 <canvas
   bind:this={canvas}
   onpointerdown={pointerdown}

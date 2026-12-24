@@ -56,7 +56,7 @@ impl From<Score> for ScoreUpdate {
     }
 }
 
-/// Builds the updates of one player or spectator, each relative to the one before.
+/// Builds the updates of one player, each relative to the one before.
 #[derive(Debug, Clone, Default)]
 pub struct Updates {
     map: Option<Vec<i64>>,
@@ -65,17 +65,16 @@ pub struct Updates {
 }
 
 impl Updates {
-    /// Returns the next update for a player, or for a spectator if `player` is `None`.
+    /// Returns the next update for a player.
     ///
-    /// It shows the whole map to spectators and dead players, as private rooms do, and
-    /// to everyone once the game is won.
+    /// It shows the whole map to dead players, as private rooms do, and to everyone once
+    /// the game is won.
     ///
     /// # Panics
     /// Panics if there is no such player.
-    pub fn next(&mut self, game: &Game, player: Option<usize>) -> GameUpdate {
-        let reveal =
-            player.is_none_or(|player| game.is_dead(player)) || game.winning_team().is_some();
-        let view = game.view(player.unwrap_or(0), reveal);
+    pub fn next(&mut self, game: &Game, player: usize) -> GameUpdate {
+        let reveal = game.is_dead(player) || game.winning_team().is_some();
+        let view = game.view(player, reveal);
         let mut map = Vec::with_capacity(2 + 3 * view.grid.size());
         map.extend([number(view.grid.width), number(view.grid.height)]);
         map.extend(view.armies.iter().copied().map(i64::from));
@@ -83,7 +82,7 @@ impl Updates {
         map.extend(std::iter::repeat_n(0, view.grid.size()));
         GameUpdate {
             turn: view.turn,
-            attack_index: player.map_or(0, |_| view.attack_index),
+            attack_index: view.attack_index,
             generals: (view.generals.iter())
                 .map(|general| general.map_or(-1, number))
                 .collect(),

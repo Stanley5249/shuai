@@ -1,4 +1,4 @@
-export const COLORS = [
+const COLORS = [
   "#ff0000",
   "#2792ff",
   "#008000",
@@ -16,6 +16,11 @@ export const COLORS = [
   "#b47fca",
   "#b49971",
 ];
+
+/** Returns the color that the site shows for a color number. */
+export function colorOf(color: number | undefined): string {
+  return COLORS[color ?? -1] ?? "gray";
+}
 
 /** A turn as the site shows it: two updates make one turn, and a dot marks the half. */
 export function turnLabel(turn: number): string {

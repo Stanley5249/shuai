@@ -1,151 +1,137 @@
-import { SPECTATOR_TEAM } from "../src/protocol.ts";
-import type { ChatMessage, Options, QueueUpdate } from "../src/protocol.ts";
-import type { Client, MatchSetup } from "./match.ts";
+import type { Server } from "socket.io";
+import { Sim } from "../src/sim.ts";
+import { Match } from "./match.ts";
+import type { Client, Seat, SocketData, Timing } from "./match.ts";
+import type { ClientEvents, ServerEvents } from "./protocol.ts";
+import type { ReplayStore } from "./replays.ts";
 
 const MAX_PLAYERS = 16;
 
-type Member = {
-  username: string;
-  color: number;
-  team: number;
-  player: { client: Client } | { bot: string };
-};
+/** The clients that wait for a match, in the order they joined. */
+type Room = { id: string; clients: Client[]; votes: Set<Client> };
 
-/** A custom lobby. It ends when its game starts. */
-export class Room {
-  readonly #id: string;
-  readonly #members: Member[] = [];
-  readonly #votes = new Set<Client>();
-  #options: Options = {};
+/** Where a client is, unless it has not joined anything. */
+type Place = { room: Room } | { match: Match };
 
-  constructor(id: string) {
-    this.#id = id;
+/**
+ * Lets bots that speak the generals.io protocol play in private rooms.
+ *
+ * A room starts once all its clients vote for it. In a room named after a bot of the
+ * simulator, one client is enough, because that bot plays against it.
+ */
+export class Rooms {
+  readonly #module: WebAssembly.Module;
+  readonly #replays: ReplayStore;
+  readonly #timing: Timing;
+  readonly #bots: string[];
+  readonly #rooms = new Map<string, Room>();
+  readonly #places = new Map<Client, Place>();
+  /** Names by user ID. They last as long as the server. */
+  readonly #usernames = new Map<string, string>();
+
+  constructor(module: WebAssembly.Module, replays: ReplayStore, timing: Timing) {
+    this.#module = module;
+    this.#replays = replays;
+    this.#timing = timing;
+    this.#bots = new Sim(module).bots();
   }
 
-  get isEmpty(): boolean {
-    return this.#clients().length === 0;
+  listen(io: Server<ClientEvents, ServerEvents, object, SocketData>) {
+    io.on("connection", (client) => {
+      client.on("disconnect", () => this.#leave(client));
+      client.on("get_username", (userId, reply) => reply(this.#username(userId)));
+      client.on("set_username", (userId, username) => {
+        this.#usernames.set(userId, username);
+        client.emit("error_set_username", "");
+      });
+      client.on("join_private", (id, userId) => this.#join(client, id, userId));
+      client.on("set_force_start", (_room, wanted) => this.#vote(client, wanted));
+      client.on("leave_game", () => this.#leave(client));
+
+      const inMatch = (act: (match: Match) => void) => {
+        const place = this.#places.get(client);
+        if (place && "match" in place) act(place.match);
+      };
+      client.on("attack", (start, end, half, index) =>
+        inMatch((match) => match.attack(client, { start, end, half, index })),
+      );
+      client.on("undo_move", () => inMatch((match) => match.command("undo", client)));
+      client.on("clear_moves", () => inMatch((match) => match.command("clear", client)));
+      client.on("surrender", () => inMatch((match) => match.surrender(client)));
+    });
   }
 
-  join(client: Client, username: string): boolean {
-    return this.#add(username, { client });
+  #username(userId: string): string {
+    const username = this.#usernames.get(userId) ?? `Guest ${this.#usernames.size + 1}`;
+    this.#usernames.set(userId, username);
+    return username;
   }
 
-  addBot(bot: string): boolean {
-    const count = this.#members.filter(({ player }) => "bot" in player).length;
-    return this.#add(`${bot} ${count + 1}`, { bot });
+  #join(client: Client, id: string, userId: string) {
+    this.#leave(client);
+    const room = this.#rooms.get(id) ?? { id, clients: [], votes: new Set() };
+    if (room.clients.length === MAX_PLAYERS) return;
+    client.data = { username: this.#username(userId) };
+    room.clients.push(client);
+    this.#rooms.set(id, room);
+    this.#places.set(client, { room });
+    this.#changed(room);
   }
 
-  removeBot() {
-    const index = this.#members.findLastIndex(({ player }) => "bot" in player);
-    if (index >= 0) this.#members.splice(index, 1);
-    this.#changed();
+  #vote(client: Client, wanted: boolean) {
+    const place = this.#places.get(client);
+    if (!place || !("room" in place)) return;
+    const { room } = place;
+    if (wanted) room.votes.add(client);
+    else room.votes.delete(client);
+    this.#notify(room);
+
+    const seats: Seat[] = room.clients.map((member) => ({
+      username: member.data.username,
+      client: member,
+    }));
+    if (this.#bots.includes(room.id)) seats.push({ username: room.id, bot: room.id });
+    if (seats.length < 2 || room.votes.size < room.clients.length) return;
+    this.#rooms.delete(room.id);
+    const match = new Match(this.#module, this.#replays, this.#timing, seats);
+    for (const member of room.clients) this.#places.set(member, { match });
   }
 
-  leave(client: Client) {
-    const index = this.#indexOf(client);
-    if (index >= 0) this.#members.splice(index, 1);
-    this.#votes.delete(client);
-    this.#changed();
-  }
-
-  setOptions(client: Client, options: Options) {
-    // Only the first member, who opened the room, can change the game.
-    if (this.#clients()[0] !== client) return;
-    const speed = options.game_speed;
-    if (typeof speed !== "number") return;
-    this.#options = { game_speed: Math.min(Math.max(speed, 0.25), 20) };
-    this.#changed();
-  }
-
-  setTeam(client: Client, team: number) {
-    const member = this.#members[this.#indexOf(client)];
-    const valid = Number.isInteger(team) && team >= 1 && team <= SPECTATOR_TEAM;
-    if (!member || !valid) return;
-    member.team = team;
-    this.#changed();
-  }
-
-  /** Counts a vote, and returns the game once everyone agrees to start it. */
-  vote(client: Client, wanted: boolean): MatchSetup | undefined {
-    if (wanted) this.#votes.add(client);
-    else this.#votes.delete(client);
-    this.#notify();
-
-    const seats = this.#members.filter(({ team }) => team !== SPECTATOR_TEAM);
-    const teams = new Set(seats.map(({ team }) => team));
-    if (teams.size < 2 || this.#voters().some((voter) => !this.#votes.has(voter))) return undefined;
-    const spectators = this.#clients((member) => member.team === SPECTATOR_TEAM);
-    return { seats, spectators, options: this.#options, type: "custom" };
-  }
-
-  /** The players, or the spectators if only bots play. */
-  #voters(): Client[] {
-    const players = this.#clients(({ team }) => team !== SPECTATOR_TEAM);
-    return players.length > 0 ? players : this.#clients();
-  }
-
-  #add(username: string, player: Member["player"]): boolean {
-    if (this.#members.length >= MAX_PLAYERS) return false;
-    const free = (taken: number[], first: number) => {
-      let value = first;
-      while (taken.includes(value)) value++;
-      return value;
-    };
-    const color = free(
-      this.#members.map((member) => member.color),
-      0,
-    );
-    const team = free(
-      this.#members.map((member) => member.team),
-      1,
-    );
-    this.#members.push({ username, color, team, player });
-    this.#changed();
-    return true;
-  }
-
-  /** Clears the votes, as the real server does whenever the lobby changes. */
-  #changed() {
-    this.#votes.clear();
-    this.#notify();
-  }
-
-  #notify() {
-    const clients = this.#clients();
-    for (const client of clients) {
-      client.emit("queue_update", {
-        isForcing: this.#votes.has(client),
-        lobbyIndex: this.#indexOf(client),
-        numForce: [...this.#votes].map((voter) => this.#indexOf(voter)),
-        numPlayers: this.#members.length,
-        options: this.#options,
-        owner: clients[0] ? this.#indexOf(clients[0]) : 0,
-        playerColors: this.#members.map(({ color }) => color),
-        playerIndices: [...this.#members.keys()],
-        teams: this.#members.map(({ team }) => team),
-        usernames: this.#members.map(({ username }) => username),
-      } satisfies QueueUpdate);
+  #leave(client: Client) {
+    const place = this.#places.get(client);
+    this.#places.delete(client);
+    if (!place) return;
+    if ("match" in place) {
+      place.match.leave(client);
+      return;
     }
+    const { room } = place;
+    room.clients.splice(room.clients.indexOf(client), 1);
+    if (room.clients.length === 0) this.#rooms.delete(room.id);
+    this.#changed(room);
   }
 
-  #indexOf(client: Client): number {
-    return this.#members.findIndex(({ player }) => "client" in player && player.client === client);
+  /** Clears the votes, as the real server does whenever a lobby changes. */
+  #changed(room: Room) {
+    room.votes.clear();
+    this.#notify(room);
   }
 
-  #clients(matches: (member: Member) => boolean = () => true): Client[] {
-    return this.#members
-      .filter(matches)
-      .flatMap(({ player }) => ("client" in player ? [player.client] : []));
-  }
-
-  chat(client: Client, text: string) {
-    const member = this.#members[this.#indexOf(client)];
-    if (member) this.say({ text, username: member.username, playerColor: member.color });
-  }
-
-  say(message: ChatMessage) {
-    for (const client of this.#clients()) {
-      client.emit("chat_message", `chat_custom_queue_${this.#id}`, message);
+  #notify({ clients, votes }: Room) {
+    const players = [...clients.keys()];
+    for (const [index, client] of clients.entries()) {
+      client.emit("queue_update", {
+        isForcing: votes.has(client),
+        lobbyIndex: index,
+        numForce: [...votes].map((voter) => clients.indexOf(voter)),
+        numPlayers: clients.length,
+        options: {},
+        owner: 0,
+        playerColors: players,
+        playerIndices: players,
+        teams: players.map((player) => player + 1),
+        usernames: clients.map((member) => member.data.username),
+      });
     }
   }
 }
