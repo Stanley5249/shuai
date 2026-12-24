@@ -20,6 +20,8 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 Start programs with `cargo run` or `just`, never from `target/` directly. The `shuai-cpsat` examples load the OR-Tools DLLs, which only Cargo puts on `PATH`, so Windows otherwise shows a blocking dialog for each missing DLL and the program never starts.
 
+`GENERALS_IO_BOT=fighter` plays whole matches instead of openings.
+
 `just serve` runs simulated games on `http://127.0.0.1:8080`. Set `GENERALS_IO_ENDPOINT` to that address to try the real bot there instead of on the production server.
 
 `just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.

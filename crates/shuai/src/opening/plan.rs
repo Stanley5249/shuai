@@ -10,7 +10,7 @@ use crate::game::{GameState, Map, Terrain};
 
 /// Why this match cannot use a planned opening.
 #[derive(Debug, Error, PartialEq, Eq)]
-pub(super) enum UnsupportedGame {
+pub(crate) enum UnsupportedGame {
     /// Chess-clock turns advance by different rules.
     #[error("chess-clock games advance turns by different rules")]
     ChessClock,
@@ -25,11 +25,11 @@ pub(super) enum UnsupportedGame {
     Enclosed,
 }
 
-/// Rejects games whose rules a planned opening does not cover.
+/// Rejects games whose rules neither a planned opening nor the fighter covers.
 ///
 /// # Errors
 /// Returns the unsupported property of the game.
-pub(super) fn check_supported(start: &GameStartData) -> Result<(), UnsupportedGame> {
+pub(crate) fn check_supported(start: &GameStartData) -> Result<(), UnsupportedGame> {
     if start.player_index == INDEX_SPECTATOR {
         return Err(UnsupportedGame::Spectator);
     }

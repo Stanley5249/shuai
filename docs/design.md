@@ -6,7 +6,7 @@ Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-of
 | --- | --- |
 | `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
 | `shuai-cpsat` | [Opening schedules](formulation/opening.md) over a graph, as a CP-SAT model that the bot does not use |
-| `shuai-sim` | The game rules offline: turns, fog, server updates, replay files and the opening planner |
+| `shuai-sim` | The game rules offline: turns, fog, server updates, replay files, the opening planner and bots |
 | `shuai-sim-wasm` | The simulator as a WebAssembly module that takes and returns JSON |
 | `web` | A local Socket.IO server over that module, and the web client |
 | `shuai` | [Game state](game-spec.md), session policy, gameplay and the executable |
@@ -51,6 +51,12 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 `Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. Opening waits for server progress before surrendering and keeps receiving until match exit.
 
 The [live match example](../crates/shuai/examples/live_match/room.rs) runs several gameplay functions in one private room and checks match counts and replay IDs.
+
+## Fighter
+
+`Fighter` in `shuai-sim` decides one move from each `View`, so it plays the same in the arena, in the local server and through `play_fighter`. Its `Memory` keeps what the fog hides again and guesses where the opponent's general is. After the planned opening, every round of 50 turns collects one army, pushes it toward that guess and spends the other moves on land. Defense comes first.
+
+`play_fighter` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
 
 ## Vocabulary
 

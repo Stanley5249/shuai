@@ -8,6 +8,7 @@ mod execution;
 mod plan;
 mod play;
 
+pub(crate) use plan::check_supported;
 pub use play::{OpeningConfig, play_opening, play_opening_with};
 
 #[cfg(test)]
