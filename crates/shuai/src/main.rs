@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt::format::FmtSpan};
 use url::Url;
 
-const ENDPOINT: &str = "https://ws.generals.io";
+const LIVE_ENDPOINT: &str = "https://ws.generals.io";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -18,7 +18,11 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let endpoint = Url::parse(ENDPOINT).into_diagnostic()?;
+    // The local server in `web` speaks the same protocol.
+    let endpoint = std::env::var("GENERALS_IO_ENDPOINT").unwrap_or(LIVE_ENDPOINT.to_owned());
+    let endpoint = Url::parse(&endpoint)
+        .into_diagnostic()
+        .wrap_err("GENERALS_IO_ENDPOINT is not a URL")?;
     let user_id = std::env::var("GENERALS_IO_USER_ID")
         .into_diagnostic()
         .wrap_err("GENERALS_IO_USER_ID not set")?;
