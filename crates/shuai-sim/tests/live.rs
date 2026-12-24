@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use shuai_sim::prelude::*;
 
 const CAPTURES: [&str; 13] = [
@@ -191,4 +191,114 @@ fn games_with_combat_end_with_the_recorded_standings() {
         standings("ffa")[..3],
         [(3, 554, 161), (6, 296, 68), (7, 0, 0)]
     );
+}
+
+fn fields(file: &[u8]) -> Vec<Value> {
+    let text = lz_str::decompress_from_uint8_array(file).unwrap();
+    serde_json::from_str(&String::from_utf16(&text).unwrap()).unwrap()
+}
+
+/// The site's viewer reads the fields by their position.
+#[test]
+fn a_written_replay_has_the_fields_of_the_recorded_one() {
+    // The older file leaves some fields out.
+    for (name, left_out) in CAPTURES
+        .map(|name| (name, None))
+        .iter()
+        .chain(&[("general_swap", Some(5))])
+    {
+        let path = format!("tests/fixtures/{name}.gior");
+        let file = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap();
+        let (recorded, written) = (fields(&file), fields(&replay(name).encode()));
+        assert_eq!(recorded.len(), written.len());
+        for (index, (recorded, written)) in recorded.iter().zip(&written).enumerate() {
+            let place = format!("field {index} of {name}");
+            match index {
+                // The options, where the file may write 1.0 as 1.
+                20 => {
+                    let numbers = |options: &Value| -> Vec<Option<f64>> {
+                        options
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(Value::as_f64)
+                            .collect()
+                    };
+                    let (recorded, written) = (numbers(recorded), numbers(written));
+                    assert_eq!(recorded, written[..recorded.len()], "{place}");
+                }
+                // A number for each player, which this crate does not read.
+                25 => {}
+                index if Some(index) == *left_out => {}
+                _ => assert_eq!(recorded, written, "{place}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_replay_that_cannot_be_played_says_why() {
+    let change = |index: usize, value: Value| {
+        let mut fields = fields(&replay("three").encode());
+        fields[index] = value;
+        let file = lz_str::compress_to_uint8_array(&json!(fields).to_string());
+        Replay::decode(&file).map_err(|error| error.to_string())
+    };
+    // Files before version 18 name no colors.
+    assert_eq!(change(18, json!(null)).unwrap().colors, [0, 1, 2]);
+    change(0, json!(15)).unwrap();
+    let error = |index, value| change(index, value).unwrap_err();
+    for (index, name) in [
+        (16, "swamps"),
+        (21, "modifiers"),
+        (22, "observatories"),
+        (23, "lookouts"),
+        (24, "deserts"),
+        (28, "tunnels"),
+        (34, "strongholds"),
+    ] {
+        assert!(error(index, json!([1])).contains(name));
+    }
+    for version in [14, 20] {
+        assert!(error(0, json!(version)).contains("version"));
+    }
+    assert!(error(8, json!([0, 1, 1])).contains("tile 1"));
+    assert!(error(10, json!([[3, 0, 1, 0, 0]])).contains("player 3"));
+    assert!(error(11, json!([[3, 0]])).contains("player 3"));
+}
+
+#[test]
+fn a_replay_ends_with_what_was_recorded_last() {
+    let setup: Setup = "A . . B C D".parse().unwrap();
+    let names = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+    let mut game = Game::new(&setup).unwrap();
+    for _ in 0..4 {
+        game.tick();
+    }
+    let attack = Attack {
+        start: 0,
+        end: 1,
+        half: false,
+    };
+    game.push_attack(0, attack, 1);
+    game.tick();
+    let record = |game: &Game| Replay::record(String::new(), names.clone(), setup.clone(), game);
+    assert_eq!(record(&game).finish().turn(), 5);
+    assert_eq!(record(&game).colors, [0, 1, 2, 3]);
+    // A player who leaves gives the others one more turn, unlike one who surrenders.
+    let duel: Setup = "A . . B".parse().unwrap();
+    let mut left = Game::new(&duel).unwrap();
+    for _ in 0..4 {
+        left.tick();
+    }
+    left.leave(1);
+    left.push_attack(0, attack, 1);
+    left.tick();
+    let duel = Replay::record(String::new(), names[..2].to_vec(), duel, &left);
+    assert_eq!((duel.moves.len(), duel.finish().turn()), (1, 5));
+    game.surrender(1);
+    game.surrender(2);
+    let replayed = record(&game).play();
+    let ended = record(&game).finish();
+    assert_eq!((replayed.game().turn(), ended.exits()), (0, game.exits()));
 }

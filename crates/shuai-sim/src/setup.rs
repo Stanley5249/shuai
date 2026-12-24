@@ -215,14 +215,18 @@ impl fmt::Display for Setup {
 
 #[cfg(test)]
 mod tests {
-    use super::{Setup, SetupError};
+    use super::{City, Setup, SetupError, check_teams};
+    use crate::game::Game;
     use crate::generate::random_map;
 
     #[test]
     fn a_generated_map_survives_its_text_form() {
-        let mut setup = random_map(&[1, 2, 3], 5);
+        let teams: Vec<u8> = (1..=16).collect();
+        let mut setup = random_map(&teams, 5);
         // The text does not tell the order of the cities.
         setup.cities.sort_unstable_by_key(|city| city.tile);
+        let tile = setup.mountains.pop().unwrap();
+        setup.neutrals.push(City { tile, army: 105 });
         assert_eq!(setup.to_string().parse(), Ok(setup));
     }
 
@@ -245,5 +249,27 @@ mod tests {
         ] {
             assert_eq!(text.parse::<Setup>(), Err(error), "{text}");
         }
+    }
+    #[test]
+    fn a_setup_that_cannot_start_a_game_says_why() {
+        let players = |players, teams| SetupError::Players { players, teams };
+        for (change, error) in [
+            (|setup| setup.grid.width = 0, SetupError::EmptyMap),
+            (|setup| setup.teams = vec![1; 3], players(2, 3)),
+            (|setup| setup.teams = vec![1; 2], SetupError::OneTeam),
+            (|setup| setup.speed = 0.0, SetupError::Speed),
+            (|setup| setup.speed = f64::INFINITY, SetupError::Speed),
+            (|setup| setup.mountains = vec![2, 2], SetupError::Tile(2)),
+            (|setup| setup.mountains = vec![4], SetupError::Tile(4)),
+        ] as [(fn(&mut Setup), _); 7]
+        {
+            let mut setup: Setup = "A B 0 n0".parse().unwrap();
+            assert_eq!(Game::new(&setup).unwrap().player_count(), 2);
+            change(&mut setup);
+            assert_eq!(Game::new(&setup).err(), Some(error));
+        }
+        let teams: Vec<u8> = (0..17).collect();
+        assert_eq!(check_teams(&teams[..16]), Ok(()));
+        assert_eq!(check_teams(&teams), Err(players(17, 17)));
     }
 }

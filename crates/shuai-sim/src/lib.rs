@@ -30,6 +30,8 @@ mod order;
 pub mod replay;
 pub mod sandbox;
 mod setup;
+#[cfg(test)]
+mod tests;
 mod turn;
 pub mod update;
 mod view;

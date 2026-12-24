@@ -57,5 +57,8 @@ mod tests {
             ..game.view(0, true)
         };
         assert_eq!(replayed, expected);
+
+        let mut idle: [Bot<'_>; 2] = [Box::new(|_| None), Box::new(|_| None)];
+        assert_eq!(play(&replay.setup, &mut idle, 5).unwrap().turn(), 5);
     }
 }

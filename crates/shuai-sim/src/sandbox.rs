@@ -302,7 +302,9 @@ mod tests {
 
     #[test]
     fn a_branch_repeats_the_game_until_someone_acts_otherwise() {
-        let mut sandbox = sandbox([Some("fighter"), Some("expander")]);
+        let players = [Some("fighter"), Some("expander")];
+        let whole = play_until(&mut self::sandbox(players), 130);
+        let mut sandbox = sandbox(players);
         let boards = play_until(&mut sandbox, 120);
         for turn in [119, 70, 71, 1] {
             sandbox.seek(turn);
@@ -313,11 +315,28 @@ mod tests {
         sandbox.branch();
         assert_eq!(sandbox.end(), 70);
         assert_eq!(play_until(&mut sandbox, 120), boards[70..]);
+        // The game goes on after its last turn, also without a branch.
+        sandbox.seek(110);
+        assert_eq!(play_until(&mut sandbox, 130), whole[110..]);
 
         sandbox.seek(70);
         sandbox.branch();
+        let unknown = SandboxError::NoBot("?".to_owned());
+        assert_eq!(sandbox.assign(0, Some("?".to_owned())), Err(unknown));
+        assert_eq!(sandbox.assign(2, None), Err(SandboxError::NoPlayer(2)));
         sandbox.assign(0, Some("idle".to_owned())).unwrap();
         assert_ne!(play_until(&mut sandbox, 120), boards[70..]);
+    }
+
+    #[test]
+    fn a_bot_keeps_its_memory_when_a_person_plays_against_it() {
+        let players = [Some("fighter"), None];
+        let whole = play_until(&mut sandbox(players), 160);
+        let mut sandbox = sandbox(players);
+        play_until(&mut sandbox, 100);
+        sandbox.seek(80);
+        sandbox.branch();
+        assert_eq!(play_until(&mut sandbox, 160), whole[80..]);
     }
 
     #[test]
@@ -354,6 +373,9 @@ mod tests {
             sandbox.seek(39);
             assert_eq!(sandbox.game().winning_team(), None);
             sandbox.tick();
+            assert_eq!(sandbox.game().winning_team(), Some(2));
+            sandbox.seek(10);
+            sandbox.seek(40);
             assert_eq!(sandbox.game().winning_team(), Some(2));
             sandbox.seek(10);
             sandbox.branch();

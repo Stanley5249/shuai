@@ -278,6 +278,25 @@ mod tests {
         );
     }
 
+    /// Another map for a seed would change every result that names it.
+    #[test]
+    fn a_change_of_the_generator_does_not_go_unnoticed() {
+        let free_for_all: Vec<u8> = (0..9).collect();
+        let sum = |teams: &[u8]| {
+            let maps: String = (0..40)
+                .map(|seed| random_map(teams, seed).to_string())
+                .collect();
+            (maps.bytes()).fold(0_u32, |sum, byte| {
+                sum.wrapping_mul(31).wrapping_add(byte.into())
+            })
+        };
+        let sums = [&[1, 2][..], &[2, 1, 1, 2, 2], &[1, 2, 2, 3], &free_for_all].map(sum);
+        assert_eq!(
+            sums,
+            [2_504_551_276, 4_121_171_291, 3_027_234_862, 2_396_007_378]
+        );
+    }
+
     #[test]
     fn maps_can_start_a_game_and_repeat_by_seed() {
         let free_for_all: Vec<u8> = (0..16).collect();
@@ -285,6 +304,7 @@ mod tests {
             &[0, 1][..],
             &[0, 0, 1, 1],
             &[0, 0, 0, 1, 1, 2],
+            &free_for_all[..8],
             &free_for_all,
         ] {
             for seed in 0..20 {
@@ -298,6 +318,13 @@ mod tests {
                         .map(|(other, _)| distance(other))
                         .min();
                     assert!(closest_enemy.unwrap() > 9, "seed {seed}");
+                    let allies = (map.generals.iter().zip(teams).enumerate())
+                        .filter(|&(other, (_, team))| other != player && *team == teams[player])
+                        .map(|(_, (other, _))| distance(other));
+                    let allies: Vec<usize> = allies.collect();
+                    let is_close = allies.iter().any(|steps| (4..=8).contains(steps));
+                    assert!(allies.iter().all(|&steps| steps >= 4), "seed {seed}");
+                    assert!(is_close || allies.is_empty(), "seed {seed}");
                     let has_city = map.cities.iter().any(|city| distance(&city.tile) <= 6);
                     assert!(has_city || teams.len() > 8, "seed {seed}");
                 }
