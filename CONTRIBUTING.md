@@ -13,8 +13,6 @@ Run `just` to list commands. Use `just fmt` before committing, `just check` for 
 
 Only `shuai-cpsat` needs OR-Tools. To test one other crate without it, name the crate, as in `cargo test -p shuai`.
 
-On Windows, run solver examples through Cargo so they can find the OR-Tools DLLs.
-
 To investigate an intermittent failure, run `just test-targets --stress-count 10`. Leave retries off so you can see each failure.
 
 ## Changing the lab

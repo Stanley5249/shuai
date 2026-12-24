@@ -18,8 +18,6 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `GENERALS_IO_ROOM=<id>` keeps the bot in one private room. Without it, every match gets a new random room.
 
-Start programs with `cargo run` or `just`, never from `target/` directly. The `shuai-cpsat` examples load the OR-Tools DLLs, which only Cargo puts on `PATH`, so Windows otherwise shows a blocking dialog for each missing DLL and the program never starts.
-
 `GENERALS_IO_BOT=fighter` plays whole matches instead of openings.
 
 `just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try the real bot there instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM` to `idle`, `expander` or `fighter`, which names its opponent.

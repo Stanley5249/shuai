@@ -54,7 +54,6 @@ jobs:
       - if: ${{ !cancelled() }}
         run: cargo doc --locked --no-deps --workspace
 
-  # Windows finds the OR-Tools DLLs only through Cargo, so test both.
   test:
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
