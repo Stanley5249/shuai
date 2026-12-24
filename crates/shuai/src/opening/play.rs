@@ -314,8 +314,9 @@ async fn sleep_until_deadline(deadline: Option<Instant>) {
     }
 }
 
-/// Plans off the async threads and returns the state it borrowed. Events wait meanwhile,
-/// which costs nothing, because no opening can move this early.
+/// Plans off the async threads and returns the state it borrowed. Events wait meanwhile.
+/// A plan can move on turn 2, but it is nearly always ready before that turn, and
+/// [`Execution`] copes with a late start.
 async fn plan_execution(game: GameState) -> Result<(GameState, Execution), MatchError> {
     let started = Instant::now();
     let (game, opening) = tokio::task::spawn_blocking(move || {
