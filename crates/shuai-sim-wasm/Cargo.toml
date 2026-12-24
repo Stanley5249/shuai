@@ -1,0 +1,19 @@
+[package]
+name = "shuai-sim-wasm"
+version.workspace = true
+edition.workspace = true
+description = "WebAssembly interface of the shuai simulator"
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+shuai-sim.workspace = true
+
+[lints]
+workspace = true

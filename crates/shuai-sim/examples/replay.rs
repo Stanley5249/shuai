@@ -28,11 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn print_summary(output: &mut impl Write, replay: &Replay) -> std::io::Result<()> {
-    let mut playback = replay.play();
-    while !playback.is_finished() {
-        playback.tick();
-    }
-    let game = playback.game();
+    let game = replay.finish();
     let ranking: Vec<_> = (game.scores().iter())
         .map(|score| replay.usernames[score.player].as_str())
         .collect();

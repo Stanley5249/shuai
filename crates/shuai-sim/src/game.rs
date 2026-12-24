@@ -159,6 +159,12 @@ impl Game {
         self.turn
     }
 
+    /// Returns how many players started the game.
+    #[must_use]
+    pub fn player_count(&self) -> usize {
+        self.players.len()
+    }
+
     /// Returns whether a player has surrendered or lost its general.
     ///
     /// # Panics

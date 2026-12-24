@@ -230,6 +230,19 @@ impl Replay {
         lz_str::compress_to_uint8_array(&fields.to_string())
     }
 
+    /// Plays the whole recording and returns the game as it ended.
+    ///
+    /// # Panics
+    /// Panics if the setup was changed into one that cannot start a game.
+    #[must_use]
+    pub fn finish(&self) -> Game {
+        let mut playback = self.play();
+        while !playback.is_finished() {
+            playback.tick();
+        }
+        playback.game
+    }
+
     /// Starts playing the recorded game from turn 0.
     ///
     /// # Panics

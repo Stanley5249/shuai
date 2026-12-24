@@ -47,6 +47,9 @@ pub enum SetupError {
         /// The number of team entries.
         teams: usize,
     },
+    /// The speed is not a positive number.
+    #[error("the game speed must be positive")]
+    Speed,
     /// Two pieces share a tile, or a tile is outside the map.
     #[error("tile {0} is outside the map or used twice")]
     Tile(usize),
@@ -64,6 +67,9 @@ impl Setup {
                 players,
                 teams: self.teams.len(),
             });
+        }
+        if !(self.speed > 0.0 && self.speed.is_finite()) {
+            return Err(SetupError::Speed);
         }
         let mut used = vec![false; self.grid.size()];
         let armies = self.cities.iter().chain(&self.neutrals);

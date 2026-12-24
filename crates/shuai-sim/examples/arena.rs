@@ -16,14 +16,6 @@ use shuai_sim::prelude::*;
 
 const MAX_TURNS: u32 = 2000;
 
-fn create(name: &str) -> Option<Bot<'static>> {
-    Some(match name {
-        "idle" => Box::new(|_| None),
-        "expander" => Box::new(bot::expander),
-        _ => return None,
-    })
-}
-
 #[derive(Default)]
 struct Tally {
     wins: [u32; 2],
@@ -38,7 +30,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let names = [first.as_str(), second.as_str()];
     for name in names {
-        let _bot = create(name).ok_or_else(|| format!("there is no bot named {name}"))?;
+        if !bot::NAMES.contains(&name) {
+            return Err(format!("there is no bot named {name}, only {:?}", bot::NAMES).into());
+        }
     }
     let games: u64 = options.first().map_or(Ok(200), |games| games.parse())?;
     let directory = options.get(1).map(PathBuf::from);
@@ -93,7 +87,7 @@ fn play_one(names: [&str; 2], number: u64, directory: Option<&PathBuf>, tally: &
     if swapped {
         players.reverse();
     }
-    let mut bots = players.map(|name| create(name).expect("main checked the names"));
+    let mut bots = players.map(|name| bot::create(name).expect("main checked the names"));
     let game = play(&setup, &mut bots, MAX_TURNS).expect("generated maps are valid");
     match game.winning_team() {
         Some(team) => tally.wins[usize::from((team == 1) != swapped)] += 1,

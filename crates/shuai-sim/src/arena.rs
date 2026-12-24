@@ -42,17 +42,12 @@ mod tests {
         let names = vec!["expander".to_owned(), "idle".to_owned()];
         let file = Replay::record("test".to_owned(), names, setup, &game).encode();
         let replay = Replay::decode(&file).unwrap();
-        let mut playback = replay.play();
-        while !playback.is_finished() {
-            playback.tick();
-        }
-        assert_eq!(playback.game().view(0, true), {
+        let replayed = replay.finish().view(0, true);
+        let expected = View {
             // The replay numbers attacks by itself.
-            let attack_index = playback.game().view(0, true).attack_index;
-            View {
-                attack_index,
-                ..game.view(0, true)
-            }
-        });
+            attack_index: replayed.attack_index,
+            ..game.view(0, true)
+        };
+        assert_eq!(replayed, expected);
     }
 }

@@ -2531,6 +2531,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "shuai-sim-wasm"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shuai-sim",
+]
+
+[[package]]
 name = "shuttle"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

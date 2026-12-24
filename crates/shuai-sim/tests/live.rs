@@ -51,7 +51,7 @@ impl Simulation {
 
     fn send(&mut self) {
         for (player, updates) in self.updates.iter_mut().enumerate() {
-            let update = updates.next(&self.game, player);
+            let update = updates.next(&self.game, Some(player));
             self.sent[player].push(serde_json::to_value(update).unwrap());
         }
     }
@@ -159,7 +159,7 @@ fn replays_survive_a_round_trip_and_play_the_same_moves() {
     for name in CAPTURES.iter().chain(&["2v2", "ffa"]) {
         let replay = replay(name);
         assert_eq!(Replay::decode(&replay.encode()).unwrap(), replay);
-        let game = finished(&replay);
+        let game = replay.finish();
         assert_eq!(game.moves(), replay.moves, "{name}");
         assert_eq!(game.exits(), replay.exits, "{name}");
     }
@@ -169,7 +169,7 @@ fn replays_survive_a_round_trip_and_play_the_same_moves() {
 #[test]
 fn games_with_combat_end_with_the_recorded_standings() {
     let standings = |name| -> Vec<(usize, i64, u32)> {
-        (finished(&replay(name)).scores().iter())
+        (replay(name).finish().scores().iter())
             .map(|score| (score.player, score.army, score.land))
             .collect()
     };
@@ -186,12 +186,4 @@ fn games_with_combat_end_with_the_recorded_standings() {
         standings("ffa")[..3],
         [(3, 554, 161), (6, 296, 68), (7, 0, 0)]
     );
-}
-
-fn finished(replay: &Replay) -> Game {
-    let mut playback = replay.play();
-    while !playback.is_finished() {
-        playback.tick();
-    }
-    playback.game().clone()
 }
