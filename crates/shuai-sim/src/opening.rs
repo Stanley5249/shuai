@@ -20,7 +20,7 @@ const ARMIES: usize = ROUND / 2;
 const MAX_STEPS: u64 = 5_000_000;
 /// Search steps before a search starts again with other choices.
 const FIRST_ATTEMPT: u64 = 2_000;
-/// The dead ends kept in memory, at 9 bytes each.
+/// The dead ends kept in memory, which take about 40 MB.
 const MAX_FAILURES: usize = 1 << 21;
 /// Armies the first path may take, in the order that they usually lead to a full plan.
 const FIRST_PATHS: [usize; ARMIES - 1] = [
@@ -50,7 +50,7 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// Plans the opening of a view's player, or returns `None` once its general is gone.
+    /// Plans the opening of a view's player, or returns `None` if its general is not in view.
     #[must_use]
     pub fn for_view(view: &View) -> Option<Self> {
         let general = view.generals[view.player]?;
@@ -107,7 +107,7 @@ struct Search {
     moments: Vec<u64>,
     /// Situations at the general that cannot reach the target, or any higher one. Each is
     /// a random number for the owned tiles, the turn and the waiting armies, so a mix-up
-    /// is possible but takes about a million million openings.
+    /// is possible, but not in one of a million openings.
     failures: HashSet<u64, BuildHasherDefault<KeyHasher>>,
     random: fastrand::Rng,
     target: usize,
@@ -193,7 +193,7 @@ impl Search {
             if self.bound(turn, armies) < target {
                 continue;
             }
-            self.limit = self.steps + steps;
+            self.limit = (self.steps + steps).min(MAX_STEPS);
             if self.leave(turn, armies, 0) {
                 return Attempt::Found;
             }
