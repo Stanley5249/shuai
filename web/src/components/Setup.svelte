@@ -1,8 +1,8 @@
 <script lang="ts">
   import { bots } from "../lab.svelte.ts";
-  import { colorOf } from "../names.ts";
   import { botOf, HUMAN, MAX_PLAYERS, newPlayer, readPlayers } from "../start.ts";
-  import Segments from "./Segments.svelte";
+  import { colorOf } from "../theme.ts";
+  import Tabs from "./Tabs.svelte";
 
   type Props = {
     currentMap: string | undefined;
@@ -11,13 +11,13 @@
   };
   let { currentMap, error, onopen }: Props = $props();
 
-  const SOURCES = ["Random map", "Map text", "Replay"] as const;
+  const SOURCES = ["Random Map", "Map Text", "Replay"] as const;
   const COUNTS = Array.from({ length: MAX_PLAYERS - 1 }, (_, index) => index + 2);
 
   const address = new URLSearchParams(location.search);
   const given = readPlayers(address);
   let source = $state<(typeof SOURCES)[number]>(
-    address.get("map") ? "Map text" : address.get("replay") ? "Replay" : "Random map",
+    address.get("map") ? "Map Text" : address.get("replay") ? "Replay" : "Random Map",
   );
   /** Every player there can be, so that changing the count forgets no choice. */
   let players = $state(
@@ -27,13 +27,16 @@
   let map = $state(address.get("map") ?? "");
   /** A map in text form names its generals by letter, so it tells how many play. */
   const count = $derived(
-    source === "Map text" ? new Set(map.match(/\b[A-P]\b/g)).size : chosenCount,
+    source === "Map Text" ? new Set(map.match(/\b[A-P]\b/g)).size : chosenCount,
   );
 
+  /** Writes dates as 2026-01-31 12:00:00, which sorts and reads the same for everyone. */
+  const LOCALE = "sv-SE";
   type Saved = { id: string; saved: number };
   const replays = fetch("/replays").then((response) => response.json() as Promise<Saved[]>);
 
   let dialog: HTMLDialogElement;
+  let fileInput = $state<HTMLInputElement>();
 
   export function show() {
     if (dialog.open) return;
@@ -47,80 +50,78 @@
   }
 </script>
 
-<dialog bind:this={dialog} tabindex="-1" aria-label="New game">
-  <Segments
-    label="Start from"
-    options={SOURCES}
-    selected={source}
-    onselect={(option) => (source = option)}
-  />
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-
+<dialog bind:this={dialog} class="sheet" tabindex="-1" aria-labelledby="setup">
+  <h2 id="setup">New Game</h2>
   <!-- The address of the page is the game, so this form is a link to another one. -->
   <form id="game">
+    <Tabs
+      label="Start from"
+      options={SOURCES}
+      selected={source}
+      onselect={(option) => (source = option)}
+    />
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
     {#if source === "Replay"}
       <section>
-        <h3>Replay ID</h3>
-        <input class="field" name="replay" required aria-label="Replay ID" />
-        <p>Of the local server or of generals.io</p>
+        <h3><label for="replay">Replay ID:</label></h3>
+        <input
+          id="replay"
+          class="field"
+          name="replay"
+          required
+          placeholder="Local or generals.io"
+          value={address.get("replay")}
+        />
       </section>
       <section>
-        <h3>Replay file</h3>
+        <h3>Replay file:</h3>
+        <!-- The browser's own file button is in the language of the browser. -->
+        <button type="button" onclick={() => fileInput?.click()}>Choose File</button>
         <input
+          bind:this={fileInput}
           type="file"
+          hidden
           accept=".gior"
-          aria-label="Replay file"
           onchange={({ currentTarget }) => {
             const file = currentTarget.files?.[0];
+            // Otherwise choosing the same file again does nothing.
+            currentTarget.value = "";
             if (file) onopen(file);
           }}
         />
       </section>
       <section>
-        <h3>Games of the local server</h3>
+        <h3>Latest local games:</h3>
         {#await replays then list}
-          {#each list as { id, saved } (id)}
-            <p><a href={`?replay=${id}`}>{id}</a> {new Date(saved).toLocaleString()}</p>
-          {:else}
-            <p>Games that a bot plays over Socket.IO appear here.</p>
-          {/each}
+          <div class="replays">
+            {#each list as { id, saved } (id)}
+              <a href={`?replay=${id}`}>{id}</a>
+              <time>{new Date(saved).toLocaleString(LOCALE)}</time>
+            {:else}
+              <p>Games that a bot plays over Socket.IO appear here.</p>
+            {/each}
+          </div>
         {:catch}
           <p>Run <code>just serve</code> to list them.</p>
         {/await}
       </section>
     {:else}
-      {#if source === "Random map"}
+      {#if source === "Random Map"}
         <section>
-          <h3>Seed</h3>
-          <input
-            class="field"
-            name="seed"
-            type="number"
-            min="0"
-            placeholder="Random"
-            aria-label="Seed"
-          />
-        </section>
-        <section>
-          <h3>Number of players</h3>
-          <Segments
-            label="Number of players"
-            options={COUNTS}
-            selected={count}
-            onselect={(option) => (chosenCount = option)}
-          />
+          <h3><label for="seed">Seed:</label></h3>
+          <input id="seed" class="field" name="seed" type="number" min="0" placeholder="Random" />
         </section>
       {:else}
         <section>
-          <h3>Map</h3>
+          <h3><label for="map">Map:</label></h3>
           <textarea
+            id="map"
             class="field"
             name="map"
             rows="10"
             wrap="off"
             required
             spellcheck="false"
-            aria-label="Map"
             aria-describedby="words"
             bind:value={map}
           ></textarea>
@@ -129,40 +130,63 @@
             <code>n40</code> neutral army, <code>A</code> to <code>P</code> generals
           </p>
           {#if currentMap}
-            <button type="button" onclick={() => (map = currentMap)}>Use the current map</button>
+            <button type="button" onclick={() => (map = currentMap)}>Use Current Map</button>
           {/if}
         </section>
       {/if}
       <section>
-        <h3>Players</h3>
-        <div class="players">
-          {#each players.slice(0, count) as player, index (player.name)}
-            <div class="player">
-              <h3 style:border-color={colorOf(index)}>{player.name}</h3>
-              <select
-                class="field"
-                name="player"
-                aria-label={`Who plays ${player.name}`}
-                bind:value={() => player.bot ?? HUMAN, (choice) => (player.bot = botOf(choice))}
-              >
-                <option>{HUMAN}</option>
-                {#await bots then names}
-                  {#each names as name (name)}<option>{name}</option>{/each}
-                {/await}
-              </select>
-              <select
-                class="field"
-                name="team"
-                aria-label={`Team of ${player.name}`}
-                bind:value={player.team}
-              >
-                {#each { length: MAX_PLAYERS }, team}
-                  <option value={team + 1}>Team {team + 1}</option>
-                {/each}
-              </select>
-            </div>
-          {/each}
-        </div>
+        <h3>Players:</h3>
+        {#if source === "Random Map"}
+          <Tabs
+            label="Number of players"
+            options={COUNTS}
+            selected={count}
+            onselect={(option) => (chosenCount = option)}
+          />
+        {/if}
+        {#if count > 0}
+          <table>
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>Played By</th>
+                <th>Team</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each players.slice(0, count) as player, index (player.name)}
+                <tr>
+                  <td class="player" style:--player={colorOf(index)}>{player.name}</td>
+                  <td>
+                    <select
+                      name="player"
+                      aria-label={`Who plays ${player.name}`}
+                      bind:value={
+                        () => player.bot ?? HUMAN, (choice) => (player.bot = botOf(choice))
+                      }
+                    >
+                      <option>{HUMAN}</option>
+                      {#await bots then names}
+                        {#each names as name (name)}<option>{name}</option>{/each}
+                      {/await}
+                    </select>
+                  </td>
+                  <td>
+                    <select
+                      name="team"
+                      aria-label={`Team of ${player.name}`}
+                      bind:value={player.team}
+                    >
+                      {#each { length: MAX_PLAYERS }, team}
+                        <option value={team + 1}>{team + 1}</option>
+                      {/each}
+                    </select>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
       </section>
     {/if}
   </form>
@@ -174,78 +198,48 @@
 </dialog>
 
 <style>
-  dialog {
-    box-sizing: border-box;
-    flex-direction: column;
-    gap: 10px;
-    align-items: center;
-    width: min(660px, 100vw);
-    max-width: none;
-    max-height: 100vh;
-    padding: 20px;
-    color: white;
-    background: var(--ground);
-    border: 0;
-    outline: 0;
-  }
-
   dialog[open] {
-    display: flex;
-  }
-
-  dialog::backdrop {
-    background: rgb(0 0 0 / 60%);
-  }
-
-  .error {
-    align-self: stretch;
-    padding: 5px;
-    text-align: center;
-    background: #5c1a1a;
+    display: grid;
+    grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
   }
 
   form {
     display: grid;
-    gap: 20px;
-    align-self: stretch;
-    padding: 10px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    align-content: start;
+    justify-items: center;
     overflow-y: auto;
-    background: var(--panel);
   }
 
   section {
     display: grid;
-    gap: 5px;
-    justify-items: start;
+    gap: var(--space-2);
+    justify-items: center;
+    width: 100%;
+  }
+
+  .error {
+    width: 100%;
+  }
+
+  input {
+    width: var(--size-field);
   }
 
   textarea {
     width: 100%;
-    font-family: monospace;
   }
 
-  .players {
+  .replays {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-    gap: 5px;
-    width: 100%;
-  }
-
-  .player {
-    display: grid;
-    gap: 5px;
-    padding: 5px 10px 10px;
-    background: var(--ground);
-  }
-
-  .player h3 {
-    padding: 2px;
-    text-align: center;
-    border-bottom: 3px solid;
+    grid-template-columns: auto auto;
+    gap: var(--space-1) var(--space-3);
   }
 
   footer {
     display: flex;
-    gap: 10px;
+    gap: var(--space-2);
+    justify-content: center;
   }
 </style>

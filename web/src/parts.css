@@ -1,0 +1,261 @@
+/*
+ * The parts of docs/design-language.md, each styled once with the values of theme.css.
+ * Components only arrange them, so a screen that needs a new look changes a part here.
+ */
+:root {
+  font-family: var(--font);
+  font-size: var(--text);
+  color: var(--ink);
+  background: var(--ground);
+  accent-color: var(--accent);
+}
+
+:is(html, body, #app) {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+}
+
+:is(h2, h3, p) {
+  margin: 0;
+  font-size: inherit;
+}
+
+h2 {
+  font-size: var(--text-title);
+}
+
+a {
+  color: inherit;
+}
+
+code {
+  font: inherit;
+  font-family: var(--font-code);
+}
+
+:is(button, input, select, textarea) {
+  box-sizing: border-box;
+  margin: 0;
+  font: inherit;
+  border: 0;
+  border-radius: 0;
+}
+
+:where(:focus-visible) {
+  outline: var(--line) solid var(--accent);
+  outline-offset: var(--line);
+}
+
+/* White blocks on the edges of the window. */
+.block,
+.joined,
+button {
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+
+.block {
+  align-content: center;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-small);
+}
+
+output.block {
+  box-sizing: border-box;
+  min-width: var(--size-counter);
+  font-size: var(--text-button);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+button {
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-button);
+  white-space: nowrap;
+  color: var(--accent);
+  cursor: pointer;
+  transition: var(--motion);
+}
+
+button:hover {
+  background: var(--bar);
+  box-shadow: var(--shadow-hover);
+}
+
+button.inverted {
+  color: var(--paper);
+  background: var(--accent);
+  box-shadow: var(--shadow-inverted);
+}
+
+button.inverted:hover {
+  background: var(--accent-hover);
+  box-shadow: var(--shadow-inverted-hover);
+}
+
+/* A button inside a block or a dialog, without a block of its own. */
+button.plain {
+  padding: var(--space-1);
+  color: var(--ink);
+  background: transparent;
+  box-shadow: none;
+}
+
+button.plain:hover {
+  background: var(--bar);
+}
+
+/* One choice of several, or the keys of the bar. */
+.joined {
+  display: inline-flex;
+  flex-wrap: wrap;
+}
+
+.joined button {
+  min-width: var(--size-tab);
+  padding: var(--space-2);
+  font-size: var(--text);
+  box-shadow: none;
+}
+
+.joined button:not(.inverted) {
+  color: var(--ink);
+}
+
+/* A ring outside would disappear against the shadow and the chosen button. */
+.joined button:focus-visible {
+  outline-color: var(--ink);
+  outline-offset: var(--line-inset);
+}
+
+.joined button:has(kbd) {
+  font-size: var(--text-button);
+}
+
+.joined button:disabled {
+  background: var(--paper);
+  cursor: default;
+}
+
+.joined button:disabled > * {
+  opacity: var(--faded);
+}
+
+/* The key that does the same as the button around it. */
+kbd {
+  display: block;
+  font: inherit;
+  font-weight: bold;
+}
+
+/* What the user fills in. */
+.field {
+  padding: var(--space-1);
+  color: var(--ink);
+  background: var(--paper);
+  border: var(--line-thin) solid var(--line-color);
+}
+
+textarea.field {
+  font-family: var(--font-code);
+}
+
+/* The name of a player, on the color that the player has on the map. */
+.player {
+  padding: var(--space-1);
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  color: var(--paper);
+  background: var(--player);
+}
+
+table {
+  border-spacing: var(--line);
+  background: var(--ink);
+}
+
+:is(td, th) {
+  max-width: var(--size-name);
+  padding: var(--space-1);
+  font-weight: normal;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+
+:is(td, th):not(.player) {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+/* As wide as a large number, so that the table keeps its width while numbers grow. */
+.number {
+  min-width: var(--size-number);
+}
+
+tr.dead {
+  opacity: var(--faded);
+}
+
+td select {
+  background: transparent;
+}
+
+input[type="checkbox"] {
+  width: var(--size-check);
+  height: var(--size-check);
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+dialog {
+  box-sizing: border-box;
+  padding: 0;
+  text-align: center;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 0;
+  outline: 0;
+  box-shadow: var(--shadow);
+}
+
+dialog::backdrop {
+  background: var(--shade);
+}
+
+/* A dialog to fill in, between two gray bars. */
+dialog.sheet {
+  width: var(--size-sheet);
+  height: var(--size-sheet-height);
+}
+
+.sheet > :is(h2, footer) {
+  padding: var(--space-1);
+  background: var(--bar);
+}
+
+.sheet > form {
+  padding: var(--space-2);
+}
+
+.sheet > h2 {
+  color: var(--accent);
+  text-shadow: var(--shadow-title);
+}
+
+/* A dialog that says one thing. */
+dialog.alert {
+  min-width: var(--size-alert);
+  padding: var(--space-3);
+}
+
+.error {
+  padding: var(--space-1);
+  background: var(--alert);
+}

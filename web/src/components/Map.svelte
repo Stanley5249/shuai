@@ -14,28 +14,30 @@
   };
   let { board, colors, cursor, onpick }: Props = $props();
 
-  /** The pixels above and below a fitted map, which the controls cover. */
-  const MARGIN = { top: 10, bottom: 110 };
   const ZOOM = { min: 10, max: 80 };
   /** How far the pointer moves, in pixels, before a click becomes a drag. */
   const DRAG = 5;
 
   let canvas: HTMLCanvasElement;
+  /** Fills what the controls leave free. The map starts there, and can move under them. */
+  let stage = $state<HTMLElement>();
+  let size = $state<DOMRectReadOnly>();
+  const free = $derived(size && stage ? stage.getBoundingClientRect() : new DOMRect());
+  const center = $derived({ x: free.x + free.width / 2, y: free.y + free.height / 2 });
   const width = $derived(innerWidth.current ?? 0);
   const height = $derived(innerHeight.current ?? 0);
   /** Device pixels per CSS pixel. It also changes with the zoom of the browser. */
   const ratio = $derived(devicePixelRatio.current ?? 1);
-  /** Where the user moved the map, or `undefined` to fit it in the window. */
+  /** Where the user moved the map, or `undefined` to fit it on the stage. */
   let moved = $state.raw<Camera>();
   let drag: { x: number; y: number; camera: Camera; moving: boolean } | undefined;
 
   const fitted = $derived.by((): Camera => {
-    const space = height - MARGIN.top - MARGIN.bottom;
-    const largest = Math.min((width * 0.95) / board.width, space / board.height, 40);
-    const cell = Math.max(Math.floor(largest), ZOOM.min);
+    const largest = Math.floor(Math.min(free.width / board.width, free.height / board.height));
+    const cell = Math.min(Math.max(largest, ZOOM.min), ZOOM.max);
     return {
-      x: (width - board.width * cell) / 2,
-      y: MARGIN.top + (space - board.height * cell) / 2,
+      x: center.x - (board.width * cell) / 2,
+      y: center.y - (board.height * cell) / 2,
       cell,
     };
   });
@@ -48,13 +50,13 @@
   export function centerOn(tile: number) {
     const { cell } = camera;
     moved = {
-      x: width / 2 - ((tile % board.width) + 0.5) * cell,
-      y: height / 2 - (Math.floor(tile / board.width) + 0.5) * cell,
+      x: center.x - ((tile % board.width) + 0.5) * cell,
+      y: center.y - (Math.floor(tile / board.width) + 0.5) * cell,
       cell,
     };
   }
 
-  export function zoom(factor: number, x = width / 2, y = height / 2) {
+  export function zoom(factor: number, x = center.x, y = center.y) {
     const wanted = factor > 1 ? Math.ceil(camera.cell * factor) : Math.floor(camera.cell * factor);
     const cell = Math.min(Math.max(wanted, ZOOM.min), ZOOM.max);
     const scale = cell / camera.cell;
@@ -98,6 +100,7 @@
   }
 </script>
 
+<div class="stage" bind:this={stage} bind:contentRect={size}></div>
 <canvas
   bind:this={canvas}
   onpointerdown={pointerdown}
@@ -108,9 +111,14 @@
 ></canvas>
 
 <style>
+  .stage {
+    grid-area: stage;
+    margin: var(--space-2) 0;
+  }
+
   canvas {
-    position: fixed;
-    inset: 0;
+    grid-row: 1 / -1;
+    grid-column: 1 / -1;
     width: 100%;
     height: 100%;
     touch-action: none;

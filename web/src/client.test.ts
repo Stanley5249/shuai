@@ -3,6 +3,7 @@ import { EMPTY, MOUNTAIN } from "./board.ts";
 import { click, move, undo } from "./cursor.ts";
 import type { View } from "./sim.ts";
 import { readStart } from "./start.ts";
+import { formatTurn, parseTurn } from "./turn.ts";
 
 /** Four columns and two rows. Player 0 has no bot, and moves from tile 1 to tile 2. */
 const VIEW: View = {
@@ -71,4 +72,15 @@ test("an address names a replay or a game", () => {
     ],
   });
   expect(read("?map=A+B&seed=8")).toMatchObject({ map: { text: "A B" } });
+});
+
+test("a dot marks the second half of a turn", () => {
+  expect([84, 85].map(formatTurn)).toEqual(["42", "42."]);
+  expect(["42", " 42. ", "", "x", "4.5"].map(parseTurn)).toEqual([
+    84,
+    85,
+    undefined,
+    undefined,
+    undefined,
+  ]);
 });

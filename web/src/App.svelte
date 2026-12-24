@@ -23,10 +23,15 @@
     await show(Lab.open(await file.bytes()));
   }
 
+  function startOver() {
+    error = undefined;
+    setup?.show();
+  }
+
   void show(Lab.load(location.search));
 </script>
 
 {#if lab}
-  {#key lab}<LabPage {lab} onsetup={() => setup?.show()} />{/key}
+  {#key lab}<LabPage {lab} onsetup={startOver} />{/key}
 {/if}
 <Setup bind:this={setup} currentMap={lab?.start.map} {error} onopen={openFile} />

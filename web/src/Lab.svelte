@@ -1,18 +1,18 @@
 <script lang="ts">
+  import GameOver from "./components/GameOver.svelte";
   import Leaderboard from "./components/Leaderboard.svelte";
   import GameMap from "./components/Map.svelte";
   import Timeline from "./components/Timeline.svelte";
+  import TurnJump from "./components/TurnJump.svelte";
   import type { Lab } from "./lab.svelte.ts";
-  import { colorOf, turnLabel } from "./names.ts";
+  import { colorOf } from "./theme.ts";
+  import { formatTurn } from "./turn.ts";
 
   type Props = { lab: Lab; onsetup: () => void };
   let { lab, onsetup }: Props = $props();
   let map = $state<GameMap>();
 
   const { view, start } = $derived(lab);
-  const winners = $derived(
-    start.usernames.filter((_name, player) => view.teams[player] === view.winning_team),
-  );
 
   function save() {
     const link = document.createElement("a");
@@ -60,7 +60,7 @@
   };
 
   function keydown(event: KeyboardEvent) {
-    const typing = event.target instanceof Element && event.target.closest("dialog, select");
+    const typing = event.target instanceof Element && event.target.closest("dialog, form, select");
     if (typing || event.ctrlKey || event.metaKey || event.altKey) return;
     const act = KEYS[event.code];
     if (!act) return;
@@ -71,45 +71,86 @@
 
 <svelte:window onkeydown={keydown} />
 
-<GameMap
-  bind:this={map}
-  board={view}
-  colors={start.colors.map(colorOf)}
-  cursor={lab.cursor}
-  onpick={(tile) => lab.click(tile)}
-/>
-<Leaderboard {lab} />
-<nav>
-  <output>{turnLabel(view.turn)}</output>
-  {#if lab.isOver}<output>{winners.join(", ")} won</output>{/if}
-  <button onclick={onsetup}>New game</button>
-  <button onclick={save}>Save replay</button>
-  {#if lab.isPast}
-    <button class="inverted" onclick={() => lab.branch()}>Branch here</button>
-  {:else if lab.human !== undefined && !lab.isOver}
-    <button onclick={() => lab.command("surrender")}>Surrender</button>
+<main>
+  <GameMap
+    bind:this={map}
+    board={view}
+    colors={start.colors.map(colorOf)}
+    cursor={lab.cursor}
+    onpick={(tile) => lab.click(tile)}
+  />
+  <nav>
+    <output class="block">Turn {formatTurn(view.turn)}</output>
+    <TurnJump {lab} />
+    <button
+      class={{ inverted: lab.byRound }}
+      title="A round is 25 turns"
+      onclick={() => (lab.byRound = !lab.byRound)}
+    >
+      {lab.byRound ? "Step by Round" : "Step by Turn"}
+    </button>
+    <button onclick={onsetup}>New Game</button>
+    <button onclick={save}>Save Replay</button>
+    <!-- The last one, so that nothing moves when it appears. -->
+    {#if lab.isPast}<button onclick={() => lab.branch()}>Branch Here</button>{/if}
+  </nav>
+  {#if lab.human !== undefined}
+    <!-- Keeps its place without the button, so that the map keeps its size. -->
+    <div class="top">
+      {#if !lab.isPast && !lab.isOver}
+        <button onclick={() => lab.command("surrender")}>Surrender</button>
+      {/if}
+    </div>
   {/if}
-</nav>
-<Timeline {lab} />
+  <Leaderboard {lab} />
+  <Timeline {lab} />
+</main>
+<GameOver {lab} {onsetup} />
 
 <style>
-  nav {
-    position: fixed;
-    top: 0;
-    left: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    align-items: start;
+  main {
+    display: grid;
+    grid-template:
+      "nav top players" auto
+      "nav stage players" minmax(0, 1fr)
+      "nav timeline players" auto / auto minmax(0, 1fr) auto;
+    gap: 0 var(--space-2);
+    height: 100%;
   }
 
-  output {
-    min-width: 84px;
-    padding: 5px;
-    font-size: var(--title);
-    color: black;
-    text-align: center;
-    background: white;
-    box-shadow: 2px 2px var(--accent);
+  nav {
+    display: grid;
+    grid-area: nav;
+    gap: var(--space-1);
+    align-self: start;
+    justify-items: start;
+  }
+
+  .top {
+    grid-area: top;
+    justify-self: center;
+    min-height: var(--size-top);
+  }
+
+  @media (width <= 900px) {
+    main {
+      grid-template:
+        "players" auto
+        "nav" auto
+        "top" auto
+        "stage" minmax(0, 1fr)
+        "timeline" auto / minmax(0, 1fr);
+    }
+
+    /* Below the table, because its columns need the width of a phone. */
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      margin-top: var(--space-1);
+    }
+
+    .top {
+      margin-top: var(--space-1);
+    }
   }
 </style>

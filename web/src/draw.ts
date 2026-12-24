@@ -1,6 +1,7 @@
 import { FOG, FOG_OBSTACLE, MOUNTAIN, neighbors } from "./board.ts";
 import type { Cursor } from "./cursor.ts";
 import type { View } from "./sim.ts";
+import { BOARD } from "./theme.ts";
 
 /** Where the map's top left corner is on the canvas, and how wide a tile is. */
 export type Camera = { x: number; y: number; cell: number };
@@ -27,10 +28,10 @@ const ARROW = new Path2D("M-4 -3.5L3 0L-4 3.5Z");
 
 function background(board: View, tile: number, colors: string[]): string {
   const terrain = board.terrain[tile] ?? FOG;
-  if (terrain >= 0) return colors[terrain] ?? "#dcdcdc";
-  if (terrain === FOG || terrain === FOG_OBSTACLE) return "#393939";
-  if (terrain === MOUNTAIN) return "#bbbbbb";
-  return board.cities.includes(tile) || board.armies[tile] ? "#808080" : "#dcdcdc";
+  if (terrain >= 0) return colors[terrain] ?? BOARD.empty;
+  if (terrain === FOG || terrain === FOG_OBSTACLE) return BOARD.fog;
+  if (terrain === MOUNTAIN) return BOARD.mountain;
+  return board.cities.includes(tile) || board.armies[tile] ? BOARD.neutral : BOARD.empty;
 }
 
 function icon(board: View, tile: number): Path2D | undefined {
@@ -46,9 +47,9 @@ function drawText(context: CanvasRenderingContext2D, text: string, y = 16) {
   context.textBaseline = "middle";
   context.lineWidth = 2;
   context.lineJoin = "round";
-  context.strokeStyle = "rgb(0 0 0 / 60%)";
+  context.strokeStyle = BOARD.outline;
   context.strokeText(text, 16, y, 30);
-  context.fillStyle = "white";
+  context.fillStyle = BOARD.mark;
   context.fillText(text, 16, y, 30);
 }
 
@@ -69,13 +70,13 @@ function drawTile(
   const terrain = board.terrain[tile] ?? FOG;
   if (terrain !== FOG && terrain !== FOG_OBSTACLE) {
     context.lineWidth = line(cell);
-    context.strokeStyle = "black";
+    context.strokeStyle = BOARD.line;
     context.strokeRect(0, 0, 32, 32);
   }
   const shape = icon(board, tile);
   if (shape) {
     context.lineWidth = 1.2;
-    context.strokeStyle = "black";
+    context.strokeStyle = BOARD.line;
     context.stroke(shape);
   }
   const army = board.armies[tile];
@@ -102,9 +103,9 @@ function drawOrders(
       context.translate(arrow.x * 32, arrow.y * 32);
       context.rotate(arrow.angle);
       context.lineWidth = 1.5;
-      context.strokeStyle = "rgb(0 0 0 / 60%)";
+      context.strokeStyle = BOARD.outline;
       context.stroke(ARROW);
-      context.fillStyle = "white";
+      context.fillStyle = BOARD.mark;
       context.fill(ARROW);
     });
   }
@@ -113,14 +114,13 @@ function drawOrders(
   for (const tile of neighbors(board, cursor.tile)) {
     if (board.terrain[tile] === MOUNTAIN) continue;
     at(tile, () => {
-      // The site shows these tiles at 40% over its background.
-      context.fillStyle = "rgb(34 34 34 / 60%)";
+      context.fillStyle = BOARD.reachable;
       context.fillRect(0, 0, 32, 32);
     });
   }
   at(cursor.tile, () => {
     context.lineWidth = 2 * line(cell);
-    context.strokeStyle = "white";
+    context.strokeStyle = BOARD.mark;
     context.strokeRect(0, 0, 32, 32);
     if (cursor.half) drawText(context, "50%", 26);
   });
