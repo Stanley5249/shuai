@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::num::NonZero;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
-use super::land::{HOME, Land, NO_WAY};
 use super::{Opening, ROUND, plan_opening, plan_round};
 use crate::generate;
 use crate::prelude::*;
@@ -83,6 +85,17 @@ fn play(setup: &Setup, opening: &Opening, round: usize) -> Vec<usize> {
     (0..setup.grid.size())
         .filter(|&tile| tile != setup.generals[0] && view.is_mine(tile))
         .collect()
+}
+
+/// Returns the first player's general and the tiles that look free from there.
+fn free_tiles(setup: &Setup) -> (usize, Vec<bool>) {
+    let view = Game::new(setup).unwrap().view(0, false);
+    let passable = (view.terrain.iter().enumerate())
+        .map(|(tile, terrain)| {
+            matches!(terrain, Terrain::Empty | Terrain::Fog) && !view.cities.contains(&tile)
+        })
+        .collect();
+    (setup.generals[0], passable)
 }
 
 /// Finds the most captures and then the highest weight after each turn, by trying every
@@ -195,16 +208,11 @@ fn openings_on_generated_maps_play_as_planned() {
         );
         full += usize::from(quick.captures == 24);
 
-        let general = setup.generals[0];
+        let (general, passable) = free_tiles(&setup);
         let weights: Vec<u16> = (0..setup.grid.size())
             .map(|tile| {
                 let (row, column) = (tile / setup.grid.width, tile % setup.grid.width);
                 u16::try_from(row + column).unwrap()
-            })
-            .collect();
-        let passable: Vec<bool> = (view.terrain.iter().enumerate())
-            .map(|(tile, terrain)| {
-                matches!(terrain, Terrain::Empty | Terrain::Fog) && !view.cities.contains(&tile)
             })
             .collect();
         let value = |opening: &Opening| {
@@ -218,38 +226,26 @@ fn openings_on_generated_maps_play_as_planned() {
     assert!(full >= 7, "only {full} of 10 maps have a full opening");
 }
 
+/// Some of the maps whose best openings take the longest to prove, out of 200,000.
+const HARD_MAPS: [u64; 7] = [1007, 2371, 8038, 13535, 41251, 82149, 94761];
+
 #[test]
-fn a_land_is_what_the_proofs_take_for_granted() {
-    for seed in 0..100 {
-        let setup = random_map(&[1, 2], seed);
-        let general = setup.generals[0];
-        let mut passable = vec![true; setup.grid.size()];
-        for &tile in setup.mountains.iter().chain(&setup.generals) {
-            passable[tile] = false;
-        }
-        let Land {
-            tiles,
-            sides,
-            distances,
-        } = Land::new(setup.grid, general, &passable);
-        assert_eq!((tiles[HOME], distances[HOME]), (general, 0));
-        assert!(distances.is_sorted() && distances[1] == 1, "map {seed}");
-        assert_eq!((sides.len(), distances.len()), (tiles.len(), tiles.len()));
-        for (from, ways) in sides.iter().enumerate() {
-            let near: HashSet<usize> = (setup.grid.neighbors(tiles[from]))
-                .filter(|&next| next != general && passable[next])
-                .collect();
-            let there: HashSet<usize> = ways.iter().map(|side| tiles[side.tile]).collect();
-            assert_eq!(there, near, "map {seed}");
-            assert!(ways.len() == there.len() && ways.len() <= NO_WAY);
-            for side in ways {
-                assert!(side.tile != HOME && distances[side.tile] <= distances[from] + 1);
-                if from == HOME {
-                    assert_eq!((side.back, distances[side.tile]), (NO_WAY, 1));
-                } else {
-                    assert_eq!(sides[side.tile][side.back].tile, from);
+fn openings_on_generated_maps_are_optimal() {
+    let seeds: Vec<u64> = (0..1000).chain(HARD_MAPS).collect();
+    let next = AtomicUsize::new(0);
+    let workers = thread::available_parallelism().map_or(1, NonZero::get);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(&seed) = seeds.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let setup = random_map(&[1, 2], seed);
+                    let (general, passable) = free_tiles(&setup);
+                    let opening = plan_opening(setup.grid, general, &passable, None, STEPS);
+                    assert!(opening.is_optimal, "map {seed}");
+                    let owned = play(&setup, &opening, ROUND);
+                    assert_eq!(owned.len(), opening.captures, "map {seed}");
                 }
-            }
+            });
         }
-    }
+    });
 }

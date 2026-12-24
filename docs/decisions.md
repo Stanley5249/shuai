@@ -32,11 +32,19 @@ Only one move goes ahead. It is judged by a prediction that covers one tick, and
 
 CP-SAT needed one to six seconds for a plan. Its budget ran out on 10 of 24 generated maps, where it owned one to three tiles less than possible. It also needed a native library, a worker that could outlive a match, and a schedule that left room for the solve. That model also could not turn around or split an army, so its optimum was not the optimum of the game.
 
-Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. A model of the rules that the planner uses now found no plan on any of the 12 without a hint, and its bound was about twice as loose. The search in `shuai-sim` proves 998 of 1,000 generated maps within its budget, which takes 0.04 seconds on average and 1.6 at most. It needs no native library, so it also runs in WebAssembly. The CP-SAT model remains as an independent formulation.
+Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. A model of the rules that the planner uses now found no plan on any of the 12 without a hint, and its bound was about twice as loose. The search in `shuai-sim` proves 19,995 of 20,000 generated maps within its budget, which takes 0.03 seconds on average and two at most. It needs no native library, so it also runs in WebAssembly. The CP-SAT model remains as an independent formulation.
 
-## Prove the limit, test the plans
+## Prove that an opening is optimal
 
-The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claims about every possible play, which tests cannot cover. The proofs cover the code that rules out a count, down to its loops and tables. The advice on prices and splits stays outside them, because bad advice only makes a proof slower. The beam search needs no proof either, because the simulator can play every plan that it finds. The [design](design.md#opening) lists both sides.
+The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claim for every possible play, which tests cannot cover. The [design](design.md#what-is-proved) explains what the proof covers.
+
+Advice stays outside the proof, such as the prices and the plans of the beam search. Any prices give a valid limit, and `replay` checks the final moves. So bad advice only makes the search slower.
+
+## Go through plans tile by tile
+
+An earlier search split all plans by the wave that captures one tile, and proved 998 of 1,000 maps. Map 602 stayed open with 40 times the budget. Once each tile had its wave, the search could only change prices, so it had no way to finish. `settle` decides one tile of one wave at a time. Every branch ends, so the search always finishes if it gets enough steps.
+
+The real rules needed a check of their own. Some limits hold when an army may split in any way, but the game cannot reach them. `can_divide` covers the plans that use every turn, because each move then has to enter a new tile. It does not cover plans with a spare turn. The search tries to play those, and has always found a way so far.
 
 Verus has its own compiler and takes about a minute, so `just prove` is not part of `just ci`.
 

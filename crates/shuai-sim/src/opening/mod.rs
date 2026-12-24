@@ -11,8 +11,10 @@
 //! - `search` finds good plans.
 //! - `settle` goes through all plans, and `divide` tells it which ones cannot be played.
 //! - `moves` turns waves into moves of the real game.
+//! - `replay` plays them once more, to check what they capture.
 //!
-//! `proof.rs` has the proofs behind these rules, and `just prove` checks them.
+//! `just prove` checks that `Opening::is_optimal` keeps its promise. `rules.rs` has the
+//! promise, in the rules of the game.
 
 mod bound;
 mod divide;
@@ -20,7 +22,10 @@ mod land;
 mod moves;
 mod prices;
 #[cfg(verus_only)]
-mod proof;
+pub mod proof;
+mod replay;
+#[cfg(verus_only)]
+pub mod rules;
 mod search;
 mod settle;
 #[cfg(test)]
@@ -28,11 +33,18 @@ mod tests;
 mod wave;
 
 #[cfg(verus_only)]
-use vstd::prelude::*;
+use {
+    bound::proof::is_sound,
+    land::proof::is_land_of,
+    rules::{proof::*, *},
+    settle::proof::is_made_from,
+    vstd::{prelude::*, view::View as _},
+};
 
 use bound::{Bound, STAGES};
 use land::Land;
 use prices::good_prices;
+use replay::count_captures;
 use search::Search;
 use settle::{Answer, settle};
 use wave::Target;
@@ -41,11 +53,16 @@ use crate::grid::Grid;
 use crate::view::{Terrain, View};
 
 /// When every tile gets its first army, which is when the opening ends.
+#[cfg_attr(verus_only, verus_verify)]
 pub const ROUND: usize = 50;
+/// Far more than any map has, so that no sum is too large.
+#[cfg_attr(verus_only, verus_verify)]
+const MOST_TILES: usize = 0x10_0000;
 /// How many partial plans to keep of a kind while looking for any plan. The wider
 /// search finds the rare plans that the first one misses.
 const WIDTHS: [usize; 2] = [5, 50];
 /// How many to keep with good prices, which cost more time to find.
+#[cfg_attr(verus_only, verus_verify)]
 const WIDEST: usize = 200;
 
 /// One move of an opening.
@@ -63,6 +80,7 @@ pub struct OpeningMove {
 }
 
 /// The moves of the first round, in order.
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Opening {
     /// The moves by turn. Turns without a move wait for more armies.
@@ -95,12 +113,22 @@ impl Opening {
 /// The `weights` tell how much each tile is worth. The plan prefers valuable tiles, but
 /// no weight makes up for a capture less.
 ///
-/// The search may look at `steps` steps of all plans to prove that none captures more. A
-/// hundred of them take about a second. The same input always gives the same plan. Cities
-/// count as impassable, because they cost more armies than an opening has.
+/// The search may take `steps` steps through all plans to prove that none captures more,
+/// which is about 20 million a second. Nearly all maps need far fewer. The same input
+/// always gives the same plan. Cities count as impassable, because they cost more armies
+/// than an opening has.
 ///
 /// # Panics
-/// Panics if `passable` or `weights` do not have one entry for each tile of `grid`.
+/// Panics if the general is not on the grid, if the grid has more than a million tiles or
+/// if `passable` or `weights` do not have one entry for each tile.
+#[cfg_attr(verus_only, verus_spec(opening =>
+    requires
+        board_of(grid, general, passable@).is_valid(),
+        weights.is_some() ==> weights.unwrap()@.len() == passable@.len(),
+    ensures
+        opening.is_optimal ==> is_best(
+            board_of(grid, general, passable@), ROUND as nat, opening.moves@, opening.captures as int),
+))]
 #[must_use]
 pub fn plan_opening(
     grid: Grid,
@@ -109,14 +137,24 @@ pub fn plan_opening(
     weights: Option<&[u16]>,
     steps: usize,
 ) -> Opening {
-    assert_eq!(passable.len(), grid.size(), "every tile needs an entry");
+    assert!(grid.size() <= MOST_TILES, "the grid is too large");
+    assert!(passable.len() == grid.size(), "every tile needs an entry");
+    assert!(general < grid.size(), "the general needs a tile");
     if let Some(weights) = weights {
-        assert_eq!(weights.len(), grid.size(), "every tile needs a weight");
+        assert!(weights.len() == grid.size(), "every tile needs a weight");
     }
     plan_round(ROUND, grid, general, passable, weights, steps)
 }
 
 /// Plans an opening that ends after `round` turns.
+#[cfg_attr(verus_only, verus_spec(opening =>
+    requires
+        round <= ROUND,
+        board_of(grid, general, passable@).is_valid(),
+    ensures
+        opening.is_optimal ==> is_best(
+            board_of(grid, general, passable@), round as nat, opening.moves@, opening.captures as int),
+))]
 fn plan_round(
     round: usize,
     grid: Grid,
@@ -125,47 +163,93 @@ fn plan_round(
     weights: Option<&[u16]>,
     mut steps: usize,
 ) -> Opening {
-    assert!(round <= ROUND, "the tables cover no longer round");
     let land = Land::new(grid, general, passable);
-    let most = round.saturating_sub(1) / 2;
+    // Each capture needs an army, and the general makes one in two turns.
+    let mut captures = (round.saturating_sub(1) / 2).min(land.tiles.len() - 1);
     let mut is_optimal = true;
-    for captures in (1..=most).rev() {
+    proof_decl! { let ghost board = board_of(grid, general, passable@); }
+    proof! { captures_are_few(board, land, round as nat, captures as int); }
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            round <= ROUND,
+            2 * captures <= round,
+            captures > 0 ==> 2 * captures < round,
+            board == board_of(grid, general, passable@),
+            board.is_valid(),
+            is_sound(land),
+            is_land_of(land, grid, general as int, passable@),
+            is_optimal ==> is_most(board, round as nat, captures as int),
+        decreases captures,
+    ))]
+    while captures > 0 {
         let target = Target { captures, round };
-        if land.tiles.len() <= captures {
-            continue;
+        let answer = find(&land, target, &mut steps);
+        if let Some(moves) = answer.moves {
+            let moves = place(&land, target, weights, moves);
+            let count = count_captures(grid, general, passable, round, &moves);
+            return Opening {
+                is_optimal: is_optimal && count == Some(captures),
+                moves,
+                captures,
+            };
         }
-        let Answer {
-            moves,
-            is_impossible,
-        } = find(&land, target, &mut steps);
-        let Some(mut moves) = moves else {
-            is_optimal &= is_impossible;
-            continue;
-        };
-        if let Some(weights) = weights {
-            moves = improve(&land, target, weights, moves);
+        proof! {
+            if answer.is_impossible && is_optimal {
+                one_less_is_most(board, land, round as nat, captures as int);
+            }
         }
-        for next in &mut moves {
-            (next.start, next.end) = (land.tiles[next.start], land.tiles[next.end]);
-        }
-        return Opening {
-            moves,
-            captures,
-            is_optimal,
-        };
+        is_optimal = is_optimal && answer.is_impossible;
+        captures -= 1;
     }
+    proof! { waiting_captures_nothing(board, round as nat); }
+    let moves: Vec<OpeningMove> = vec![];
+    proof! { assert(moves@ =~= Seq::empty()); }
     Opening {
+        moves,
+        captures,
         is_optimal,
-        ..Opening::default()
     }
 }
 
 /// Looks for any plan with the captures of a target.
+#[cfg_attr(verus_only, verus_spec(answer =>
+    requires
+        is_sound(*land),
+        target.is_possible(),
+    ensures
+        answer.is_impossible ==> is_ruled_out(*land, target.round as nat, target.captures as int),
+))]
 fn find(land: &Land, target: Target, steps: &mut usize) -> Answer {
-    let found = |moves| Answer {
-        moves,
-        is_impossible: false,
-    };
+    if let Some(moves) = guess(land, target) {
+        return Answer {
+            moves: Some(moves),
+            is_impossible: false,
+        };
+    }
+    if *steps == 0 {
+        return Answer {
+            moves: None,
+            is_impossible: false,
+        };
+    }
+    let values = vec![0; land.sides.len()];
+    let mut prices = good_prices(land, target, &values, -1);
+    // Any price gives a bound that holds, but every tile needs one.
+    prices.resize(land.sides.len(), [0; STAGES]);
+    let bound = Bound::new(land, target, &values, &prices);
+    if let Some(moves) = sample(land, target, &bound, &values, WIDEST) {
+        return Answer {
+            moves: Some(moves),
+            is_impossible: false,
+        };
+    }
+    proof! { assert(is_made_from(bound, (prices@, values@))); }
+    settle(land, target, &bound, steps)
+}
+
+/// Looks for any plan without good prices.
+#[cfg_attr(verus_only, verus_verify(external_body))]
+fn guess(land: &Land, target: Target) -> Option<Vec<OpeningMove>> {
     // Far tiles lead the search to long waves, which have the most ways to continue.
     let values = scale(
         land.distances
@@ -174,25 +258,39 @@ fn find(land: &Land, target: Target, steps: &mut usize) -> Answer {
     );
     let prices = vec![[0; STAGES]; values.len()];
     let bound = Bound::new(land, target, &values, &prices);
-    let mut search = Search::new(land, target, &bound, &values, -1);
-    for width in WIDTHS {
-        search.sample(width);
-        if search.moves.is_some() {
-            return found(search.moves);
-        }
+    let mut widths = WIDTHS.iter();
+    widths.find_map(|&width| sample(land, target, &bound, &values, width))
+}
+
+/// Looks for any plan among the best `width` partial ones of each kind.
+#[cfg_attr(verus_only, verus_verify(external_body))]
+fn sample(
+    land: &Land,
+    target: Target,
+    bound: &Bound,
+    values: &[i64],
+    width: usize,
+) -> Option<Vec<OpeningMove>> {
+    let mut search = Search::new(land, target, bound, values, -1);
+    search.sample(width);
+    search.moves
+}
+
+/// Looks for a plan with higher weights, and tells where the moves are on the grid.
+#[cfg_attr(verus_only, verus_verify(external_body))]
+fn place(
+    land: &Land,
+    target: Target,
+    weights: Option<&[u16]>,
+    mut moves: Vec<OpeningMove>,
+) -> Vec<OpeningMove> {
+    if let Some(weights) = weights {
+        moves = improve(land, target, weights, moves);
     }
-    if *steps == 0 {
-        return found(None);
+    for next in &mut moves {
+        (next.start, next.end) = (land.tiles[next.start], land.tiles[next.end]);
     }
-    let values = vec![0; values.len()];
-    let prices = good_prices(land, target, &values, -1);
-    let bound = Bound::new(land, target, &values, &prices);
-    let mut search = Search::new(land, target, &bound, &values, -1);
-    search.sample(WIDEST);
-    if search.moves.is_some() {
-        return found(search.moves);
-    }
-    settle(land, target, &bound, steps)
+    moves
 }
 
 /// Looks for a plan with higher weights.

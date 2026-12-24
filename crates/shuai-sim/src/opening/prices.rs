@@ -1,6 +1,9 @@
 //! Looks for prices that bring the bound of all plans down. Nothing has to prove them,
 //! because every price gives a bound that holds.
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
 use super::bound::{AGAIN, Bound, MOST_VALUE, Prices, STAGES, Usage, again, toll};
 use super::land::Land;
 use super::wave::Target;
@@ -13,6 +16,7 @@ const STEP: i64 = MOST_VALUE / 16;
 const PATIENCE: usize = 6;
 
 /// Returns prices for all plans that bring their bound close to `enough`.
+#[cfg_attr(verus_only, verus_verify(external_body))]
 pub(super) fn good_prices(land: &Land, target: Target, values: &[i64], enough: i64) -> Prices {
     let mut prices: Prices = vec![[0; STAGES]; land.sides.len()];
     // Without values, far tiles cost less because fewer waves want them.

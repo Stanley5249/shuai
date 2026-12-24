@@ -118,7 +118,7 @@ pub(crate) open spec fn takes_all_or_half(s: State, m: Move) -> bool {
 }
 
 /// The sum of `f` over the numbers below `n`.
-pub(crate) open spec fn total(f: spec_fn(int) -> int, n: nat) -> int
+pub open spec fn total(f: spec_fn(int) -> int, n: nat) -> int
     decreases n,
 {
     if n == 0 { 0 } else { total(f, (n - 1) as nat) + f(n - 1) }

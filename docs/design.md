@@ -46,26 +46,37 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 
 `play_opening` waits for a usable map and plans once on a blocking thread. That takes less than half a second on most maps and about two seconds on the hardest ones. A few openings move on turn 2, so a slow plan can start late. Its loop then handles server messages, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
 
-`plan_opening` builds a plan from its last wave to its first. It asks for the most captures that a round allows, then for one less, until it finds a plan. For each count it does three things:
+`plan_opening` asks for the most captures that a round allows, then for one less, until it finds a plan. A plan is a list of waves. A wave is the armies that leave the general at once. For each count, `plan_opening` does three things:
 
-1. A beam search looks for any plan. It keeps the best few partial plans for each number of captures and passes so far, and finds a plan on nearly every map.
-2. If it finds none, `refute` tries to prove that the count is impossible. `Bound` gives an upper limit for a group of plans. While the limit is too high, `refute` divides the plans by the wave that captures one tile, and looks at both parts.
+1. A beam search looks for any plan. It builds plans from the last wave to the first, and keeps the best few partial plans for each number of captures and passes so far. It finds the final plan on nearly every map.
+2. If the beam search finds none, `settle` goes through all plans, also from the last wave to the first. For each tile it tries three things: the wave captures the tile, passes it or leaves it out. If nothing is left at the end, the count is impossible.
 3. With tile weights, a beam search looks for a more valuable plan at that count. More land always beats weights, and nothing claims that the weights are the highest possible.
 
-The search uses simpler rules than the game, where an army can divide in any way. These rules allow every real move, so nothing beats the best plan under them. `moves::play` then turns the waves into real moves of a whole or half army. If it cannot, the search drops that plan and `is_optimal` stays false. `refute` counts the parts it looks at instead of time, so a map always gives the same plan.
+There are far too many plans to list, so `settle` has to drop most of them early. It drops a partial plan when no play of the game can end like it, for one of three reasons:
 
-`just prove` checks the rules behind this with [Verus](https://github.com/verus-lang/verus):
+- `Bound` gives an upper limit for all plans that end like this one, and the limit is too low.
+- The general can no longer reach enough tiles.
+- `can_divide` shows that an army would have to split in a way that the game does not allow. A move takes all armies but one, or half of them.
 
-| Claim                                                             | Checked by |
-| ----------------------------------------------------------------- | ---------- |
-| No play has a larger wave than `Target::most_entered` allows      | Proof      |
-| `Bound` is never below the value of a play                        | Proof      |
-| If `is_impossible` returns true, no play captures that many tiles | Proof      |
-| `Land` lists every tile and neighbor as the proofs expect         | Tests      |
-| `plan_round` asks for every count above the one it returns        | Tests      |
-| The moves are legal and capture the land                          | Tests      |
+If `settle` reaches a complete plan that the game cannot play, it goes on, but `is_optimal` stays false. No generated map has shown such a plan.
 
-The tests compare plans with a brute-force search over the real rules on small maps, and replay the moves in the simulator.
+`settle` counts its steps instead of the time, so a map always gives the same plan. If the steps run out, the plan stays and `is_optimal` is false. With the budget of the bot, that happens on 5 of 20,000 generated maps. Without a limit, all 20,000 are proved.
+
+### What is proved
+
+`just prove` checks with [Verus](https://github.com/verus-lang/verus) that `is_optimal` keeps its promise on every map. If it is true, the moves follow the rules of the game and capture `captures` tiles, and no other moves capture more. [rules.rs](../crates/shuai-sim/src/opening/rules.rs) states this promise in about 70 lines that only talk about armies on a grid. Read that file to check what the proof claims. Verus checks the rest.
+
+The proof has five steps:
+
+1. `Land::new` numbers every tile that the general can reach, and misses no neighbor.
+2. Any sequence of moves on the grid is also a play of the planner's own rules, which name the waves.
+3. `Bound` and `can_divide` never rule out a real play.
+4. `settle` tries every way to continue a partial plan, so a finished search has missed no play.
+5. `replay` plays the final moves by the rules of the game and counts what they capture.
+
+Five functions stay outside the proof: `guess`, `sample` and `place` in `mod.rs`, `good_prices`, and `replay` in `settle.rs`. They only suggest prices or moves. The proof assumes nothing about their results, so a bug there can cost time or a plan but cannot make `is_optimal` wrong.
+
+The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
 
 `Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. `observe` settles the moves that an update shows as run, and `next_step` decides whether another one may go out, with at most two in flight. Opening waits for server progress before surrendering and keeps receiving until match exit.
 
