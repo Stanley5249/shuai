@@ -5,7 +5,7 @@
 //! command is written to `<out>/<scenario>.jsonl`. User IDs are never recorded.
 //!
 //! The server requires a username to play, so this uses the registered accounts in
-//! `user/accounts.db`. Most scenarios need two, and `three` needs three.
+//! `accounts.db`. Most scenarios need two, and `three` needs three.
 //!
 //! ```sh
 //! just probe <out-dir> [scenario...]
@@ -29,6 +29,7 @@ use shuai_client::prelude::*;
 use sioc::prelude::*;
 use url::Url;
 
+#[path = "../support/accounts.rs"]
 mod accounts;
 mod probe;
 mod scenarios;

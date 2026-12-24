@@ -1,5 +1,4 @@
 set default-list
-set dotenv-load
 
 [windows]
 set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]

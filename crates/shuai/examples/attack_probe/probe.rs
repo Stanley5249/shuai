@@ -21,7 +21,7 @@ pub(crate) async fn account_user_id(account: usize) -> Result<String> {
         .await?
         .into_iter()
         .nth(account)
-        .ok_or_else(|| miette!("user/accounts.db needs {} registered accounts", account + 1))
+        .ok_or_else(|| miette!("accounts.db needs {} registered accounts", account + 1))
 }
 
 /// One connection's receiver, sender, reconstructed state, and trace.

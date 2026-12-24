@@ -34,6 +34,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
 
 [dev-dependencies]
+directories.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 tokio = { workspace = true, features = ["net"] }

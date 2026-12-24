@@ -45,6 +45,7 @@ fastrand = "2"
 lz-str = "0.2"
 
 # Live test accounts
+directories = "6"
 getrandom = "0.4"
 turso = { version = "0.8", default-features = false }
 

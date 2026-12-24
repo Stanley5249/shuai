@@ -1,15 +1,16 @@
-//! Keeps the live test accounts in `user/accounts.db`, under the directory Git ignores.
+//! Keeps the live test accounts in `accounts.db`, in the user's data directory for Shuai.
 //!
 //! An account with a `user_id` is registered. One without is only a name that can be
 //! registered. A `pending_user_id` is an ID saved before registering, so that a lost
 //! answer cannot lose the account. User IDs are credentials, so nothing prints them.
 //!
-//! Each change writes a JSON snapshot to `user/backups/`, readable without the database
+//! Each change writes a JSON snapshot to `backups/` beside it, readable without the database
 //! engine. `AGENTS.md` describes recovery. Turso allows one process at a time on a file,
 //! so examples open the store briefly, and never hold it during a match.
 
 use std::path::{Path, PathBuf};
 
+use directories::ProjectDirs;
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde::{Deserialize, Serialize};
 use turso::{Builder, Connection, Database, Value};
@@ -44,20 +45,21 @@ pub struct AccountStore {
     _database: Database,
 }
 
-fn default_directory() -> PathBuf {
-    [env!("CARGO_MANIFEST_DIR"), "..", "..", "user"]
-        .iter()
-        .collect()
+/// Returns the data directory of the project, which every worktree shares.
+fn default_directory() -> Result<PathBuf> {
+    ProjectDirs::from("", "", "shuai")
+        .map(|directories| directories.data_local_dir().to_owned())
+        .ok_or_else(|| miette!("this user has no home directory"))
 }
 
 impl AccountStore {
-    /// Opens the store in `user/`.
+    /// Opens the store in the user's data directory for Shuai.
     ///
     /// # Errors
     /// Returns an error if the database cannot be opened, for example because another
     /// process holds it.
     pub async fn open() -> Result<Self> {
-        Self::open_at(&default_directory()).await
+        Self::open_at(&default_directory()?).await
     }
 
     /// Opens the store in `directory`, creating it if needed.

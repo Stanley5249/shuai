@@ -24,15 +24,15 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `just arena <bot> <bot> [games]` compares two simulated bots and prints lab addresses for the games that the first did not win.
 
-`just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It reads both accounts from `.env`, which can sit in the main checkout for every worktree. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
+`just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 
-The test accounts of `just probe` are in `user/accounts.db`, a Turso database under the directory Git ignores. Never commit anything under `user/` or print a `user_id`. Only one process can open the database at a time, so close other tools first. An entry with a `user_id` is registered. `just probe register <name>` registers a listed name, saving and backing up its ID before anything remote. Run it again after a failure: it reuses the saved ID.
+Live test accounts are in `accounts.db`, a Turso database in `~/.local/share/shuai` on Linux and `%LOCALAPPDATA%\shuai\data` on Windows. Never copy it into the repository or print a `user_id`. Only one process can open the database at a time, so close other tools first. An entry with a `user_id` is registered. `just probe register <name>` registers a listed name, saving and backing up its ID before anything remote. Run it again after a failure: it reuses the saved ID.
 
 ### Recovering accounts
 
-Each change writes a JSON snapshot to `user/backups/`. They are local, so they do not protect against losing the disk. Copy `user/` elsewhere if that matters.
+Each change writes a JSON snapshot to `backups/` beside the database. They are local, so they do not protect against losing the disk. Copy the directory elsewhere if that matters.
 
-1. Delete nothing. Move `user/accounts.db` and `user/accounts.db-wal` to a new `user/damaged-<date>/`.
+1. Delete nothing. Move `accounts.db` and `accounts.db-wal` to a new `damaged-<date>/` beside them.
 2. Run `just probe import-accounts <newest snapshot>`.
 3. Run `just probe check-accounts`.
 4. Before registering anything, compare with the other snapshots, because a new ID cannot recover a name already registered. If an ID exists only in another snapshot, combine them by hand into one JSON file in the same format, keeping every ID and resolving any conflict. Move the restored database aside too, and import the combined file, because import refuses a store that has entries.
