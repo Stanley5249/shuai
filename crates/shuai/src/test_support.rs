@@ -156,7 +156,10 @@ impl FakeServer {
     /// Requires a private room join with force start, and returns the room ID.
     pub async fn expect_private_join(&mut self) -> Value {
         let room_id = self.expect("join_private").await[0].clone();
-        assert_eq!(self.expect("set_force_start").await[0], room_id);
+        assert_eq!(
+            self.expect("set_force_start").await,
+            [room_id.clone(), json!(true)]
+        );
         room_id
     }
 

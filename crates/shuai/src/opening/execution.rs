@@ -525,6 +525,56 @@ mod tests {
         assert_eq!(planned, [4, 5, 8]);
     }
 
+    /// Returns an update of a map whose own tiles are `owned`, with their armies.
+    fn update(turn: i64, index: i64, owned: &[(usize, i64)]) -> Progress<impl Fn(usize) -> Tile> {
+        Progress {
+            turn,
+            attack_index: Some(index),
+            tile: |tile| {
+                let army = owned.iter().find(|(at, _)| *at == tile);
+                Tile {
+                    owned: army.is_some(),
+                    army: army.map_or(0, |(_, army)| *army),
+                }
+            },
+        }
+    }
+
+    #[test]
+    fn at_most_two_moves_wait_on_the_server() {
+        let moves = [[0, 1], [2, 3], [4, 5]].map(|path| path_moves(1, &path));
+        let mut execution = Execution::new(&moves.concat());
+        let attacks = steps(&mut execution, &update(1, 0, &[(0, 3), (2, 3), (4, 3)]));
+        assert_eq!(attacks.len(), 2);
+    }
+
+    #[test]
+    fn a_move_that_missed_ticks_is_reported_late() {
+        let mut execution = Execution::new(&path_moves(1, &[0, 1]));
+        steps(&mut execution, &update(1, 0, &[(0, 3)]));
+        assert_eq!(execution.observe(&update(2, 0, &[(0, 3)])), Ok(None));
+        let ran = update(4, 1, &[(0, 1), (1, 2)]);
+        assert_eq!(execution.observe(&ran), Ok(Some(2)));
+    }
+
+    #[test]
+    fn a_wave_waits_for_what_each_of_its_stacks_needs() {
+        let armies = |moves: &[OpeningMove], foreign| {
+            armies_for(&Execution::new(moves).moves, |tile| Tile {
+                owned: tile == 0,
+                army: if tile == 1 { foreign } else { 1 },
+            })
+        };
+        let mut moves = path_moves(1, &[0, 1, 2]);
+        assert_eq!(armies(&moves, 0), 3);
+        // Armies on a tile of someone else do not join the wave.
+        assert_eq!(armies(&moves, 5), 3);
+        // Half of the stack goes to one side, and the other half has to move too.
+        moves[1].half = true;
+        moves.extend(path_moves(3, &[1, 3]));
+        assert_eq!(armies(&moves, 0), 4);
+    }
+
     #[test]
     fn a_plan_without_moves_is_complete() {
         let step = Execution::new(&[]).next_step(&Progress {

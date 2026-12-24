@@ -146,6 +146,8 @@ fn view(game: &GameState) -> Option<View> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+    use shuai_sim::bot;
+    use shuai_sim::prelude::{Game, Updates, random_map};
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -190,5 +192,54 @@ mod tests {
         result.unwrap();
         tx.leave_game().await.unwrap();
         server.expect("leave_game").await;
+    }
+
+    /// The simulator sends its games like the server does.
+    #[test]
+    fn a_fighter_sees_what_the_simulator_shows() {
+        let mut game = Game::new(&random_map(&[0, 1], 1)).unwrap();
+        let mut bots = [0, 1].map(|_| bot::create("expander").unwrap());
+        let mut updates = Updates::default();
+        let mut state = GameState::default();
+        (state.start(Box::new(serde_json::from_value(game_start_data()).unwrap()))).unwrap();
+        for turn in 0..150 {
+            if turn == 140 {
+                game.leave(1);
+            }
+            let update = serde_json::to_value(updates.next(&game, 0)).unwrap();
+            state
+                .update(serde_json::from_value(update).unwrap())
+                .unwrap();
+            let is_over = game.winning_team().is_some();
+            assert_eq!(view(&state), Some(game.view(0, is_over)));
+            for (player, bot) in bots.iter_mut().enumerate() {
+                if let Some(attack) = bot(&game.view(player, false)) {
+                    game.push_attack(player, attack, turn);
+                }
+            }
+            game.tick();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fighter_only_plays_normal_games_for_two() {
+        let server = FakeServer::start().await;
+        let (_client, tx, mut rx) = server.connect();
+        for (field, value) in [
+            ("usernames", json!(["a", "b", "c"])),
+            (
+                "chessClockConfig",
+                json!({
+                    "clockIncrement": 1.0, "startingClock": 1.0, "decayBufferMs": 1.0,
+                    "dontLimitMoveSpeed": false,
+                }),
+            ),
+        ] {
+            let mut start = game_start_data();
+            start[field] = value;
+            let start = Box::new(serde_json::from_value(start).unwrap());
+            let played = play(start, &mut rx, &tx).await;
+            assert!(matches!(played, Err(MatchError::Abandon(_))), "{field}");
+        }
     }
 }

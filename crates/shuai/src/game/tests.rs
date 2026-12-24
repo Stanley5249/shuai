@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
 use shuai_client::prelude::*;
-use shuai_client::server::event::{GameStartData, GameUpdateData};
+use shuai_client::server::event::{ChessClockState, GameStartData, GameUpdateData, TilePingData};
 use sioc::prelude::DynEvent;
 
 use super::generation::random_connected_map;
@@ -160,8 +160,6 @@ fn state_is_atomic_and_resets() {
 
 #[test]
 fn fractional_observations_and_hidden_scores_remain_atomic() {
-    use shuai_client::server::event::{ChessClockState, TilePingData};
-
     let mut state = GameState::default();
     state.start(start()).unwrap();
     let mut initial = update(replace(&snapshot()), vec![]);
@@ -194,7 +192,7 @@ fn fractional_observations_and_hidden_scores_remain_atomic() {
     for case in 0..4 {
         let mut invalid = update(vec![14], vec![]);
         match case {
-            0 => invalid.stars = Some(vec![Some(f64::NAN)]),
+            0 => invalid.stars = Some(vec![Some(12.5), Some(f64::NAN)]),
             1 => {
                 invalid.pings = Some(vec![TilePingData {
                     tile_index: 6,
@@ -249,6 +247,16 @@ fn header_changes_optional_fields_and_desert_patches() {
 }
 
 #[test]
+fn an_update_checks_the_positions_that_came_before_the_map_size() {
+    let mut state = GameState::default();
+    let mut metadata = start();
+    metadata.swamps = Some(vec![6]);
+    state.start(metadata).unwrap();
+    let error = state.update(update(replace(&snapshot()), vec![]));
+    assert!(error.unwrap_err().to_string().contains("game_start"));
+}
+
+#[test]
 fn every_rejected_update_preserves_all_committed_fields() {
     let mut state = GameState::default();
     state.start(start()).unwrap();
@@ -256,7 +264,7 @@ fn every_rejected_update_preserves_all_committed_fields() {
     initial.stars = Some(vec![Some(-9_007_199_254_740_991.0)]);
     initial.deserts_diff = Some(vec![0, 1, 4]);
     state.update(initial).unwrap();
-    for case in 0..10 {
+    for case in 0..11 {
         let mut event = update(vec![2, 1, 9, 11], vec![1]);
         event.turn = 2;
         match case {
@@ -269,6 +277,13 @@ fn every_rejected_update_preserves_all_committed_fields() {
             6 => event.scores[0].neutralize_in = Some(-1.0),
             7 => event.deserts_diff = Some(vec![0, 1, 6]),
             8 => event.map_diff = vec![0, 2, 1, 1],
+            9 => {
+                event.pings = Some(vec![TilePingData {
+                    tile_index: 0,
+                    player_color: 0,
+                    player_index: Some(-1),
+                }]);
+            }
             _ => event.map_diff = vec![0, 14, 3, 2, 0, 1, 2, 3, 4, 5, -1, -2, -3, -4, 0, -5],
         }
         state.update(event).unwrap_err();

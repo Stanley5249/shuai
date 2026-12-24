@@ -244,6 +244,25 @@ async fn a_locally_sent_move_waits_for_the_index() {
     played.result().await.unwrap();
 }
 
+/// The updates queue up while the plan is made, so each is read before the attack that
+/// the one before it led to is on its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_updates_loses_no_attack() {
+    let mut played = Played::start(CONFIG, game_start_data()).await;
+    let mut game = Game::open_field(WIDTH);
+    for _ in 0..30 {
+        for _ in 0..3 {
+            played.server.send(&game.update());
+        }
+        game.tick();
+    }
+    for index in [1, 2] {
+        assert_eq!(played.server.expect("attack").await[3], index);
+    }
+    played.shutdown.cancel();
+    played.result().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn index_advance_without_ownership_abandons_without_replay() {
     let mut played = Played::start(CONFIG, game_start_data()).await;

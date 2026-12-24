@@ -6,6 +6,8 @@ pub mod opening;
 pub mod session;
 
 #[cfg(test)]
+mod command_tests;
+#[cfg(test)]
 mod test_support;
 
 /// Convenience exports for game building blocks and the session lifecycle.

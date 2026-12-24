@@ -198,11 +198,30 @@ async fn random_room_id_changes_for_every_match() {
 #[tokio::test]
 async fn one_vs_one_rejoins_its_queue() {
     let mut h = Harness::start(QueueMode::OneVsOne).await;
-    assert_eq!(h.server.expect("join_1v1").await[0], "user");
+    let join = h.server.expect("join_1v1").await;
+    assert_eq!((&join[0], &join[4]), (&json!("user"), &json!(true)));
     h.start_match("game0").await;
     h.server.send(&game_over());
     h.server.expect("rematch").await;
     h.server.send(&disable_rematch());
+    h.server.expect_leave().await;
+    h.server.expect("join_1v1").await;
+    h.shutdown.cancel();
+    h.finish(&[CLIENT_DISCONNECT]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_1v1_is_left_without_a_rematch() {
+    let mut h = Harness::start(QueueMode::OneVsOne).await;
+    h.server.expect("join_1v1").await;
+    h.start_match("game0").await;
+    h.fail_match(MatchError::Abandon(miette!("no plan")));
+    h.server.expect(SURRENDER).await;
+    h.server.send(&game_over());
+    h.server.expect_leave().await;
+    h.server.expect("join_1v1").await;
+    h.start_match("game1").await;
+    h.fail_match(MatchError::Eliminated(miette!("no game over")));
     h.server.expect_leave().await;
     h.server.expect("join_1v1").await;
     h.shutdown.cancel();
@@ -528,7 +547,10 @@ async fn private_room_votes_again_when_a_join_clears_the_force_start() {
     h.server.expect_private_join().await;
     h.server
         .send(&json!(["queue_update", {"numPlayers": 2, "isForcing": false}]));
-    assert_eq!(h.server.expect("set_force_start").await[0], "room");
+    assert_eq!(
+        h.server.expect("set_force_start").await,
+        [json!("room"), json!(true)]
+    );
     h.server
         .send(&json!(["queue_update", {"numPlayers": 2, "isForcing": true}]));
     h.start_match("game0").await;
