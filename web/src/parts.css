@@ -60,16 +60,9 @@ button {
 }
 
 .block {
-  align-content: center;
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-small);
-}
-
-output.block {
   box-sizing: border-box;
-  min-width: var(--size-counter);
+  padding: var(--space-2);
   font-size: var(--text-button);
-  font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
@@ -98,28 +91,26 @@ button.inverted:hover {
   box-shadow: var(--shadow-inverted-hover);
 }
 
-/* A button inside a block or a dialog, without a block of its own. */
-button.plain {
-  padding: var(--space-1);
-  color: var(--ink);
-  background: transparent;
-  box-shadow: none;
-}
-
-button.plain:hover {
-  background: var(--bar);
-}
-
-/* One choice of several, or the keys of the bar. */
+/* One choice of several, or the keys of the bar. A white edge keeps the choice off the shadow. */
 .joined {
   display: inline-flex;
-  flex-wrap: wrap;
+  padding: var(--space-1);
+}
+
+/* A block inside a block is a part of it. */
+.block .joined {
+  padding: 0;
+  box-shadow: none;
 }
 
 .joined button {
   min-width: var(--size-tab);
   padding: var(--space-2);
   font-size: var(--text);
+  box-shadow: none;
+}
+
+.joined button:hover {
   box-shadow: none;
 }
 
@@ -197,10 +188,17 @@ table {
 /* As wide as a large number, so that the table keeps its width while numbers grow. */
 .number {
   min-width: var(--size-number);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
-tr.dead {
-  opacity: var(--faded);
+output.number {
+  text-align: end;
+}
+
+/* Out of the game, but still to be read. */
+tr.dead td:not(.player) {
+  background: var(--bar);
 }
 
 td select {
@@ -212,6 +210,44 @@ input[type="checkbox"] {
   height: var(--size-check);
   vertical-align: middle;
   cursor: pointer;
+}
+
+input[type="range"] {
+  height: var(--size-check);
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: var(--size-track);
+  background: var(--bar);
+  border-radius: var(--corner);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  box-sizing: border-box;
+  width: var(--size-thumb-width);
+  height: var(--size-thumb-height);
+  margin-top: var(--space-thumb);
+  appearance: none;
+  background: var(--accent);
+  border-radius: var(--corner);
+}
+
+input[type="range"]::-moz-range-track {
+  height: var(--size-track);
+  background: var(--bar);
+  border-radius: var(--corner);
+}
+
+input[type="range"]::-moz-range-thumb {
+  box-sizing: border-box;
+  width: var(--size-thumb-width);
+  height: var(--size-thumb-height);
+  background: var(--accent);
+  border: 0;
+  border-radius: var(--corner);
 }
 
 dialog {
@@ -232,7 +268,8 @@ dialog::backdrop {
 /* A dialog to fill in, between two gray bars. */
 dialog.sheet {
   width: var(--size-sheet);
-  height: var(--size-sheet-height);
+  max-height: var(--size-sheet-height);
+  margin-top: var(--space-sheet);
 }
 
 .sheet > :is(h2, footer) {
@@ -241,18 +278,11 @@ dialog.sheet {
 }
 
 .sheet > form {
-  padding: var(--space-2);
+  padding: var(--space-3);
 }
 
 .sheet > h2 {
   color: var(--accent);
-  text-shadow: var(--shadow-title);
-}
-
-/* A dialog that says one thing. */
-dialog.alert {
-  min-width: var(--size-alert);
-  padding: var(--space-3);
 }
 
 .error {

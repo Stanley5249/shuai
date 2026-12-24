@@ -35,8 +35,10 @@
   const fitted = $derived.by((): Camera => {
     const largest = Math.floor(Math.min(free.width / board.width, free.height / board.height));
     const cell = Math.min(Math.max(largest, ZOOM.min), ZOOM.max);
+    const spare = free.right - board.width * cell;
     return {
-      x: center.x - (board.width * cell) / 2,
+      // In the middle of the window, or as near as the blocks beside it allow.
+      x: Math.max(free.x, Math.min((width - board.width * cell) / 2, spare)),
       y: center.y - (board.height * cell) / 2,
       cell,
     };
@@ -113,7 +115,7 @@
 <style>
   .stage {
     grid-area: stage;
-    margin: var(--space-2) 0;
+    margin-top: var(--space-2);
   }
 
   canvas {

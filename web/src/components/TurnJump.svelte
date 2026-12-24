@@ -3,31 +3,32 @@
   import { formatTurn, parseTurn } from "../turn.ts";
 
   let { lab }: { lab: Lab } = $props();
-  let wanted = $state("");
+  /** What the user types, or `undefined` to show the turn of the game. */
+  let draft = $state<string>();
   let input: HTMLInputElement;
 
   function jump(event: SubmitEvent) {
     event.preventDefault();
-    const turn = parseTurn(wanted);
+    const turn = parseTurn(draft ?? "");
     if (turn !== undefined) lab.seek(turn);
-    wanted = "";
     // The keyboard goes back to the game.
     input.blur();
   }
 </script>
 
-<form class="block" onsubmit={jump}>
-  <label for="turn">Jump to turn:</label>
+<form title="Jump to turn" onsubmit={jump}>
+  <label for="turn">Turn</label>
   <input
     bind:this={input}
-    bind:value={wanted}
     id="turn"
-    class="field"
+    class="field number"
     inputmode="decimal"
     autocomplete="off"
-    placeholder={formatTurn(lab.view.turn)}
+    value={draft ?? formatTurn(lab.view.turn)}
+    onfocus={() => input.select()}
+    oninput={() => (draft = input.value)}
+    onblur={() => (draft = undefined)}
   />
-  <button class="plain" aria-label="Jump">&rarr;</button>
 </form>
 
 <style>
@@ -38,6 +39,6 @@
   }
 
   input {
-    width: var(--size-turn);
+    width: var(--size-number);
   }
 </style>

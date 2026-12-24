@@ -10,9 +10,6 @@ const compiled = WebAssembly.compileStreaming(fetch(moduleUrl));
 /** The names of the simulator's bots. */
 export const bots = compiled.then((module) => new Sim(module).bots());
 
-/** The updates of 25 turns, after which every tile grows. */
-const ROUND = 50;
-
 /** One game on the page: the shown turn, who looks at it, and the user's selection. */
 export class Lab {
   readonly start: Start;
@@ -22,10 +19,6 @@ export class Lab {
   viewer = $state<number>();
   cursor = $state.raw<Cursor>();
   playing = $state(false);
-  /** Whether a step is a round of 25 turns instead of one update. */
-  byRound = $state(false);
-  /** Whether the game was won just now, instead of in the past. */
-  finished = $state(false);
   readonly #sim: Sim;
 
   private constructor(sim: Sim, start: Start) {
@@ -80,7 +73,8 @@ export class Lab {
   /** Plays one turn, and stops at the end of what was played before. */
   tick() {
     const { isPast } = this;
-    this.#play(() => this.#sim.tick());
+    this.#sim.tick();
+    this.#refresh();
     if (this.isOver || (isPast && !this.isPast)) this.playing = false;
   }
 
@@ -96,17 +90,12 @@ export class Lab {
     this.#refresh();
   }
 
-  /** Goes one step back or forward. A step does not cross the end of what was played before. */
-  step(direction: number) {
-    const { isPast, view } = this;
-    const turns = this.byRound ? ROUND : 1;
-    if (direction < 0) {
-      this.seek(view.turn - turns);
-      return;
-    }
-    this.playing = false;
-    const target = isPast ? Math.min(view.turn + turns, view.end) : view.turn + turns;
-    while (this.view.turn < target && !this.isOver) this.tick();
+  step(turns: number) {
+    // Only one step past the end is new, because the bots decide it now.
+    if (turns === 1) {
+      this.playing = false;
+      this.tick();
+    } else this.seek(this.view.turn + turns);
   }
 
   /** Continues from the shown turn and forgets the ones after it. */
@@ -155,19 +144,12 @@ export class Lab {
     if (type === "undo") {
       this.#withCursor((view, cursor) => ({ cursor: cursors.undo(view, cursor) }));
     }
-    this.#play(() => this.#sim.command(type, player));
+    this.#sim.command(type, player);
+    this.#refresh();
   }
 
   record(): Uint8Array<ArrayBuffer> {
     return this.#sim.record();
-  }
-
-  /** Does what may end the game, and notices when it does. */
-  #play(act: () => void) {
-    const wasOpen = !this.isPast && !this.isOver;
-    act();
-    this.#refresh();
-    this.finished = wasOpen && this.isOver;
   }
 
   #withCursor(act: (view: View, cursor: Cursor) => Action) {

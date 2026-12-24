@@ -1,18 +1,18 @@
 <script lang="ts">
-  import GameOver from "./components/GameOver.svelte";
   import Leaderboard from "./components/Leaderboard.svelte";
   import GameMap from "./components/Map.svelte";
   import Timeline from "./components/Timeline.svelte";
-  import TurnJump from "./components/TurnJump.svelte";
   import type { Lab } from "./lab.svelte.ts";
   import { colorOf } from "./theme.ts";
-  import { formatTurn } from "./turn.ts";
 
   type Props = { lab: Lab; onsetup: () => void };
   let { lab, onsetup }: Props = $props();
   let map = $state<GameMap>();
 
   const { view, start } = $derived(lab);
+  const winners = $derived(
+    start.usernames.filter((_name, player) => view.teams[player] === view.winning_team),
+  );
 
   function save() {
     const link = document.createElement("a");
@@ -80,41 +80,26 @@
     onpick={(tile) => lab.click(tile)}
   />
   <nav>
-    <output class="block">Turn {formatTurn(view.turn)}</output>
-    <TurnJump {lab} />
-    <button
-      class={{ inverted: lab.byRound }}
-      title="A round is 25 turns"
-      onclick={() => (lab.byRound = !lab.byRound)}
-    >
-      {lab.byRound ? "Step by Round" : "Step by Turn"}
-    </button>
     <button onclick={onsetup}>New Game</button>
     <button onclick={save}>Save Replay</button>
-    <!-- The last one, so that nothing moves when it appears. -->
-    {#if lab.isPast}<button onclick={() => lab.branch()}>Branch Here</button>{/if}
+    <!-- The last one, so that nothing moves when it changes. -->
+    {#if lab.isOver}
+      <output class="block">{winners.join(", ")} won</output>
+    {:else if lab.human !== undefined && !lab.isPast}
+      <button onclick={() => lab.command("surrender")}>Surrender</button>
+    {/if}
   </nav>
-  {#if lab.human !== undefined}
-    <!-- Keeps its place without the button, so that the map keeps its size. -->
-    <div class="top">
-      {#if !lab.isPast && !lab.isOver}
-        <button onclick={() => lab.command("surrender")}>Surrender</button>
-      {/if}
-    </div>
-  {/if}
   <Leaderboard {lab} />
   <Timeline {lab} />
 </main>
-<GameOver {lab} {onsetup} />
 
 <style>
   main {
     display: grid;
     grid-template:
-      "nav top players" auto
       "nav stage players" minmax(0, 1fr)
-      "nav timeline players" auto / auto minmax(0, 1fr) auto;
-    gap: 0 var(--space-2);
+      "bar bar bar" auto / auto minmax(0, 1fr) auto;
+    gap: var(--space-2);
     height: 100%;
   }
 
@@ -123,34 +108,5 @@
     grid-area: nav;
     gap: var(--space-1);
     align-self: start;
-    justify-items: start;
-  }
-
-  .top {
-    grid-area: top;
-    justify-self: center;
-    min-height: var(--size-top);
-  }
-
-  @media (width <= 900px) {
-    main {
-      grid-template:
-        "players" auto
-        "nav" auto
-        "top" auto
-        "stage" minmax(0, 1fr)
-        "timeline" auto / minmax(0, 1fr);
-    }
-
-    /* Below the table, because its columns need the width of a phone. */
-    nav {
-      display: flex;
-      flex-wrap: wrap;
-      margin-top: var(--space-1);
-    }
-
-    .top {
-      margin-top: var(--space-1);
-    }
   }
 </style>

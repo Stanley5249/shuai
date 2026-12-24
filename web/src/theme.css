@@ -20,7 +20,6 @@
 
   --font: Quicksand, "Liberation Sans", sans-serif;
   --font-code: monospace;
-  --text-small: 14px;
   --text: 16px;
   --text-button: 18px;
   --text-title: 32px;
@@ -28,41 +27,27 @@
   --space-1: 5px;
   --space-2: 10px;
   --space-3: 20px;
+  /* How far the setup dialog is from the top, so that its tabs stay in place. */
+  --space-sheet: 10vh;
+  /* Centers the thumb of a slider on its track. */
+  --space-thumb: -7px;
   --line: 2px;
   --line-thin: 1px;
   --line-inset: -2px;
+  --corner: 4px;
   --shadow: 2px 2px var(--accent);
   --shadow-hover: 3px 3px var(--accent);
   --shadow-inverted: 2px 2px var(--ink);
   --shadow-inverted-hover: 3px 3px var(--ink);
-  --shadow-title: 1px 1px var(--ink);
 
+  --size-track: 4px;
+  --size-thumb-width: 12px;
+  --size-thumb-height: 18px;
   --size-check: 18px;
   --size-tab: 30px;
-  --size-turn: 40px;
   --size-number: 50px;
-  --size-counter: 84px;
-  --size-top: 45px;
   --size-name: 150px;
   --size-field: 240px;
-  --size-alert: 280px;
-  --size-sheet: min(85%, 700px);
+  --size-sheet: 620px;
   --size-sheet-height: 80%;
-}
-
-@media (width <= 900px) {
-  :root {
-    --text-small: 12px;
-    --text: 14px;
-    --text-button: 15px;
-    --text-title: 24px;
-    --space-1: 4px;
-    --space-2: 8px;
-    --space-3: 14px;
-    --size-check: 14px;
-    --size-turn: 32px;
-    --size-number: 36px;
-    --size-counter: 60px;
-    --size-name: 90px;
-  }
 }
