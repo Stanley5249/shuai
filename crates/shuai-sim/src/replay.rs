@@ -293,9 +293,9 @@ impl Playback<'_> {
                 start: step.start,
                 end: step.end,
                 half: step.half,
-                index: i64::try_from(self.next_move).unwrap_or(i64::MAX),
             };
-            self.game.push_attack(step.player, attack);
+            let index = i64::try_from(self.next_move).unwrap_or(i64::MAX);
+            self.game.push_attack(step.player, attack, index);
             self.next_move += 1;
         }
         self.game.tick()

@@ -53,9 +53,9 @@ impl Game {
             } else {
                 self.players.len() - 1 - offset
             };
-            while let Some(attack) = self.players[player].queue.pop_front() {
+            while let Some((attack, index)) = self.players[player].queue.pop_front() {
                 let attack_index = &mut self.players[player].attack_index;
-                *attack_index = attack.index.max(*attack_index);
+                *attack_index = index.max(*attack_index);
                 let step = Move {
                     player,
                     start: attack.start,

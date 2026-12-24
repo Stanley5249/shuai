@@ -9,6 +9,7 @@ keywords = ["bot", "game", "generals", "generals-io", "simulator"]
 categories = ["games", "simulation"]
 
 [dependencies]
+fastrand.workspace = true
 lz-str.workspace = true
 serde.workspace = true
 serde_json.workspace = true

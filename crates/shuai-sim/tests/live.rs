@@ -78,13 +78,8 @@ impl Simulation {
         match name {
             "attack" => {
                 let (start, end, half, index) = serde_json::from_value(args.clone()).unwrap();
-                let attack = Attack {
-                    start,
-                    end,
-                    half,
-                    index,
-                };
-                self.game.push_attack(player, attack);
+                self.game
+                    .push_attack(player, Attack { start, end, half }, index);
             }
             "undo_move" => self.game.undo_attack(player),
             "clear_moves" => self.game.clear_attacks(player),

@@ -6,7 +6,10 @@
 //! It leaves out swamps, deserts, tunnels, lookouts, observatories, strongholds and
 //! modifiers, which the ladder games do not use.
 
+pub mod arena;
+pub mod bot;
 mod game;
+mod generate;
 mod grid;
 mod order;
 pub mod replay;
@@ -17,7 +20,9 @@ mod view;
 
 /// Convenience exports for running and observing a game.
 pub mod prelude {
+    pub use crate::arena::{Bot, play};
     pub use crate::game::{Attack, Event, Game, Move};
+    pub use crate::generate::random_map;
     pub use crate::grid::Grid;
     pub use crate::replay::{Playback, Replay, ReplayError};
     pub use crate::setup::{City, Setup, SetupError};

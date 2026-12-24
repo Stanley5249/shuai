@@ -72,6 +72,23 @@ pub struct View {
     pub attack_index: i64,
 }
 
+impl View {
+    /// Returns whether the viewer owns a tile.
+    #[must_use]
+    pub fn is_mine(&self, tile: usize) -> bool {
+        self.owner(tile) == Some(self.player)
+    }
+
+    /// Returns who is seen owning a tile.
+    #[must_use]
+    pub fn owner(&self, tile: usize) -> Option<usize> {
+        match self.terrain[tile] {
+            Terrain::Player(player) => Some(usize::from(player)),
+            _ => None,
+        }
+    }
+}
+
 impl Game {
     /// Returns what a player sees, or the whole map if `reveal` is set.
     ///

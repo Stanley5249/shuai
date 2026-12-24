@@ -7,7 +7,7 @@ use crate::view::Terrain;
 /// How many turns a surrendered player's land stays, at speed 1.
 const SURRENDER_TURNS: f64 = 50.0;
 
-/// A move waiting in a player's attack queue.
+/// A move a player asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attack {
     /// The tile the army leaves.
@@ -16,8 +16,6 @@ pub struct Attack {
     pub end: usize,
     /// Whether only half of the army moves.
     pub half: bool,
-    /// The player's own number for this attack, echoed as the attack index.
-    pub index: i64,
 }
 
 /// A move the game executed.
@@ -67,7 +65,7 @@ pub(crate) struct Player {
     pub(crate) attack_index: i64,
     /// The turns this player surrendered on and will lose its land on.
     pub(crate) surrender: Option<(u32, u32)>,
-    pub(crate) queue: VecDeque<Attack>,
+    pub(crate) queue: VecDeque<(Attack, i64)>,
     /// The army this player destroyed, by opponent.
     pub(crate) destroyed: Vec<i64>,
 }
@@ -192,12 +190,14 @@ impl Game {
 
     /// Appends an attack to a player's queue. The queues of dead players stay empty.
     ///
+    /// The player's views report the highest `index` taken from the queue so far.
+    ///
     /// # Panics
     /// Panics if there is no such player.
-    pub fn push_attack(&mut self, player: usize, attack: Attack) {
+    pub fn push_attack(&mut self, player: usize, attack: Attack, index: i64) {
         let player = &mut self.players[player];
         if !player.dead {
-            player.queue.push_back(attack);
+            player.queue.push_back((attack, index));
         }
     }
 
