@@ -1,0 +1,26 @@
+//! The generals.io rules without a server: a game, what each player sees of it, and
+//! the updates a server would send.
+//!
+//! The crate has no I/O, clock or thread, so it also runs as WebAssembly. It follows
+//! the live server's current rules for mountains, cities, neutral armies and teams.
+//! It leaves out swamps, deserts, tunnels, lookouts, observatories, strongholds and
+//! modifiers, which the ladder games do not use.
+
+mod game;
+mod grid;
+mod order;
+pub mod replay;
+mod setup;
+mod turn;
+pub mod update;
+mod view;
+
+/// Convenience exports for running and observing a game.
+pub mod prelude {
+    pub use crate::game::{Attack, Event, Game, Move};
+    pub use crate::grid::Grid;
+    pub use crate::replay::{Playback, Replay, ReplayError};
+    pub use crate::setup::{City, Setup, SetupError};
+    pub use crate::update::{GameUpdate, Updates};
+    pub use crate::view::{Score, Terrain, View};
+}

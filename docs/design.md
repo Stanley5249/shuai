@@ -6,6 +6,7 @@ Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-of
 | --- | --- |
 | `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
 | `shuai-cpsat` | [Opening schedules](formulation/opening.md) over a graph |
+| `shuai-sim` | The game rules offline: turns, fog, server updates and replay files |
 | `shuai` | [Game state](game-spec.md), session policy, gameplay and the executable |
 
 The binary, examples and tests share the application library. The default `opening` feature links the solver and OR-Tools. The attack probe runs without it.

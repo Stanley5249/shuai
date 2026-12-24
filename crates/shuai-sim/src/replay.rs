@@ -1,0 +1,326 @@
+//! The replay files of generals.io, which its own viewer also reads.
+
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use thiserror::Error;
+
+use crate::game::{Attack, Event, Game, Move};
+use crate::grid::Grid;
+use crate::setup::{City, Setup, SetupError};
+
+/// The version this crate writes.
+const VERSION: u32 = 19;
+/// The first version recorded under the current move order.
+const OLDEST_VERSION: u32 = 15;
+
+/// The fields that hold terrain and rules this crate does not simulate.
+const UNSUPPORTED: [(usize, &str); 7] = [
+    (16, "swamps"),
+    (21, "modifiers"),
+    (22, "observatories"),
+    (23, "lookouts"),
+    (24, "deserts"),
+    (28, "tunnels"),
+    (34, "strongholds"),
+];
+
+/// A replay file that cannot be played.
+#[derive(Debug, Error)]
+pub enum ReplayError {
+    /// The bytes are not `LZString` data.
+    #[error("the file is not a compressed replay")]
+    Compression,
+    /// The decompressed text is not a JSON array.
+    #[error("the replay is not a JSON array")]
+    Json(#[from] serde_json::Error),
+    /// The game was recorded under older rules, or by a newer server.
+    #[error("replay version {0} is not supported")]
+    Version(u32),
+    /// A field is missing or has another type.
+    #[error("replay field {index} is malformed")]
+    Field {
+        /// The position in the replay's array.
+        index: usize,
+        /// Why it could not be read.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// The game used terrain or modifiers this crate does not simulate.
+    #[error("the game uses {0}, which the simulator does not support")]
+    Unsupported(&'static str),
+    /// A move or surrender names a player who is not in the game.
+    #[error("the replay names player {0}, who is not in the game")]
+    Player(usize),
+    /// The map cannot start a game.
+    #[error(transparent)]
+    Setup(#[from] SetupError),
+}
+
+/// A recorded game: how it started and what every player did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Replay {
+    /// The name of the game, which is also its file name on the site.
+    pub id: String,
+    /// The players' names.
+    pub usernames: Vec<String>,
+    /// How the game started.
+    pub setup: Setup,
+    /// Every executed move, oldest first.
+    pub moves: Vec<Move>,
+    /// Who gave up and when, as in [`Game::exits`].
+    pub exits: Vec<(usize, u32)>,
+}
+
+impl Replay {
+    /// Records a game that started from `setup`.
+    #[must_use]
+    pub fn record(id: String, usernames: Vec<String>, setup: Setup, game: &Game) -> Self {
+        Self {
+            id,
+            usernames,
+            setup,
+            moves: game.moves().to_vec(),
+            exits: game.exits().to_vec(),
+        }
+    }
+
+    /// Reads a `.gior` file.
+    ///
+    /// # Errors
+    /// Returns an error for a damaged file, and for a game this crate cannot simulate.
+    pub fn decode(file: &[u8]) -> Result<Self, ReplayError> {
+        let text = lz_str::decompress_from_uint8_array(file).ok_or(ReplayError::Compression)?;
+        let text = String::from_utf16(&text).map_err(|_| ReplayError::Compression)?;
+        let fields = Fields(serde_json::from_str(&text)?);
+
+        let version = fields.read(0)?;
+        if !(OLDEST_VERSION..=VERSION).contains(&version) {
+            return Err(ReplayError::Version(version));
+        }
+        for (index, name) in UNSUPPORTED {
+            if !fields.list::<Value>(index)?.is_empty() {
+                return Err(ReplayError::Unsupported(name));
+            }
+        }
+        let cities = |tiles, armies| -> Result<Vec<City>, ReplayError> {
+            Ok((fields.list(tiles)?.into_iter().zip(fields.list(armies)?))
+                .map(|(tile, army)| City { tile, army })
+                .collect())
+        };
+        let generals: Vec<usize> = fields.read(8)?;
+        let teams = match fields.read::<Option<Vec<u8>>>(12)? {
+            Some(teams) => teams,
+            None => (1..).take(generals.len()).collect(),
+        };
+        let options: Vec<Value> = fields.list(20)?;
+        let setup = Setup {
+            grid: Grid {
+                width: fields.read(2)?,
+                height: fields.read(3)?,
+            },
+            generals,
+            teams,
+            mountains: fields.read(9)?,
+            cities: cities(6, 7)?,
+            neutrals: cities(14, 15)?,
+            speed: options.first().and_then(Value::as_f64).unwrap_or(1.0),
+        };
+        setup.validate()?;
+
+        let in_game = |player| {
+            if player < setup.generals.len() {
+                Ok(player)
+            } else {
+                Err(ReplayError::Player(player))
+            }
+        };
+        let moves = (fields
+            .list::<(usize, usize, usize, u8, u32)>(10)?
+            .into_iter())
+        .map(|(player, start, end, half, turn)| {
+            Ok(Move {
+                player: in_game(player)?,
+                start,
+                end,
+                half: half != 0,
+                turn,
+            })
+        })
+        .collect::<Result<_, ReplayError>>()?;
+        let exits = (fields.list::<(usize, u32)>(11)?.into_iter())
+            .map(|(player, turn)| Ok((in_game(player)?, turn)))
+            .collect::<Result<_, ReplayError>>()?;
+        Ok(Self {
+            id: fields.read(1)?,
+            usernames: fields.read(4)?,
+            setup,
+            moves,
+            exits,
+        })
+    }
+
+    /// Writes a `.gior` file, which the site's viewer can also open.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let Setup {
+            grid,
+            generals,
+            teams,
+            mountains,
+            cities,
+            neutrals,
+            speed,
+        } = &self.setup;
+        let tiles = |cities: &[City]| cities.iter().map(|city| city.tile).collect::<Vec<_>>();
+        let armies = |cities: &[City]| cities.iter().map(|city| city.army).collect::<Vec<_>>();
+        let moves: Vec<_> = (self.moves.iter())
+            .map(|step| {
+                (
+                    step.player,
+                    step.start,
+                    step.end,
+                    u8::from(step.half),
+                    step.turn,
+                )
+            })
+            .collect();
+        let players = generals.len();
+        let empty: [u8; 0] = [];
+        let fields = json!([
+            VERSION,
+            self.id,
+            grid.width,
+            grid.height,
+            self.usernames,
+            vec![0; players],
+            tiles(cities),
+            armies(cities),
+            generals,
+            mountains,
+            moves,
+            self.exits,
+            teams,
+            null,
+            tiles(neutrals),
+            armies(neutrals),
+            empty,
+            empty,
+            (0..players).collect::<Vec<_>>(),
+            empty,
+            [speed, &0.5, &0.5, &0.0, &0.5, &0.5, &0.0, &0.0, &0.0],
+            empty,
+            empty,
+            empty,
+            empty,
+            {},
+            empty,
+            empty,
+            empty,
+            empty,
+            null,
+            0,
+            10,
+            25,
+            empty,
+            empty,
+            null,
+            null,
+            null
+        ]);
+        lz_str::compress_to_uint8_array(&fields.to_string())
+    }
+
+    /// Starts playing the recorded game from turn 0.
+    ///
+    /// # Panics
+    /// Panics if the setup was changed into one that cannot start a game.
+    #[must_use]
+    pub fn play(&self) -> Playback<'_> {
+        Playback {
+            game: Game::new(&self.setup).expect("a replay has a valid setup"),
+            replay: self,
+            next_move: 0,
+            next_exit: 0,
+        }
+    }
+}
+
+/// A recorded game being played again.
+#[derive(Debug, Clone)]
+pub struct Playback<'a> {
+    game: Game,
+    replay: &'a Replay,
+    next_move: usize,
+    next_exit: usize,
+}
+
+impl Playback<'_> {
+    /// Returns the game at the current turn.
+    #[must_use]
+    pub fn game(&self) -> &Game {
+        &self.game
+    }
+
+    /// Applies the next recorded surrender of the current turn.
+    ///
+    /// Returns `false` if none is left. [`Self::tick`] applies the rest by itself.
+    pub fn surrender(&mut self) -> bool {
+        let Some(&(player, turn)) = self.replay.exits.get(self.next_exit) else {
+            return false;
+        };
+        if turn > self.game.turn() {
+            return false;
+        }
+        self.next_exit += 1;
+        if self.game.is_dead(player) {
+            self.game.release_land(player);
+        } else if self.next_move < self.replay.moves.len() {
+            // Moves after the last surrender mean that the player left instead.
+            self.game.leave(player);
+        } else {
+            self.game.surrender(player);
+        }
+        true
+    }
+
+    /// Plays one recorded turn.
+    pub fn tick(&mut self) -> Vec<Event> {
+        while self.surrender() {}
+        while let Some(step) = self.replay.moves.get(self.next_move)
+            && step.turn <= self.game.turn()
+        {
+            let attack = Attack {
+                start: step.start,
+                end: step.end,
+                half: step.half,
+                index: i64::try_from(self.next_move).unwrap_or(i64::MAX),
+            };
+            self.game.push_attack(step.player, attack);
+            self.next_move += 1;
+        }
+        self.game.tick()
+    }
+
+    /// Returns whether the game was won or the recording ends here.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        let recorded_all =
+            self.next_move == self.replay.moves.len() && self.next_exit == self.replay.exits.len();
+        recorded_all || self.game.winning_team().is_some()
+    }
+}
+
+/// The positional fields of a replay.
+struct Fields(Vec<Value>);
+
+impl Fields {
+    fn read<T: DeserializeOwned>(&self, index: usize) -> Result<T, ReplayError> {
+        let value = self.0.get(index).unwrap_or(&Value::Null);
+        T::deserialize(value).map_err(|source| ReplayError::Field { index, source })
+    }
+
+    /// Reads a list that older versions leave out.
+    fn list<T: DeserializeOwned>(&self, index: usize) -> Result<Vec<T>, ReplayError> {
+        Ok(self.read::<Option<_>>(index)?.unwrap_or_default())
+    }
+}

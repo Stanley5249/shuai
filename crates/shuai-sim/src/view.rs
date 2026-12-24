@@ -1,0 +1,155 @@
+use std::cmp::Reverse;
+
+use crate::game::Game;
+use crate::grid::Grid;
+
+/// What a tile holds, as far as the observer knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Terrain {
+    /// A tile nobody owns, which may be a city.
+    Empty,
+    /// An impassable tile.
+    Mountain,
+    /// A tile out of sight.
+    Fog,
+    /// A mountain or city out of sight.
+    FogObstacle,
+    /// A tile owned by this player.
+    Player(u8),
+}
+
+impl Terrain {
+    /// Returns the number the server sends for this terrain.
+    #[must_use]
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Empty => -1,
+            Self::Mountain => -2,
+            Self::Fog => -3,
+            Self::FogObstacle => -4,
+            Self::Player(player) => i64::from(player),
+        }
+    }
+}
+
+/// One player's line on the leaderboard, which everyone can see.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Score {
+    /// Whose score it is.
+    pub player: usize,
+    /// The player's whole army.
+    pub army: i64,
+    /// How many tiles the player owns.
+    pub land: u32,
+    /// Whether the player surrendered or lost its general.
+    pub dead: bool,
+    /// Whether the player took a general.
+    pub has_kill: bool,
+    /// How much of the time before a surrendered player's land is released has passed.
+    pub release_progress: Option<f64>,
+}
+
+/// What one player knows after a turn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct View {
+    /// Whose view it is.
+    pub player: usize,
+    /// The map's dimensions.
+    pub grid: Grid,
+    /// How many turns have passed.
+    pub turn: u32,
+    /// The army on each tile, or 0 out of sight.
+    pub armies: Vec<i32>,
+    /// What each tile holds.
+    pub terrain: Vec<Terrain>,
+    /// The cities in sight.
+    pub cities: Vec<usize>,
+    /// Each player's general, if it is in sight.
+    pub generals: Vec<Option<usize>>,
+    /// The leaderboard, best player first.
+    pub scores: Vec<Score>,
+    /// How far the game has taken attacks from this player's queue.
+    pub attack_index: i64,
+}
+
+impl Game {
+    /// Returns what a player sees, or the whole map if `reveal` is set.
+    ///
+    /// # Panics
+    /// Panics if there is no such player.
+    #[must_use]
+    pub fn view(&self, player: usize, reveal: bool) -> View {
+        let sees = |tile: usize| reveal || self.visible[tile] & 1 << player != 0;
+        let mut terrain: Vec<Terrain> = (self.terrain.iter().enumerate())
+            .map(|(tile, &terrain)| match terrain {
+                terrain if sees(tile) => terrain,
+                Terrain::Mountain => Terrain::FogObstacle,
+                _ => Terrain::Fog,
+            })
+            .collect();
+        for &city in &self.cities {
+            if terrain[city] == Terrain::Fog && !self.is_unnoticed(city, player) {
+                terrain[city] = Terrain::FogObstacle;
+            }
+        }
+        View {
+            player,
+            grid: self.grid,
+            turn: self.turn,
+            armies: (self.armies.iter().enumerate())
+                .map(|(tile, &army)| if sees(tile) { army } else { 0 })
+                .collect(),
+            terrain,
+            cities: (self.cities.iter().copied())
+                .filter(|&city| sees(city))
+                .collect(),
+            generals: (self.players.iter())
+                .map(|player| player.general.filter(|&general| sees(general)))
+                .collect(),
+            scores: self.scores(),
+            attack_index: self.players[player].attack_index,
+        }
+    }
+
+    /// Returns the leaderboard, best player first.
+    #[must_use]
+    pub fn scores(&self) -> Vec<Score> {
+        let mut scores: Vec<Score> = (self.players.iter().zip(self.totals()).enumerate())
+            .map(|(index, (player, (army, land)))| Score {
+                player: index,
+                army,
+                land,
+                dead: player.dead,
+                has_kill: player.has_kill,
+                release_progress: player
+                    .surrender
+                    .filter(|_| land > 0)
+                    .map(|(start, end)| progress(start, end, self.turn)),
+            })
+            .collect();
+        scores.sort_by_key(|score| {
+            let died = self.deaths.iter().position(|&dead| dead == score.player);
+            // The army and land of the dead do not rank them, only how long they lasted.
+            let size = died.map_or((score.army, score.land), |_| (0, 0));
+            (
+                !score.has_kill,
+                died.map(Reverse),
+                Reverse(size),
+                score.player,
+            )
+        });
+        scores
+    }
+
+    /// Returns whether a fallen general became this city without the player seeing it.
+    fn is_unnoticed(&self, city: usize, player: usize) -> bool {
+        (self.players.iter()).any(|other| {
+            other.general.is_none() && other.home == city && other.home_seen & 1 << player == 0
+        })
+    }
+}
+
+/// Returns how far `turn` is from `start` to `end`, rounded to a hundredth.
+fn progress(start: u32, end: u32, turn: u32) -> f64 {
+    (100.0 * f64::from(turn - start) / f64::from(end - start)).round() / 100.0
+}
