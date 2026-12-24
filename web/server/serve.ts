@@ -14,19 +14,23 @@ const MODULE = new URL(
 type Settings = {
   port: number;
   replays: string;
+  /** The file with the network of the bot `shuai`, which may be missing. */
+  network?: string;
   /** The built lab. */
   site?: string;
   timing?: Timing;
 };
 
 /** Serves the lab and replay files over HTTP, and games for bots over Socket.IO. */
-export async function serve({ port, replays, site, timing = LIVE_TIMING }: Settings) {
+export async function serve({ port, replays, network, site, timing = LIVE_TIMING }: Settings) {
   const store = new ReplayStore(replays);
   const engine = new Engine({ path: "/socket.io/" });
   const io = new Server<ClientEvents, ServerEvents, object, SocketData>({ serveClient: false });
   io.bind(engine);
   const module = await WebAssembly.compile(await Bun.file(MODULE).arrayBuffer());
-  new Rooms(module, store, timing).listen(io);
+  const file = network === undefined ? undefined : Bun.file(network);
+  const weights = (await file?.exists()) ? await file?.bytes() : undefined;
+  new Rooms(module, weights, store, timing).listen(io);
 
   const http = Bun.serve({
     ...engine.handler(),
@@ -34,6 +38,9 @@ export async function serve({ port, replays, site, timing = LIVE_TIMING }: Setti
     // Bots and browsers on this computer are the only clients.
     hostname: "127.0.0.1",
     routes: {
+      // A new file takes effect without a restart in the lab, but not in the rooms.
+      "/network": async () =>
+        file && (await file.exists()) ? new Response(file) : new Response(null, { status: 404 }),
       "/replays": async () => Response.json(await store.list()),
       "/replays/:id": (request) => store.read(request.params.id),
     },

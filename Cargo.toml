@@ -11,6 +11,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
 shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
+shuai-net = { path = "./crates/shuai-net", version = "0.1.0" }
 shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
 
 # Socket.IO client, from Git until sioc 0.6 is on crates.io
@@ -44,6 +45,12 @@ tracing-subscriber = "0.3"
 fastrand = "2"
 lz-str = "0.2"
 
+# The network
+matrixmultiply = "0.3"
+memmap2 = "0.9"
+rayon = "1"
+safetensors = "0.8"
+
 # Live test accounts
 directories = "6"
 getrandom = "0.4"
@@ -68,4 +75,10 @@ pedantic = { level = "warn", priority = -1 }
 
 # The opening search is too slow to play with unoptimized code.
 [profile.dev.package.shuai-sim]
+opt-level = 3
+
+[profile.dev.package.shuai-net]
+opt-level = 3
+
+[profile.dev.package.shuai-train]
 opt-level = 3

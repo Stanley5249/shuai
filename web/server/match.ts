@@ -1,6 +1,5 @@
 import type { Socket } from "socket.io";
-import { Sim } from "../src/sim.ts";
-import type { Attack } from "../src/sim.ts";
+import type { Attack, Sim } from "../src/sim.ts";
 import type { ClientEvents, ServerEvents } from "./protocol.ts";
 import type { ReplayStore } from "./replays.ts";
 
@@ -24,9 +23,9 @@ export class Match {
   #state: "starting" | "playing" | "over" = "starting";
   #timer: Timer;
 
-  constructor(module: WebAssembly.Module, replays: ReplayStore, timing: Timing, seats: Seat[]) {
+  constructor(sim: Sim, replays: ReplayStore, timing: Timing, seats: Seat[]) {
     this.#replays = replays;
-    this.#sim = new Sim(module);
+    this.#sim = sim;
     this.#sim.create({
       id: this.#id,
       map: { seed: crypto.getRandomValues(new Uint32Array(1))[0] ?? 0 },

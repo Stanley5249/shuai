@@ -57,16 +57,20 @@ type Exports = {
   memory: WebAssembly.Memory;
   allocate: (length: number) => number;
   release: (start: number, length: number) => void;
-  call: (start: number, length: number) => bigint;
+  call: Handler;
+  load_network: Handler;
 };
+
+type Handler = (start: number, length: number) => bigint;
 
 /** One game on the Rust simulator. The crate `shuai-sim-wasm` documents each request. */
 export class Sim {
   readonly #exports: Exports;
 
-  /** Runs a compiled `shuai_sim_wasm.wasm`. */
-  constructor(module: WebAssembly.Module) {
+  /** Runs a compiled `shuai_sim_wasm.wasm`. A network adds the bot `shuai`. */
+  constructor(module: WebAssembly.Module, network?: Uint8Array) {
     this.#exports = new WebAssembly.Instance(module).exports as Exports;
+    if (network) this.#send(this.#exports.load_network, network);
   }
 
   create(game: NewGame): Start {
@@ -118,11 +122,14 @@ export class Sim {
   }
 
   #ask(request: object): unknown {
-    const { memory, allocate, release, call } = this.#exports;
-    const input = new TextEncoder().encode(JSON.stringify(request));
+    return this.#send(this.#exports.call, new TextEncoder().encode(JSON.stringify(request)));
+  }
+
+  #send(handler: Handler, input: Uint8Array): unknown {
+    const { memory, allocate, release } = this.#exports;
     const start = allocate(input.length);
     new Uint8Array(memory.buffer, start, input.length).set(input);
-    const location = call(start, input.length);
+    const location = handler(start, input.length);
     const [replyStart, length] = [Number(location >> 32n), Number(location & 0xffffffffn)];
     const text = new TextDecoder().decode(new Uint8Array(memory.buffer, replyStart, length));
     release(replyStart, length);

@@ -4,6 +4,7 @@
 !.env.example
 /user/
 /replays/
+/networks/
 node_modules/
 /web/dist/
 .pixi/

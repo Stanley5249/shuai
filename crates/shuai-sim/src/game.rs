@@ -312,6 +312,15 @@ impl Game {
         }
     }
 
+    /// Returns the army on a tile.
+    ///
+    /// # Panics
+    /// Panics if there is no such tile.
+    #[must_use]
+    pub fn army(&self, tile: usize) -> i32 {
+        self.armies[tile]
+    }
+
     pub(crate) fn is_general(&self, tile: usize) -> bool {
         (self.owner(tile)).is_some_and(|owner| self.players[owner].general == Some(tile))
     }

@@ -12,7 +12,6 @@ use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use shuai_sim::bot;
 use shuai_sim::prelude::*;
 
 const LAB: &str = "http://127.0.0.1:8080";
@@ -32,9 +31,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("name two bots".into());
     };
     let names = [first.as_str(), second.as_str()];
+    let roster = Roster::default();
     for name in names {
-        if !bot::NAMES.contains(&name) {
-            return Err(format!("there is no bot named {name}, only {:?}", bot::NAMES).into());
+        if roster.create(name).is_none() {
+            return Err(format!("there is no bot named {name}, only {roster:?}").into());
         }
     }
     let games: u64 = options.first().map_or(Ok(200), |games| games.parse())?;
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let play_some = || {
             std::iter::repeat_with(|| next_game.fetch_add(1, Ordering::Relaxed))
                 .take_while(|number| *number < games)
-                .map(|number| play_one(names, number))
+                .map(|number| play_one(&roster, names, number))
                 .collect::<Vec<_>>()
         };
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(play_some)).collect();
@@ -88,11 +88,11 @@ fn pairing(mut names: [&str; 2], number: u64) -> ([&str; 2], u64) {
     (names, number / 2)
 }
 
-fn play_one(names: [&str; 2], number: u64) -> Outcome {
+fn play_one(roster: &Roster, names: [&str; 2], number: u64) -> Outcome {
     let (players, seed) = pairing(names, number);
     // The lab numbers teams from 1, and a map depends on the teams.
     let setup = random_map(&[1, 2], seed);
-    let mut bots = players.map(|name| bot::create(name).expect("main checked the names"));
+    let mut bots = players.map(|name| roster.create(name).expect("main checked the names"));
     let game = play(&setup, &mut bots, MAX_TURNS).expect("generated maps are valid");
     let winner = game.winning_team().map(|team| {
         let side = usize::from(team - 1);

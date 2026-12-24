@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 
 use fastrand::Rng;
-use shuai_sim::bot;
 use shuai_sim::opening::{Opening, OpeningMove, ROUND};
 use shuai_sim::prelude::*;
 
@@ -34,7 +33,7 @@ fn play(
     mut up: impl FnMut(usize) -> u32,
 ) -> Played {
     let mut game = Game::new(setup).unwrap();
-    let mut enemy = bot::create(enemy).unwrap();
+    let mut enemy = Roster::default().create(enemy).unwrap();
     let mut execution = Execution::new(&opening.moves);
     let mut end = None;
     let mut land = 0;
@@ -75,7 +74,7 @@ fn play(
         while let Some((_, attack, index)) = attacks.pop_front_if(|(at, ..)| *at < now) {
             game.push_attack(0, attack, index);
         }
-        if let Some(attack) = enemy(&game.view(1, false)) {
+        if let Some(attack) = enemy.decide(&game.view(1, false)) {
             game.push_attack(1, attack, now.into());
         }
         game.tick();

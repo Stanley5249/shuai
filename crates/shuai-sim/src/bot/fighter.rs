@@ -1,6 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
+use super::Bot;
 use super::memory::Memory;
 use crate::game::Attack;
 use crate::opening::{Opening, OpeningMove, ROUND};
@@ -32,10 +33,8 @@ struct Push {
     leaves_at: usize,
 }
 
-impl Fighter {
-    /// Returns the next move. Expects the views of one game in order, and copes with missing
-    /// turns.
-    pub fn decide(&mut self, view: &View) -> Option<Attack> {
+impl Bot for Fighter {
+    fn decide(&mut self, view: &View) -> Option<Attack> {
         let turn = view.turn as usize;
         let memory = if let Some(memory) = &mut self.memory {
             memory

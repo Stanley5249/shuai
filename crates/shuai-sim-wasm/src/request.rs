@@ -1,8 +1,10 @@
 //! What JavaScript can ask of its sandbox.
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shuai_sim::bot;
+use shuai_net::{Network, Shuai};
 use shuai_sim::prelude::*;
 use shuai_sim::update::ScoreUpdate;
 
@@ -77,12 +79,29 @@ pub struct Player {
 /// The game of this module, once there is one.
 #[derive(Default)]
 pub struct Host {
+    roster: Arc<Roster>,
     sandbox: Option<Sandbox>,
     /// One per player.
     updates: Vec<Updates>,
 }
 
 impl Host {
+    /// Adds the bot `shuai` with the network in a safetensors file. Replies like
+    /// [`Self::handle`]. A game keeps the bots that it started with.
+    pub fn load_network(&mut self, file: &[u8]) -> Vec<u8> {
+        let reply = match Network::decode(file) {
+            Ok(network) => {
+                let network = Arc::new(network);
+                let mut roster = Roster::default();
+                roster.add("shuai", move || Box::new(Shuai::new(Arc::clone(&network))));
+                self.roster = Arc::new(roster);
+                json!({ "ok": null })
+            }
+            Err(error) => json!({ "error": error.to_string() }),
+        };
+        reply.to_string().into_bytes()
+    }
+
     /// Handles one JSON request. The reply is `{"ok": value}` or `{"error": text}`.
     pub fn handle(&mut self, request: &[u8]) -> Vec<u8> {
         let reply = match serde_json::from_slice(request) {
@@ -99,13 +118,14 @@ impl Host {
     fn answer(&mut self, request: Request) -> Result<Value, String> {
         let request = match request {
             Request::Create { id, map, players } => {
-                return create(id, map, players).map(|sandbox| self.show(sandbox));
+                return create(id, map, players, Arc::clone(&self.roster))
+                    .map(|sandbox| self.show(sandbox));
             }
             Request::Open { file } => {
                 let replay = Replay::decode(&file).map_err(|error| error.to_string())?;
-                return Ok(self.show(Sandbox::open(&replay)));
+                return Ok(self.show(Sandbox::open(&replay, Arc::clone(&self.roster))));
             }
-            Request::Bots => return Ok(json!(bot::NAMES)),
+            Request::Bots => return Ok(json!(self.roster.names().collect::<Vec<_>>())),
             request => request,
         };
         let sandbox = self.sandbox.as_mut().ok_or("there is no game yet")?;
@@ -133,7 +153,12 @@ impl Host {
     }
 }
 
-fn create(id: String, map: Map, players: Vec<Player>) -> Result<Sandbox, String> {
+fn create(
+    id: String,
+    map: Map,
+    players: Vec<Player>,
+    roster: Arc<Roster>,
+) -> Result<Sandbox, String> {
     let teams: Vec<u8> = players.iter().map(|player| player.team).collect();
     let setup = match map {
         Map::Seed(seed) => check_teams(&teams).map(|()| random_map(&teams, seed)),
@@ -143,7 +168,7 @@ fn create(id: String, map: Map, players: Vec<Player>) -> Result<Sandbox, String>
     let (names, bots) = (players.into_iter())
         .map(|player| (player.name, player.bot))
         .unzip();
-    Sandbox::new(id, setup, names, bots).map_err(|error| error.to_string())
+    Sandbox::new(id, setup, names, bots, roster).map_err(|error| error.to_string())
 }
 
 fn play(sandbox: &mut Sandbox, request: Request) -> Result<Value, SandboxError> {

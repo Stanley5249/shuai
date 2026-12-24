@@ -1,10 +1,12 @@
 //! A game that can go back to any past turn and continue differently from there.
 
+use std::sync::Arc;
+
 use thiserror::Error;
 
-use crate::arena::{self, Bot};
-use crate::bot;
-use crate::game::{Defeat, Game};
+use crate::arena;
+use crate::bot::{Bot, Roster};
+use crate::game::{Attack, Defeat, Game};
 use crate::replay::{Playback, Replay};
 use crate::setup::{Setup, SetupError};
 
@@ -38,7 +40,7 @@ enum Timeline {
     /// At its end, where bots and commands decide the next turn.
     Live {
         game: Box<Game>,
-        bots: Vec<Option<Bot<'static>>>,
+        bots: Vec<Option<Box<dyn Bot>>>,
     },
     /// At a turn of the recording, which has `end` turns.
     Past { playback: Box<Playback>, end: u32 },
@@ -53,11 +55,12 @@ pub struct Sandbox {
     start: Replay,
     /// The name of the bot that plays each player, or `None` if commands do.
     players: Vec<Option<String>>,
+    roster: Arc<Roster>,
     timeline: Timeline,
 }
 
 impl Sandbox {
-    /// Starts a game. A player without a bot moves by commands.
+    /// Starts a game with bots from a roster. A player without a bot moves by commands.
     ///
     /// # Errors
     /// Returns an error if the setup cannot start a game, or does not fit the players.
@@ -66,6 +69,7 @@ impl Sandbox {
         setup: Setup,
         usernames: Vec<String>,
         players: Vec<Option<String>>,
+        roster: Arc<Roster>,
     ) -> Result<Self, SandboxError> {
         let generals = setup.generals.len();
         for players in [usernames.len(), players.len()] {
@@ -75,18 +79,19 @@ impl Sandbox {
         }
         let game = Box::new(Game::new(&setup)?);
         let bots = (players.iter())
-            .map(|name| create_bot(name.as_deref()))
+            .map(|name| create_bot(&roster, name.as_deref()))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             start: Replay::record(id, usernames, setup, &game),
             players,
+            roster,
             timeline: Timeline::Live { game, bots },
         })
     }
 
     /// Opens a recorded game at turn 0. Commands play every player after a branch.
     #[must_use]
-    pub fn open(replay: &Replay) -> Self {
+    pub fn open(replay: &Replay, roster: Arc<Roster>) -> Self {
         Self {
             start: Replay {
                 moves: Vec::new(),
@@ -94,6 +99,7 @@ impl Sandbox {
                 ..replay.clone()
             },
             players: vec![None; replay.setup.generals.len()],
+            roster,
             timeline: Timeline::Past {
                 end: replay.finish().turn(),
                 playback: Box::new(replay.play()),
@@ -190,7 +196,7 @@ impl Sandbox {
     /// # Errors
     /// Returns an error for an unknown player or bot.
     pub fn assign(&mut self, player: usize, bot: Option<String>) -> Result<(), SandboxError> {
-        create_bot(bot.as_deref())?;
+        create_bot(&self.roster, bot.as_deref())?;
         *(self.players.get_mut(player)).ok_or(SandboxError::NoPlayer(player))? = bot;
         // Going live again builds the bots, with the memory of the turns so far.
         if let Timeline::Live { .. } = self.timeline {
@@ -222,7 +228,7 @@ impl Sandbox {
     }
 
     /// Makes the shown turn the last one, and returns the game with its bots.
-    fn live(&mut self) -> (&mut Game, &mut [Option<Bot<'static>>]) {
+    fn live(&mut self) -> (&mut Game, &mut [Option<Box<dyn Bot>>]) {
         if let Timeline::Past { playback, .. } = &self.timeline {
             let game = Box::new(playback.game().clone());
             let bots = self.remember(playback.replay(), game.turn());
@@ -235,20 +241,35 @@ impl Sandbox {
     }
 
     /// Returns the bots with the memory of every turn before `turn`.
-    fn remember(&self, replay: &Replay, turn: u32) -> Vec<Option<Bot<'static>>> {
+    fn remember(&self, replay: &Replay, turn: u32) -> Vec<Option<Box<dyn Bot>>> {
         let mut bots: Vec<_> = (self.players.iter())
             .map(|name| {
-                create_bot(name.as_deref()).expect("the names were checked when they came in")
+                create_bot(&self.roster, name.as_deref())
+                    .expect("the names were checked when they came in")
             })
             .collect();
         if bots.iter().any(Option::is_some) {
             let mut playback = replay.play();
+            let mut moves = replay.moves.iter().peekable();
             while playback.game().turn() < turn {
+                let now = playback.game().turn();
+                while (moves.peek()).is_some_and(|step| step.turn < now) {
+                    moves.next();
+                }
+                let played = |player| {
+                    let mut moves = moves.clone().take_while(|step| step.turn == now);
+                    let step = moves.find(|step| step.player == player)?;
+                    Some(Attack {
+                        start: step.start,
+                        end: step.end,
+                        half: step.half,
+                    })
+                };
                 for (player, bot) in bots.iter_mut().enumerate() {
                     if let Some(bot) = bot
                         && !playback.game().is_dead(player)
                     {
-                        bot(&playback.game().view(player, false));
+                        bot.watch(&playback.game().view(player, false), played(player));
                     }
                 }
                 playback.tick();
@@ -258,15 +279,14 @@ impl Sandbox {
     }
 }
 
-fn create_bot(name: Option<&str>) -> Result<Option<Bot<'static>>, SandboxError> {
-    name.map(|name| bot::create(name).ok_or_else(|| SandboxError::NoBot(name.to_owned())))
+fn create_bot(roster: &Roster, name: Option<&str>) -> Result<Option<Box<dyn Bot>>, SandboxError> {
+    name.map(|name| (roster.create(name)).ok_or_else(|| SandboxError::NoBot(name.to_owned())))
         .transpose()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::Attack;
     use crate::generate::random_map;
     use crate::view::View;
 
@@ -278,6 +298,7 @@ mod tests {
             random_map(&[1, 2], 0),
             names,
             players.to_vec(),
+            Arc::default(),
         )
         .unwrap()
     }
@@ -367,7 +388,7 @@ mod tests {
         let mut sandbox = sandbox([None, Some("expander")]);
         play_until(&mut sandbox, 40);
         sandbox.command(0).unwrap().surrender(0);
-        let mut opened = Sandbox::open(&sandbox.record());
+        let mut opened = Sandbox::open(&sandbox.record(), Arc::default());
         assert_eq!(opened.end(), 40);
         for sandbox in [&mut sandbox, &mut opened] {
             sandbox.seek(39);
@@ -388,7 +409,8 @@ mod tests {
     fn players_must_fit_the_map() {
         let start = |players: Vec<Option<String>>| {
             let names = vec!["A".to_owned(), "B".to_owned()];
-            Sandbox::new(String::new(), random_map(&[1, 2], 3), names, players).err()
+            let map = random_map(&[1, 2], 3);
+            Sandbox::new(String::new(), map, names, players, Arc::default()).err()
         };
         let mismatch = SandboxError::Players {
             generals: 2,

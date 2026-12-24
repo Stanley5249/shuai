@@ -7,8 +7,15 @@ import { readStart, withSeed } from "./start.ts";
 
 const compiled = WebAssembly.compileStreaming(fetch(moduleUrl));
 
-/** The names of the simulator's bots. */
-export const bots = compiled.then((module) => new Sim(module).bots());
+/** The bot `shuai` needs a file that the server may not have. */
+const network = fetch("/network").then((response) => (response.ok ? response.bytes() : undefined));
+
+async function newSim(): Promise<Sim> {
+  return new Sim(await compiled, await network);
+}
+
+/** The names of the bots. */
+export const bots = newSim().then((sim) => sim.bots());
 
 /** One game on the page: the shown turn, who looks at it, and the user's selection. */
 export class Lab {
@@ -44,13 +51,13 @@ export class Lab {
       // Reloading the page or sharing its address repeats a random map too.
       history.replaceState(null, "", withSeed(search, request.map.seed));
     }
-    const sim = new Sim(await compiled);
+    const sim = await newSim();
     return new Lab(sim, sim.create(request));
   }
 
   /** Opens a replay file. */
   static async open(file: Uint8Array): Promise<Lab> {
-    const sim = new Sim(await compiled);
+    const sim = await newSim();
     return new Lab(sim, sim.open(file));
   }
 

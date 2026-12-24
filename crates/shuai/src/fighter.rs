@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use miette::{IntoDiagnostic, Report, miette};
 use shuai_client::prelude::*;
-use shuai_sim::bot::Fighter;
+use shuai_sim::bot::{Bot, Fighter};
 use shuai_sim::prelude::{Grid, Score, Terrain, View};
 use sioc::prelude::*;
 
@@ -147,7 +147,7 @@ fn view(game: &GameState) -> Option<View> {
 mod tests {
     use serde_json::{Value, json};
     use shuai_sim::bot;
-    use shuai_sim::prelude::{Game, Updates, random_map};
+    use shuai_sim::prelude::{Bot, Game, Updates, random_map};
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn a_fighter_sees_what_the_simulator_shows() {
         let mut game = Game::new(&random_map(&[0, 1], 1)).unwrap();
-        let mut bots = [0, 1].map(|_| bot::create("expander").unwrap());
+        let mut bots = [0, 1].map(|_| Box::new(bot::expander) as Box<dyn Bot>);
         let mut updates = Updates::default();
         let mut state = GameState::default();
         (state.start(Box::new(serde_json::from_value(game_start_data()).unwrap()))).unwrap();
@@ -213,7 +213,7 @@ mod tests {
             let is_over = game.winning_team().is_some();
             assert_eq!(view(&state), Some(game.view(0, is_over)));
             for (player, bot) in bots.iter_mut().enumerate() {
-                if let Some(attack) = bot(&game.view(player, false)) {
+                if let Some(attack) = bot.decide(&game.view(player, false)) {
                     game.push_attack(player, attack, turn);
                 }
             }

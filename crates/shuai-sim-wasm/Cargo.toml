@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+shuai-net.workspace = true
 shuai-sim.workspace = true
 
 [lints]

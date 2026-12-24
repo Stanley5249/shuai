@@ -1,0 +1,19 @@
+[package]
+name = "shuai-net"
+version.workspace = true
+edition.workspace = true
+description = "What the Shuai network sees, how it answers, and a forward pass for the CPU"
+repository.workspace = true
+license.workspace = true
+keywords = ["bot", "generals", "generals-io", "neural-network"]
+categories = ["games", "science"]
+
+[dependencies]
+fastrand.workspace = true
+matrixmultiply.workspace = true
+safetensors.workspace = true
+shuai-sim.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

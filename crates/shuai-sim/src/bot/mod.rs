@@ -1,30 +1,38 @@
 //! Bots that decide one move per turn from what their player sees.
 
-use crate::arena::Bot;
+use crate::game::Attack;
+use crate::view::View;
 
 mod expander;
 mod fighter;
 mod memory;
+mod roster;
 
 #[cfg(test)]
 mod tests;
 
 pub use expander::expander;
 pub use fighter::Fighter;
+pub use roster::Roster;
 
-/// The names that [`create`] knows.
-pub const NAMES: [&str; 3] = ["idle", "expander", "fighter"];
+/// Plays one player of a simulated game.
+///
+/// Every function from a view to a move is a bot, and a closure can carry memory.
+pub trait Bot {
+    /// Decides the next move from what the player sees now.
+    fn decide(&mut self, view: &View) -> Option<Attack>;
 
-/// Returns a new bot by name, ready for one game.
-#[must_use]
-pub fn create(name: &str) -> Option<Bot<'static>> {
-    match name {
-        "idle" => Some(Box::new(|_| None)),
-        "expander" => Some(Box::new(expander)),
-        "fighter" => {
-            let mut fighter = Fighter::default();
-            Some(Box::new(move |view| fighter.decide(view)))
-        }
-        _ => None,
+    /// Remembers a turn that was played before, with the move that the player made.
+    ///
+    /// A game that goes on from a past turn shows its bots every turn up to there. A bot
+    /// whose decisions are slow can skip them here.
+    fn watch(&mut self, view: &View, _played: Option<Attack>) {
+        self.decide(view);
+    }
+}
+
+impl<F: FnMut(&View) -> Option<Attack>> Bot for F {
+    fn decide(&mut self, view: &View) -> Option<Attack> {
+        self(view)
     }
 }

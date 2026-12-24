@@ -1,6 +1,6 @@
+use super::expander;
 use super::fighter::Fighter;
 use super::memory::Memory;
-use super::{create, expander};
 use crate::opening::Opening;
 use crate::prelude::*;
 
@@ -129,7 +129,7 @@ fn a_fighter_starts_a_new_push_despite_a_missed_tick() {
 fn a_fighter_beats_the_expander() {
     let wins = (0..40)
         .filter(|&seed| {
-            let mut bots: [Bot<'_>; 2] = [Box::new(expander), create("fighter").unwrap()];
+            let mut bots: [Box<dyn Bot>; 2] = [Box::new(expander), Box::new(Fighter::default())];
             let game = play(&random_map(&[0, 1], seed), &mut bots, 1500).unwrap();
             game.winning_team() == Some(1)
         })

@@ -10,6 +10,7 @@ export default defineConfig({
     strictPort: true,
     // `just dev` runs the local server beside Vite.
     proxy: {
+      "/network": "http://127.0.0.1:8080",
       "/replays": "http://127.0.0.1:8080",
     },
   },

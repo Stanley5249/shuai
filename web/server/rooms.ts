@@ -20,7 +20,7 @@ type Place = { room: Room } | { match: Match };
  * is different: each client has its own, and plays against that bot.
  */
 export class Rooms {
-  readonly #module: WebAssembly.Module;
+  readonly #newSim: () => Sim;
   readonly #replays: ReplayStore;
   readonly #timing: Timing;
   readonly #bots: string[];
@@ -29,11 +29,16 @@ export class Rooms {
   /** Names by user ID. They last as long as the server. */
   readonly #usernames = new Map<string, string>();
 
-  constructor(module: WebAssembly.Module, replays: ReplayStore, timing: Timing) {
-    this.#module = module;
+  constructor(
+    module: WebAssembly.Module,
+    network: Uint8Array | undefined,
+    replays: ReplayStore,
+    timing: Timing,
+  ) {
+    this.#newSim = () => new Sim(module, network);
     this.#replays = replays;
     this.#timing = timing;
-    this.#bots = new Sim(module).bots();
+    this.#bots = this.#newSim().bots();
   }
 
   listen(io: Server<ClientEvents, ServerEvents, object, SocketData>) {
@@ -94,7 +99,7 @@ export class Rooms {
     if (this.#bots.includes(room.id)) seats.push({ username: room.id, bot: room.id });
     if (seats.length < 2 || room.votes.size < room.clients.length) return;
     this.#rooms.delete(room.id);
-    const match = new Match(this.#module, this.#replays, this.#timing, seats);
+    const match = new Match(this.#newSim(), this.#replays, this.#timing, seats);
     for (const member of room.clients) this.#places.set(member, { match });
   }
 
