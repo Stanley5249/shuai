@@ -3,11 +3,8 @@
 [profile.default]
 slow-timeout = { period = "10s", terminate-after = 3 }
 
+# These tests check many maps on every core, so they run alone and may take longer.
 [[profile.default.overrides]]
-filter = "package(=shuai-cpsat)"
-test-group = "solver"
-
-# Each solve uses many workers, and unbounded parallel solves can starve into
-# NoIncumbent.
-[test-groups.solver]
-max-threads = 2
+filter = "binary_id(=shuai-cpsat::planner) or test(=opening::tests::openings_on_generated_maps_are_optimal)"
+threads-required = "num-cpus"
+slow-timeout = { period = "60s", terminate-after = 2 }

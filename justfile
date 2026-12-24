@@ -55,6 +55,10 @@ test-web: _sim-wasm
 prove:
     pixi run --manifest-path spec/pixi.toml verus
 
+# Compare the opening planner with CP-SAT on 1,000 maps, which takes several minutes.
+cross-check:
+    cargo test --release -p shuai-cpsat --test planner -- --ignored --nocapture
+
 # Build API documentation with warnings treated as errors.
 [env("RUSTDOCFLAGS", "-D warnings")]
 gen-docs:

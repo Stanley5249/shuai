@@ -2563,7 +2563,7 @@ name = "shuai-cpsat"
 version = "0.1.0"
 dependencies = [
  "cpsat",
- "thiserror",
+ "shuai-sim",
 ]
 
 [[package]]

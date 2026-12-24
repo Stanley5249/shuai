@@ -1,35 +1,33 @@
-# Opening formulation
+# Openings as a CP-SAT model
 
-`shuai-cpsat::opening` accepts graph vertices and scheduling parameters directly. Callers supply passable adjacency and apply city/obstacle policy before calling the solver. Each vertex ID is its original input index. Duplicate undirected edges and self-loops are input errors. Neighborhood extraction traverses both directions, includes vertices within `radius`, and uses explicit BFS mappings.
+`shuai-cpsat` checks the opening planner in `shuai-sim` with a different method. It shares no code with the planner. The bot does not use it.
 
-## Model and scheduling
+[CP-SAT](https://developers.google.com/optimization/cp/cp_solver) is a solver. It takes variables and rules, and then either finds values that follow every rule or proves that there are none. Here the values describe an opening.
 
-The circuit expands each undirected input edge into both directed arcs. The reported optimum is relative to the chosen scheduling and heuristic constraints. Each path adds self-loops for skipped vertices and one artificial sink-to-start closure. A start self-loop forces an empty route. The returned vertex sequence runs from the start to the sink. Paths may revisit tiles visited by earlier paths, while each individual path is simple. Bidirectional arcs make routes independent of stored edge orientation. The empty-route condition prevents a disconnected cycle from collecting land while the start is skipped.
+## Two questions
 
-Let `L[i]` count the visited union after path `i`, and `T[i]` be the turn when path `i` starts. Cumulative generation, duration, horizon, and visited-union constraints define the schedule. The objective maximizes the final union, excluding the start, subject to total-land and maximum-path-length bounds. Consequently, a start-only graph with a positive horizon is a valid problem with an infeasible outcome.
+- `allows` asks whether the rules allow a plan that the planner made. The answer is always clear. As long as it is "yes", no limit that follows from these rules is below the plan.
+- `can_capture` asks whether any opening captures some number of tiles. If the planner says that 23 is the most, the question is 24. A "no" confirms the planner. CP-SAT gives up on some maps, and then the planner is neither confirmed nor contradicted.
 
-`minimum_lands` is an explicit lower bound on every cumulative land count, independent of search budget. An excessive lower bound produces an infeasible outcome through a constraint on a valid variable domain. A caller can derive it from a wall-clock budget and the game speed, so the solver only sees turns.
+## Rules
 
-Hints contain one entry per path. Land entries are cumulative-count increments. Turn entries are increments of cumulative end turns measured from zero, so the first includes initial generation wait. Entries and cumulative sums must fit their variable domains. Hints guide search and can describe a partially inconsistent schedule that CP-SAT repairs. Optional constraints that keep land and duration increments nonincreasing change the feasible region and are controlled by `heuristics`.
+An opening is a list of waves. A wave is the armies that leave the general at once. Where armies meet, they belong to the later wave. For each wave and each tile, one variable says whether the wave enters the tile, and another whether it captures it. Every opening of the real game follows these rules:
 
-Scheduling values, products, aggregate domain estimates, and model sizes are checked conservatively before construction. Worker counts are positive and fit in `i32`. Zero budget returns `BudgetExhausted` after input validation. A positive budget covers preprocessing and model construction, and the solver receives only the positive remaining time. Shutdown and reconstruction can overshoot because the budget is cooperative.
+1. A wave captures only tiles that it enters. It enters only tiles that it captures or that an earlier wave captured. Each tile is captured once.
+2. A wave leaves the general on one side, because one move has one destination. It comes to every other tile from a neighbor that it entered before.
+3. Say a wave leaves on turn `t`. The general has made `t / 2` armies by then, and each capture so far needed one. Each tile that this wave or a later one enters takes one of the `round - t` turns that are left. Together, twice the captures up to this wave plus the entered tiles from this wave on are at most `round`.
+4. Every wave captures something. A wave without a capture only costs turns, so leaving it out breaks no other rule.
 
-## Results and validation
+The rules leave out one thing. In the game, a move takes all armies but one, or half of them. Here an army divides in any way. So a "no" from `can_capture` also holds in the game, but a "yes" may not.
 
-Optimal and feasible outcomes carry independently validated paths, start turns, durations, integer objectives, and phase timings. Infeasible outcomes represent a proof. `NoIncumbent` preserves the unknown solver status and its uncertain stop reason. Budget exhaustion before search has its own outcome. Input failures, model rejection, bridge failures, and inconsistent solutions are errors.
+## Results
 
-Reconstruction follows selected successors with bounded vertex visits and checks graph edges, timing, visited unions, and objectives. Explicit BFS mappings return original input vertex identifiers. Hint lengths and values follow the current problem rather than a fixed path count.
+The tests ask both questions about a few maps. `just cross-check` asks them about 1,000 generated maps.
 
-## Tests and examples
+- The rules allow all 1,000 plans.
+- 893 plans capture 24 tiles, which is all that the armies of 50 turns are enough for.
+- CP-SAT confirms 33 of the other 107 plans and gives up on 74. It finds nothing better for any of them.
 
-`crates/shuai-cpsat/src/opening/tests.rs` contains independent tiny-case enumeration and regression tests for reverse-edge traversal, disconnected cycles, vertex mapping, parameter validation, hints, and heuristic modes. Run these offline checks and examples from the workspace root:
+CP-SAT is much faster on a smaller map. If only the 40 tiles nearest to the general are free, it confirms 80 of the 107. The tests use 12 of those maps.
 
-```sh
-cargo test -p shuai-cpsat --lib
-cargo run -p shuai-cpsat --example opening
-cargo run -p shuai-cpsat --example opening_grid -- 1
-```
-
-The `opening` example solves a small branch problem. The grid example runs the same fixture three times; its argument selects the budget in seconds. Reported incumbents prove feasibility, while only an optimal outcome proves optimality. Larger bidirectional models can need more search time. Performance depends on the solver build, configuration, and host; the examples provide repeatable inputs rather than guaranteed timings.
-
-The reference formulation is `example/algorithm.py` in the `Stanley5249/generals-io-glhf` repository. This document and Rust tests define this crate's supported behavior.
+On random mazes it found one opening that captures more than the planner's. There, a wave of six armies would have to divide into one and four, which the game does not allow.

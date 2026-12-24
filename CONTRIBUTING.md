@@ -21,7 +21,7 @@ Run `just dev` and open `http://localhost:5173`. It reloads the page and restart
 
 ## Changing the bot
 
-Read the [design](docs/design.md) for session and gameplay ownership. After changing the rules of the opening planner, run `just prove`. It needs [Pixi](https://pixi.sh/latest/installation/), which installs the prover into `spec/.pixi`. The [decisions](docs/decisions.md) explain the trade-offs.
+Read the [design](docs/design.md) for session and gameplay ownership. After changing the rules of the opening planner, run `just prove`. It needs [Pixi](https://pixi.sh/latest/installation/), which installs the prover into `spec/.pixi`. Run `just cross-check` too. It takes a few minutes to [look for better openings](docs/formulation/opening.md) with CP-SAT. The [decisions](docs/decisions.md) explain the trade-offs.
 
 For protocol changes, check the [event index](docs/protocol/README.md) and preserve wire names.
 

@@ -32,13 +32,19 @@ Only one move goes ahead. It is judged by a prediction that covers one tick, and
 
 CP-SAT needed one to six seconds for a plan. Its budget ran out on 10 of 24 generated maps, where it owned one to three tiles less than possible. It also needed a native library, a worker that could outlive a match, and a schedule that left room for the solve. That model also could not turn around or split an army, so its optimum was not the optimum of the game.
 
-Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. A model of the rules that the planner uses now found no plan on any of the 12 without a hint, and its bound was about twice as loose. The search in `shuai-sim` proves 19,995 of 20,000 generated maps within its budget, which takes 0.03 seconds on average and two at most. It needs no native library, so it also runs in WebAssembly. The CP-SAT model remains as an independent formulation.
+Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. The search in `shuai-sim` proves 19,995 of 20,000 generated maps within its budget, which takes 0.03 seconds on average and two at most. It needs no native library, so it also runs in WebAssembly.
 
 ## Prove that an opening is optimal
 
 The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claim for every possible play, which tests cannot cover. The [design](design.md#what-is-proved) explains what the proof covers.
 
 Advice stays outside the proof, such as the prices and the plans of the beam search. Any prices give a valid limit, and `replay` checks the final moves. So bad advice only makes the search slower.
+
+## Check the planner with CP-SAT
+
+The proof and the planner could share a wrong idea of the rules. So `shuai-cpsat` states the rules again, for a solver that knows nothing about the planner. It replaced a model of fixed path schedules, whose optimum was often below the planner's.
+
+A smaller model only counted the free tiles at each distance. Its limit was 24 or more on nearly every map, and no opening can capture more than 24 anyway, so it could not fail. The model with every tile does say "no" to one capture more, on a third of the maps where the question makes sense. The bot does not run this check, because one map can take a minute.
 
 ## Go through plans tile by tile
 

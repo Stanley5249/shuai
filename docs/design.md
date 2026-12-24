@@ -5,7 +5,7 @@ Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-of
 | Crate | Owns |
 | --- | --- |
 | `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
-| `shuai-cpsat` | [Opening schedules](formulation/opening.md) over a graph, as a CP-SAT model that the bot does not use |
+| `shuai-cpsat` | [The rules of openings](formulation/opening.md) as a CP-SAT model, which checks the planner. The bot does not use it |
 | `shuai-sim` | The game rules offline: turns, fog, server updates, replay files, the sandbox, the opening planner and bots |
 | `shuai-sim-wasm` | One sandbox as a WebAssembly module that takes and returns JSON |
 | `web` | The lab, a page that runs that module, and a local server for bots that speak the protocol |
@@ -76,7 +76,7 @@ The proof has five steps:
 
 Five functions stay outside the proof: `guess`, `sample` and `place` in `mod.rs`, `good_prices`, and `replay` in `settle.rs`. They only suggest prices or moves. The proof assumes nothing about their results, so a bug there can cost time or a plan but cannot make `is_optimal` wrong.
 
-The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
+The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. [CP-SAT](formulation/opening.md) also looks for better openings with its own code, and has found none. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
 
 `Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. `observe` settles the moves that an update shows as run, and `next_step` decides whether another one may go out, with at most two in flight. Opening waits for server progress before surrendering and keeps receiving until match exit.
 

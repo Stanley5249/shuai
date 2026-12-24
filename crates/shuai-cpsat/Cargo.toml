@@ -2,13 +2,15 @@
 name = "shuai-cpsat"
 version.workspace = true
 edition.workspace = true
-description = "Synchronous CP-SAT game formulations"
+description = "CP-SAT models that check the planner of shuai-sim"
 repository.workspace = true
 license.workspace = true
 
 [dependencies]
 cpsat.workspace = true
-thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+shuai-sim.workspace = true
