@@ -255,10 +255,10 @@ impl Replay {
     /// # Panics
     /// Panics if the setup was changed into one that cannot start a game.
     #[must_use]
-    pub fn play(&self) -> Playback<'_> {
+    pub fn play(&self) -> Playback {
         Playback {
             game: Game::new(&self.setup).expect("a replay has a valid setup"),
-            replay: self,
+            replay: self.clone(),
             next_move: 0,
             next_exit: 0,
         }
@@ -267,18 +267,24 @@ impl Replay {
 
 /// A recorded game being played again.
 #[derive(Debug, Clone)]
-pub struct Playback<'a> {
+pub struct Playback {
     game: Game,
-    replay: &'a Replay,
+    replay: Replay,
     next_move: usize,
     next_exit: usize,
 }
 
-impl Playback<'_> {
+impl Playback {
     /// Returns the game at the current turn.
     #[must_use]
     pub fn game(&self) -> &Game {
         &self.game
+    }
+
+    /// Returns the recorded game.
+    #[must_use]
+    pub fn replay(&self) -> &Replay {
+        &self.replay
     }
 
     /// Applies the next recorded surrender of the current turn.

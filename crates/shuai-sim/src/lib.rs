@@ -14,6 +14,7 @@ mod grid;
 pub mod opening;
 mod order;
 pub mod replay;
+pub mod sandbox;
 mod setup;
 mod turn;
 pub mod update;
@@ -26,6 +27,7 @@ pub mod prelude {
     pub use crate::generate::random_map;
     pub use crate::grid::Grid;
     pub use crate::replay::{Playback, Replay, ReplayError};
+    pub use crate::sandbox::{Sandbox, SandboxError};
     pub use crate::setup::{City, Setup, SetupError, check_teams};
     pub use crate::update::{GameUpdate, Updates};
     pub use crate::view::{Score, Terrain, View};

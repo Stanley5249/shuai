@@ -1,6 +1,6 @@
 //! Games between bots, without a server or a clock.
 
-use crate::game::{Attack, Game};
+use crate::game::{Attack, Defeat, Game};
 use crate::setup::{Setup, SetupError};
 use crate::view::View;
 
@@ -14,16 +14,24 @@ pub type Bot<'a> = Box<dyn FnMut(&View) -> Option<Attack> + 'a>;
 pub fn play(setup: &Setup, bots: &mut [Bot<'_>], max_turns: u32) -> Result<Game, SetupError> {
     let mut game = Game::new(setup)?;
     while game.winning_team().is_none() && game.turn() < max_turns {
-        for (player, bot) in bots.iter_mut().enumerate() {
-            if !game.is_dead(player)
-                && let Some(attack) = bot(&game.view(player, false))
-            {
-                game.push_attack(player, attack, game.turn().into());
-            }
-        }
-        game.tick();
+        take_turn(&mut game, bots.iter_mut().enumerate());
     }
     Ok(game)
+}
+
+/// Lets each living player's bot decide, then plays the turn. Returns who lost.
+pub fn take_turn<'a, 'b: 'a>(
+    game: &mut Game,
+    bots: impl Iterator<Item = (usize, &'a mut Bot<'b>)>,
+) -> Vec<Defeat> {
+    for (player, bot) in bots {
+        if !game.is_dead(player)
+            && let Some(attack) = bot(&game.view(player, false))
+        {
+            game.push_attack(player, attack, game.turn().into());
+        }
+    }
+    game.tick()
 }
 
 #[cfg(test)]
