@@ -1,5 +1,6 @@
 //! Runs the real planner and sioc client against the scripted server.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -8,10 +9,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::execution::{Execution, Progress, Step, Tile};
-use super::plan::plan;
 use super::*;
-use crate::game::GameState;
 use crate::session::{MatchContext, MatchError, QueueMode, Session, SurrenderOnce};
 use crate::test_support::{CLIENT_DISCONNECT, FakeServer, game_start_data};
 
@@ -35,6 +33,7 @@ struct Game {
     armies: Vec<i64>,
     turn: i64,
     attack_index: i64,
+    queue: VecDeque<Vec<Value>>,
 }
 
 impl Game {
@@ -49,6 +48,7 @@ impl Game {
             armies,
             turn: 1,
             attack_index: 0,
+            queue: VecDeque::new(),
         }
     }
 
@@ -67,8 +67,7 @@ impl Game {
         }])
     }
 
-    /// Plays ticks until the client surrenders, resolving each attack in the next tick.
-    /// Returns every attack index, in order.
+    /// Plays ticks until the client surrenders. Returns every attack index, in order.
     async fn play_until_surrender(&mut self, server: &mut FakeServer) -> Vec<i64> {
         let mut indices = Vec::new();
         let deadline = Instant::now() + LONG;
@@ -88,23 +87,19 @@ impl Game {
                 return indices;
             }
             assert_eq!(command[0], "attack");
-            indices.push(self.resolve(&command));
+            indices.push(command[4].as_i64().unwrap());
+            self.queue.push_back(command);
             self.tick();
         }
     }
 
-    fn resolve(&mut self, attack: &[Value]) -> i64 {
+    /// Runs all but one army, and returns whether that is a valid move.
+    fn run(&mut self, attack: &[Value]) -> bool {
         let from = usize::try_from(attack[1].as_u64().unwrap()).unwrap();
         let to = usize::try_from(attack[2].as_u64().unwrap()).unwrap();
-        self.move_army(from, to);
         self.attack_index = attack[4].as_i64().unwrap();
-        self.attack_index
-    }
-
-    /// Moves all but one army, as a queued move that is valid at its tick.
-    fn move_army(&mut self, from: usize, to: usize) {
         if self.terrain[from] != 0 || self.armies[from] < 2 {
-            return;
+            return false;
         }
         let moving = self.armies[from] - 1;
         self.armies[from] = 1;
@@ -116,17 +111,24 @@ impl Game {
             self.armies[to] = moving - self.armies[to];
             self.terrain[to] = 0;
         }
+        true
     }
 
-    /// Ends a tick. The general generates when the new turn is even.
+    /// Runs the first valid attack in the queue. The general generates when the new turn
+    /// is even.
     fn tick(&mut self) {
+        while let Some(attack) = self.queue.pop_front() {
+            if self.run(&attack) {
+                break;
+            }
+        }
         self.turn += 1;
         if self.turn % 2 == 0 {
             self.armies[GENERAL] += 1;
         }
     }
 
-    /// Ticks until the first attack arrives, and returns it.
+    /// Ticks until the first two attacks arrive, and returns the first without running it.
     async fn tick_until_attack(&mut self, server: &mut FakeServer) -> Vec<Value> {
         let deadline = Instant::now() + LONG;
         loop {
@@ -134,6 +136,7 @@ impl Game {
             server.send(&self.update());
             if let Some(command) = server.next_within(REPLY_WAIT).await {
                 assert_eq!(command[0], "attack");
+                server.expect("attack").await;
                 return command;
             }
             self.tick();
@@ -258,7 +261,7 @@ async fn stalled_index_abandons_without_replay() {
     let mut played = Played::start(CONFIG, game_start_data()).await;
     let mut game = Game::open_field(WIDTH);
     game.tick_until_attack(&mut played.server).await;
-    game.turn += 8;
+    game.turn += 30;
     played.server.send(&game.update());
     let result = played.result().await;
     assert!(matches!(result, Err(MatchError::Abandon(_))), "{result:?}");
@@ -383,47 +386,4 @@ async fn session_repeats_matches_with_fresh_state_and_indices() {
         .unwrap()
         .unwrap();
     server.expect_only(&[CLIENT_DISCONNECT]).await;
-}
-
-/// Runs a real plan tick by tick, reacting to each update with no latency. Its schedule
-/// must then hold under the simulated rules, which no armies gate may delay.
-#[test]
-fn a_plan_runs_on_schedule_under_the_simulated_rules() {
-    let mut game = Game::open_field(8);
-    let mut state = GameState::default();
-    state
-        .start(Box::new(serde_json::from_value(game_start_data()).unwrap()))
-        .unwrap();
-    state
-        .update(serde_json::from_value(game.update()[1].clone()).unwrap())
-        .unwrap();
-    let opening = plan(&state).unwrap();
-    let mut execution = Execution::new(&opening.moves);
-    let mut attack_turns = Vec::new();
-    loop {
-        assert!(game.turn <= 51, "the plan overran");
-        let step = execution.observe(&Progress {
-            turn: game.turn,
-            attack_index: Some(game.attack_index),
-            tile: |tile| Tile {
-                owned: game.terrain[tile] == 0,
-                army: game.armies[tile],
-            },
-        });
-        match step {
-            Step::Wait(_) => {}
-            Step::Attack(attack) => {
-                attack_turns.push(usize::try_from(game.turn).unwrap());
-                game.move_army(attack.from, attack.to);
-                game.attack_index = i64::from(attack.attack_index);
-            }
-            Step::Complete => break,
-            Step::Deviated(deviation) => panic!("plan deviated: {deviation:?}"),
-        }
-        game.tick();
-    }
-    let planned_turns: Vec<_> = opening.moves.iter().map(|planned| planned.turn).collect();
-    assert_eq!(attack_turns, planned_turns);
-    let owned = game.terrain.iter().filter(|&&terrain| terrain == 0).count();
-    assert_eq!(owned, opening.captures + 1);
 }

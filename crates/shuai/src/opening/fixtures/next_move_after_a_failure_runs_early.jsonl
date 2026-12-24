@@ -1,0 +1,4 @@
+{"evidence": "L", "source": "docs/protocol/attack-queue.md", "description": "An enemy takes tile 1, so the server discards the second move and runs the third one in the same tick. The third move worked, but it must not hide the failure.", "plan": [{"start_turn": 1, "vertices": [0, 1, 2]}, {"start_turn": 3, "vertices": [0, 3]}]}
+{"turn": 1, "attack_index": 0, "owned": {"0": 3}, "expect": [[0, 1, 1], [1, 2, 2]]}
+{"turn": 2, "attack_index": 1, "owned": {"0": 2, "1": 2}, "expect": [0, 3, 3]}
+{"turn": 3, "attack_index": 3, "owned": {"0": 1, "3": 1}, "expect": "move_failed"}

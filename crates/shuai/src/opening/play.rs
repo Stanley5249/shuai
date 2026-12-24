@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument;
 
-use super::execution::{Execution, Progress, Step, Tile, WaitReason};
+use super::execution::{Deviation, Execution, Progress, Step, Tile, WaitReason};
 use super::plan::{check_supported, plan};
 use crate::game::{GameState, PlayerId, Terrain};
 use crate::session::{MatchContext, MatchError, SurrenderOnce, next_event};
@@ -157,6 +157,7 @@ impl<'a> OpeningRun<'a> {
                             self.stage = Stage::Executing(execution);
                             decision_trigger = Instant::now();
                         }
+                        self.observe(&game)?;
                     }
                     GeneralsIoEvent::GameLost(Event { payload, .. }) => {
                         tracing::info!(?payload.data, "local player eliminated");
@@ -193,6 +194,22 @@ impl<'a> OpeningRun<'a> {
         }
     }
 
+    /// Settles the moves that the latest update shows as run.
+    fn observe(&mut self, game: &GameState) -> Result<(), MatchError> {
+        let (Stage::Executing(execution), Some(progress)) = (&mut self.stage, progress(game))
+        else {
+            return Ok(());
+        };
+        let turn = progress.turn;
+        let ticks_late = (execution.observe(&progress))
+            .map_err(|deviation| deviated(execution, turn, deviation))?;
+        if let Some(ticks_late) = ticks_late {
+            tracing::debug!(turn, ticks_late, "move ran");
+            self.reactions.most_ticks_late = self.reactions.most_ticks_late.max(ticks_late);
+        }
+        Ok(())
+    }
+
     /// Asks the plan what the latest update allows, and returns the send it requires.
     fn next_send(
         &mut self,
@@ -202,10 +219,11 @@ impl<'a> OpeningRun<'a> {
         let Stage::Executing(execution) = &mut self.stage else {
             return Ok(None);
         };
-        let Some(step) = observe(execution, game) else {
+        let Some(progress) = progress(game) else {
             return Ok(None);
         };
-        let turn = current_turn(game);
+        let turn = progress.turn;
+        let step = execution.next_step(&progress);
         match step {
             Step::Wait(reason) => {
                 if self.last_wait != Some(reason) {
@@ -216,17 +234,13 @@ impl<'a> OpeningRun<'a> {
             }
             Step::Attack(attack) => {
                 self.last_wait = None;
-                if let Some(planned_turn) = execution.planned_turn() {
-                    self.reactions.record_lateness(turn - planned_turn);
-                    tracing::debug!(
-                        turn,
-                        planned_turn,
-                        attack.from,
-                        attack.to,
-                        attack.attack_index,
-                        "submitting attack"
-                    );
-                }
+                tracing::debug!(
+                    turn,
+                    attack.from,
+                    attack.to,
+                    attack.attack_index,
+                    "submitting attack"
+                );
                 let from = i32::try_from(attack.from).expect("map tiles fit the wire type");
                 let to = i32::try_from(attack.to).expect("map tiles fit the wire type");
                 Ok(Some(PendingSend {
@@ -244,10 +258,7 @@ impl<'a> OpeningRun<'a> {
                     attack_timing: None,
                 }))
             }
-            Step::Deviated(deviation) => Err(MatchError::Abandon(miette!(
-                "plan deviated at turn {turn}, on {}: {deviation:?}",
-                execution.current_move()
-            ))),
+            Step::Deviated(deviation) => Err(deviated(execution, turn, deviation)),
         }
     }
 
@@ -267,20 +278,28 @@ fn current_turn(game: &GameState) -> i64 {
     game.observation().map_or(0, |observation| observation.turn)
 }
 
-fn observe(execution: &mut Execution, game: &GameState) -> Option<Step> {
+/// Reads what the plan needs from the latest update.
+fn progress(game: &GameState) -> Option<Progress<impl Fn(usize) -> Tile>> {
     let observation = game.observation()?;
     let map = game.map()?;
     let player = PlayerId::try_from(game.metadata()?.player_index).ok()?;
     let armies = map.view().armies;
     let width = armies.width();
-    Some(execution.observe(&Progress {
+    Some(Progress {
         turn: observation.turn,
         attack_index: observation.attack_index,
-        tile: |tile: usize| Tile {
+        tile: move |tile: usize| Tile {
             owned: map.terrain(tile / width, tile % width) == Some(Terrain::Player(player)),
             army: armies[tile],
         },
-    }))
+    })
+}
+
+fn deviated(execution: &Execution, turn: i64, deviation: Deviation) -> MatchError {
+    MatchError::Abandon(miette!(
+        "plan deviated at turn {turn}, on {}: {deviation:?}",
+        execution.current_move()
+    ))
 }
 
 /// Stops further attacks, and starts the deadline for `game_over` unless
@@ -347,8 +366,8 @@ fn abandon(error: impl std::error::Error + Send + Sync + 'static) -> MatchError 
 /// Summarizes the attacks of one opening. A decision is when the bot chose and began
 /// submitting, after the update or the accepted plan that allowed it. Acceptance is when
 /// `sioc` took the packet, which can be later under backpressure. Neither says when the
-/// server received or ran the move. `most_ticks_late` is the departure from the plan's
-/// schedule, which includes legitimate waits for armies, so it is not a reaction delay.
+/// server received or ran the move. `most_ticks_late` compares the ticks that ran the moves
+/// with the plan, and includes waits for armies, so it is not a reaction delay.
 #[derive(Debug, Default)]
 struct Reactions {
     attacks: u32,
@@ -367,10 +386,6 @@ impl Reactions {
             self.missed_target += 1;
             tracing::warn!(?decision, "local decision missed its target");
         }
-    }
-
-    fn record_lateness(&mut self, ticks_late: i64) {
-        self.most_ticks_late = self.most_ticks_late.max(ticks_late);
     }
 
     fn log(&self, stage: &str, outcome: &str) {

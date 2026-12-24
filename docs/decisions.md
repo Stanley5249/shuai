@@ -20,7 +20,13 @@ A reconnect starts a new server session. The old map diffs and queued moves cann
 
 ## Separate submission from execution
 
-A successful send only puts an attack in the local queue. Even the server's attack index can advance on a discarded move. Opening checks ownership as well as progress and keeps one move in flight. Retrying a cancelled send could duplicate a move. See the [evidence and limits](protocol/attack-queue.md).
+A successful send only puts an attack in the local queue. Even the server's attack index can advance on a discarded move. Opening checks ownership as well as progress. Retrying a cancelled send could duplicate a move. See the [evidence and limits](protocol/attack-queue.md).
+
+## Send one move ahead
+
+Opening first kept one move in flight, so an update 0.4 seconds late cost two turns in a live match. The server keeps a queue, so now the next move waits there while the update for the one before it is on its way. In the simulator, one update that late made 61% of openings miss a turn before, and 4% now.
+
+Only one move goes ahead. It is judged by a prediction that covers one tick, and a failure leaves at most one move behind that nobody can recall. A longer queue would survive delays above 0.8 seconds, which no live match has shown. A timer could also cover a wave that waits for its last army, but it would send moves without knowing the turn.
 
 ## Plan openings with a dedicated search
 

@@ -69,7 +69,7 @@ The search uses simpler rules than the game, where an army can divide in any way
 
 The tests compare plans with a brute-force search over the real rules on small maps, and replay the moves in the simulator.
 
-`Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. Opening waits for server progress before surrendering and keeps receiving until match exit.
+`Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. `observe` settles the moves that an update shows as run, and `next_step` decides whether another one may go out, with at most two in flight. Opening waits for server progress before surrendering and keeps receiving until match exit.
 
 The [live match example](../crates/shuai/examples/live_match/room.rs) runs several gameplay functions in one private room and checks match counts and replay IDs.
 

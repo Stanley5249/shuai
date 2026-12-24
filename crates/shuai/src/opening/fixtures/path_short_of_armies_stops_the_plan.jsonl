@@ -1,3 +1,4 @@
-{"evidence": "L", "source": "docs/protocol/attack-queue.md", "description": "A captured tile holds only 1 army, so the path cannot continue, and only a general generates more.", "plan": [{"start_turn": 1, "vertices": [0, 1, 2]}]}
-{"turn": 1, "attack_index": 0, "owned": {"0": 3}, "expect": [0, 1, 1]}
-{"turn": 2, "attack_index": 1, "owned": {"0": 1, "1": 1}, "expect": "too_few_armies"}
+{"evidence": "L", "source": "docs/protocol/attack-queue.md", "description": "An enemy takes armies on the way, so the wave cannot reach its last tile. The bad move is not sent ahead, and the plan stops once the move before it is proved.", "plan": [{"start_turn": 1, "vertices": [0, 1, 2, 3]}]}
+{"turn": 1, "attack_index": 0, "owned": {"0": 4}, "expect": [[0, 1, 1], [1, 2, 2]]}
+{"turn": 2, "attack_index": 1, "owned": {"0": 2, "1": 2}, "expect": "wait_index_advance"}
+{"turn": 3, "attack_index": 2, "owned": {"0": 2, "1": 1, "2": 1}, "expect": "too_few_armies"}
