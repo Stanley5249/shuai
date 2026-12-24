@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use fastrand::Rng;
 
 use crate::grid::Grid;
-use crate::setup::{City, MAX_PLAYERS, Setup};
+use crate::setup::{City, Setup, check_teams};
 
 /// Enemy generals are farther apart than this, and more so with fewer than eight teams.
 const ENEMY_DISTANCE: f64 = 9.0;
@@ -31,10 +31,7 @@ const DUEL_FAIRNESS: f64 = 0.9;
 /// large that its generals never fit.
 #[must_use]
 pub fn random_map(teams: &[u8], seed: u64) -> Setup {
-    assert!(
-        (2..=MAX_PLAYERS).contains(&teams.len()) && teams.iter().any(|team| *team != teams[0]),
-        "a game needs 2 to 16 players on at least two teams"
-    );
+    check_teams(teams).expect("the caller passes teams that can play");
     let mut rng = Rng::with_seed(seed);
     (0..100_000)
         .find_map(|_| Generator::new(&mut rng, teams).generate())
