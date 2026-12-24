@@ -39,7 +39,7 @@ use crate::room::{Account, LiveRoom, play_idle, replay_url, verified_replays};
 
 const ENDPOINT: &str = "https://ws.generals.io";
 const NEW_ROOM_FLAG: &str = "--new-room";
-/// A match takes under a minute, including the solve and the queue.
+/// A match takes under a minute, including the queue.
 const TIME_LIMIT_PER_MATCH: Duration = Duration::from_secs(90);
 
 #[tokio::main]

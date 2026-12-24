@@ -3,7 +3,7 @@
 //! A bot is a gameplay function, as [`Session::run`] takes it, so different bots in a
 //! room are different arguments to [`LiveRoom::run_bot`]. Rooms and their bots run
 //! concurrently in one task, through `tokio::join!`. That is enough, because bots wait
-//! on I/O and CP-SAT runs on blocking threads, and it needs no `Send` futures.
+//! on I/O and plan on blocking threads, and it needs no `Send` futures.
 
 use std::num::NonZeroU32;
 use std::pin::pin;
@@ -115,7 +115,7 @@ impl LiveRoom {
     }
 
     /// Awaits the room's bots. At the time limit it cancels the room and still awaits
-    /// them, so gameplay and solver cleanup finish. It spawns nothing.
+    /// them, so gameplay can clean up. It spawns nothing.
     pub async fn with_time_limit<F: Future>(&self, limit: Duration, bots: F) -> F::Output {
         let mut bots = pin!(bots);
         tokio::select! {

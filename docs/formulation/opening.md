@@ -8,7 +8,7 @@ The circuit expands each undirected input edge into both directed arcs. The repo
 
 Let `L[i]` count the visited union after path `i`, and `T[i]` be the turn when path `i` starts. Cumulative generation, duration, horizon, and visited-union constraints define the schedule. The objective maximizes the final union, excluding the start, subject to total-land and maximum-path-length bounds. Consequently, a start-only graph with a positive horizon is a valid problem with an infeasible outcome.
 
-`minimum_lands` is an explicit lower bound on every cumulative land count, independent of search budget. An excessive lower bound produces an infeasible outcome through a constraint on a valid variable domain. The application derives it from the wall-clock budget and game speed, so the solver only sees turns.
+`minimum_lands` is an explicit lower bound on every cumulative land count, independent of search budget. An excessive lower bound produces an infeasible outcome through a constraint on a valid variable domain. A caller can derive it from a wall-clock budget and the game speed, so the solver only sees turns.
 
 Hints contain one entry per path. Land entries are cumulative-count increments. Turn entries are increments of cumulative end turns measured from zero, so the first includes initial generation wait. Entries and cumulative sums must fit their variable domains. Hints guide search and can describe a partially inconsistent schedule that CP-SAT repairs. Optional constraints that keep land and duration increments nonincreasing change the feasible region and are controlled by `heuristics`.
 

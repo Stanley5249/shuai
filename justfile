@@ -69,7 +69,7 @@ dev: _dev-server _dev-web
 live-match *args:
     cargo run --example live_match -- {{ args }}
 
-# Capture attack-queue scenarios, or manage live accounts, without the solver.
+# Capture attack-queue scenarios, or manage live accounts.
 probe *args:
     cargo run -p shuai --example attack_probe -- {{ args }}
 
