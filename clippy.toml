@@ -1,0 +1,5 @@
+disallowed-methods = [
+  { path = "fastrand::Rng::usize", reason = "a seed gives other numbers in 32-bit WebAssembly, so use `generate::index_below`" },
+  { path = "fastrand::Rng::shuffle", reason = "it draws a `usize`" },
+  { path = "fastrand::Rng::choice", reason = "it draws a `usize`" },
+]

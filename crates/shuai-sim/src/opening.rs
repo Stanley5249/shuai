@@ -9,6 +9,7 @@ use std::collections::{HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::LazyLock;
 
+use crate::generate;
 use crate::grid::Grid;
 use crate::view::{Terrain, View};
 
@@ -297,7 +298,7 @@ impl Search {
             let score = free
                 + 4 * usize::from(self.owned[next])
                 + 2 * usize::from(returns)
-                + self.random.usize(0..3);
+                + generate::index_below(&mut self.random, 3);
             steps[count] = (score, next);
             count += 1;
         }

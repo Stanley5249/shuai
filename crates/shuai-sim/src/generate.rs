@@ -68,7 +68,7 @@ impl<'a> Generator<'a> {
         let mut blocked = vec![false; grid.size()];
         // Tiles can repeat, as on the server, so there are fewer mountains than draws.
         for _ in 0..mountains.round() as usize {
-            blocked[rng.usize(..grid.size())] = true;
+            blocked[index_below(rng, grid.size())] = true;
         }
         let team_count = sorted_teams(teams).len() as f64;
         Self {
@@ -110,7 +110,7 @@ impl<'a> Generator<'a> {
         let mut generals: Vec<usize> = Vec::with_capacity(self.teams.len());
         for (player, &team) in self.teams.iter().enumerate() {
             let general = (0..200).find_map(|_| {
-                let tile = self.rng.usize(..self.grid.size());
+                let tile = index_below(self.rng, self.grid.size());
                 let mut allies = 0;
                 let mut close_allies = 0;
                 let apart = generals
@@ -188,7 +188,9 @@ impl<'a> Generator<'a> {
         let mut sites: Vec<usize> = (0..self.grid.size())
             .filter(|&tile| self.blocked[tile])
             .collect();
-        self.rng.shuffle(&mut sites);
+        for last in 1..sites.len() {
+            sites.swap(last, index_below(self.rng, last + 1));
+        }
         let tiles = if let [first, second] = sorted_teams(self.teams)[..] {
             let distances = [first, second].map(|side| {
                 let allies = generals.iter().zip(self.teams);
@@ -242,6 +244,18 @@ impl<'a> Generator<'a> {
     }
 }
 
+/// Draws an index below `length`.
+///
+/// `Rng::usize` gives other numbers on 32-bit targets, so a seed would name another game in
+/// WebAssembly.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the result is below a `usize`"
+)]
+pub(crate) fn index_below(rng: &mut Rng, length: usize) -> usize {
+    rng.u64(..length as u64) as usize
+}
+
 fn sorted_teams(teams: &[u8]) -> Vec<u8> {
     let mut teams = teams.to_vec();
     teams.sort_unstable();
@@ -253,6 +267,16 @@ fn sorted_teams(teams: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::game::Game;
+
+    /// The web tests compare WebAssembly with the same file.
+    #[test]
+    fn a_seed_names_one_map_on_every_target() {
+        let map = include_str!("../tests/fixtures/seed_7.txt");
+        assert_eq!(
+            random_map(&[1, 2], 7).to_string().trim_end(),
+            map.trim_end()
+        );
+    }
 
     #[test]
     fn maps_can_start_a_game_and_repeat_by_seed() {
