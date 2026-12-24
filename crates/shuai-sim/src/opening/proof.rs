@@ -106,6 +106,17 @@ pub(crate) open spec fn is_play(map: Map, play: Play) -> bool {
             ==> is_legal(map, state(play, t as nat), play[t].unwrap())
 }
 
+/// Whether every move takes all armies but one, or half of them.
+pub(crate) open spec fn is_real(play: Play) -> bool {
+    forall|t: int| 0 <= t < play.len() && (#[trigger] play[t]).is_some()
+        ==> takes_all_or_half(state(play, t as nat), play[t].unwrap())
+}
+
+pub(crate) open spec fn takes_all_or_half(s: State, m: Move) -> bool {
+    let army = (s.armies)(m.start);
+    m.armies == army - 1 || m.armies == army / 2
+}
+
 /// The sum of `f` over the numbers below `n`.
 pub(crate) open spec fn total(f: spec_fn(int) -> int, n: nat) -> int
     decreases n,
@@ -204,11 +215,11 @@ proof fn a_play_captures_a_tile()
 // The rest are the steps of these proofs.
 
 /// Armies that the waves up to `last` brought, as far as tiles still have them.
-spec fn brought(map: Map, s: State, last: int) -> int {
+pub(crate) open spec fn brought(map: Map, s: State, last: int) -> int {
     total(share(s, last), map.tiles)
 }
 
-spec fn share(s: State, last: int) -> spec_fn(int) -> int {
+pub(crate) open spec fn share(s: State, last: int) -> spec_fn(int) -> int {
     |x: int|
         if x == 0 {
             0
@@ -286,8 +297,39 @@ proof fn one_turn(map: Map, s: State, m: Option<Move>, turn: nat)
     }
 }
 
+/// Waves bring nothing new once they have left, and lose the armies that later ones take.
+pub(crate) proof fn nothing_more_comes(map: Map, play: Play, turn: nat, last: nat)
+    requires
+        is_play(map, play),
+        last <= turn < play.len(),
+    ensures
+        ({
+            let (s, m) = (state(play, turn), play[turn as int]);
+            brought(map, state(play, turn + 1), last as int) <= brought(map, s, last as int)
+                - if m.is_some() && takes_over(s, m.unwrap(), turn, last as int) { (s.armies)(m.unwrap().end) - 1 } else { 0 }
+        }),
+{
+    a_turn_is_legal(map, play, turn);
+    let s = state(play, turn);
+    let (old, new) = (share(s, last as int), share(state(play, turn + 1), last as int));
+    if let Some(m) = play[turn as int] {
+        assert(m.start != 0 ==> is_consistent(s, m.start, turn));
+        assert(m.end != 0 ==> is_consistent(s, m.end, turn));
+        let left = |x: int| if x == m.start { new(x) } else { old(x) };
+        change(old, left, map.tiles, m.start);
+        change(left, new, map.tiles, m.end);
+    } else {
+        same(old, new, map.tiles);
+    }
+}
+
+/// Whether a wave after `last` takes the armies of one up to `last`.
+pub(crate) open spec fn takes_over(s: State, m: Move, turn: nat, last: int) -> bool {
+    m.end != 0 && last < mover(s, m, turn) && 0 < (s.wave)(m.end) <= last
+}
+
 /// The general needs two turns for every tile that the waves up to `last` capture.
-proof fn captures_take_time(map: Map, play: Play, turn: nat, last: nat)
+pub(crate) proof fn captures_take_time(map: Map, play: Play, turn: nat, last: nat)
     requires
         is_play(map, play),
         0 < last <= turn <= play.len(),
@@ -304,15 +346,7 @@ proof fn captures_take_time(map: Map, play: Play, turn: nat, last: nat)
     assert(m.is_some() ==> is_legal(map, state(play, before), m.unwrap()));
     if turn > last {
         captures_take_time(map, play, before, last);
-        // These waves bring nothing new once they have left.
-        let (old, new) = (share(state(play, before), last as int), share(s, last as int));
-        if let Some(m) = m {
-            let left = |x: int| if x == m.start { new(x) } else { old(x) };
-            change(old, left, map.tiles, m.start);
-            change(left, new, map.tiles, m.end);
-        } else {
-            same(old, new, map.tiles);
-        }
+        nothing_more_comes(map, play, before, last);
     } else {
         // One army is always at the general, and one more if it was just made.
         let outside = |x: int| if x == 0 { 0int } else { (s.armies)(x) as int };
@@ -321,6 +355,38 @@ proof fn captures_take_time(map: Map, play: Play, turn: nat, last: nat)
         assert(before % 2 == 1 ==> (s.armies)(0) >= 2);
     }
     smaller(captured(s, last as int), share(s, last as int), map.tiles);
+}
+
+/// Whether a move takes a wave from `first` on into a tile that it was not on yet.
+pub(crate) open spec fn is_entry(s: State, m: Option<Move>, turn: nat, first: int) -> bool {
+    m.is_some() && {
+        let (m, mover) = (m.unwrap(), mover(s, m.unwrap(), turn));
+        m.end != 0 && first <= mover && (s.wave)(m.end) <= mover && !(s.entered)(m.end, mover)
+    }
+}
+
+/// One turn adds at most one tile to the waves from `first` on.
+pub(crate) proof fn one_entry(map: Map, s: State, m: Option<Move>, turn: nat, first: nat, end: nat)
+    requires
+        map.tiles > 0,
+        holds(map, s, turn),
+        m.is_some() ==> is_legal(map, s, m.unwrap()),
+        0 < first,
+        turn + 1 < end,
+    ensures
+        sizes(map, next(s, m, turn).entered, first as int, end)
+            == sizes(map, s.entered, first as int, end) + if is_entry(s, m, turn, first as int) { 1int } else { 0 },
+{
+    let after = next(s, m, turn);
+    let (old, new) = (sizes_from(map, s.entered, first as int), sizes_from(map, after.entered, first as int));
+    let who = if m.is_some() { mover(s, m.unwrap(), turn) } else { 0 };
+    let at = if m.is_some() { m.unwrap().end } else { 0 };
+    assert(m.is_some() && m.unwrap().start != 0 ==> is_consistent(s, m.unwrap().start, turn));
+    assert forall|w: int| #![trigger old(w)] #![trigger new(w)] 0 <= w < end && w != who implies old(w) == new(w) by {
+        same(tiles_of(s.entered, w), tiles_of(after.entered, w), map.tiles);
+    }
+    change(old, new, end, who);
+    change(tiles_of(s.entered, who), tiles_of(after.entered, who), map.tiles, at);
 }
 
 /// Every tile that a wave enters takes a turn after the wave left.
@@ -335,8 +401,8 @@ pub(crate) proof fn entries_take_time(map: Map, play: Play, turn: nat, first: na
     decreases turn,
 {
     let s = state(play, turn);
-    let all = sizes_from(map, s.entered, first as int);
     if turn + 1 <= first {
+        let all = sizes_from(map, s.entered, first as int);
         invariants(map, play, turn);
         assert forall|w: int| 0 <= w < end implies #[trigger] all(w) == 0 by {
             if w >= first {
@@ -346,20 +412,23 @@ pub(crate) proof fn entries_take_time(map: Map, play: Play, turn: nat, first: na
         nothing(all, end);
     } else {
         let before = (turn - 1) as nat;
-        let old = state(play, before);
         entries_take_time(map, play, before, first, end);
-        invariants(map, play, before);
-        let m = play[before as int];
-        assert(m.is_some() ==> is_legal(map, old, m.unwrap()));
-        let who = if m.is_some() { mover(old, m.unwrap(), before) } else { 0 };
-        let sizes = sizes_from(map, old.entered, first as int);
-        assert forall|w: int| #![trigger sizes(w)] #![trigger all(w)] 0 <= w < end && w != who implies sizes(w) == all(w) by {
-            same(tiles_of(old.entered, w), tiles_of(s.entered, w), map.tiles);
-        }
-        change(sizes, all, end, who);
-        let at = if m.is_some() { m.unwrap().end } else { 0 };
-        change(tiles_of(old.entered, who), tiles_of(s.entered, who), map.tiles, at);
+        a_turn_is_legal(map, play, before);
+        one_entry(map, state(play, before), play[before as int], before, first, end);
     }
+}
+
+pub(crate) proof fn a_turn_is_legal(map: Map, play: Play, turn: nat)
+    requires
+        is_play(map, play),
+        turn < play.len(),
+    ensures
+        holds(map, state(play, turn), turn),
+        play[turn as int].is_some() ==> is_legal(map, state(play, turn), play[turn as int].unwrap()),
+        state(play, turn + 1) == next(state(play, turn), play[turn as int], turn),
+{
+    invariants(map, play, turn);
+    assert(play[turn as int].is_some() ==> is_legal(map, state(play, turn), play[turn as int].unwrap()));
 }
 
 pub(crate) proof fn change(f: spec_fn(int) -> int, g: spec_fn(int) -> int, n: nat, at: int)

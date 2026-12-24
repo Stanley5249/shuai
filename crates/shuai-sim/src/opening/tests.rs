@@ -5,7 +5,8 @@ use super::{Opening, ROUND, plan_opening, plan_round};
 use crate::generate;
 use crate::prelude::*;
 
-const PARTS: usize = 1000;
+/// Enough for every map here.
+const STEPS: usize = usize::MAX;
 
 /// A map for two whose first player has the general to plan for.
 struct Board {
@@ -55,7 +56,7 @@ impl Board {
     /// Plans an opening and plays it in the simulator, which has to agree about it.
     fn plan(&self, round: usize, weights: Option<&[u16]>) -> (Opening, Vec<usize>) {
         let (grid, general) = (self.setup.grid, self.general());
-        let opening = plan_round(round, grid, general, &self.passable, weights, PARTS);
+        let opening = plan_round(round, grid, general, &self.passable, weights, STEPS);
         let owned = play(&self.setup, &opening, round);
         assert_eq!(owned.len(), opening.captures);
         (opening, owned)
@@ -170,7 +171,7 @@ fn an_army_walks_back_when_it_cannot_divide_as_needed() {
     // Eleven armies are ready after 22 turns and need 11 moves if they can divide into
     // 3 and 1. Half of 4 is 2, so the real rules need another turn.
     let (opening, _) = fork(7, 3, 1).plan(33, None);
-    assert_eq!((opening.captures, opening.is_optimal), (10, false));
+    assert_eq!((opening.captures, opening.is_optimal), (10, true));
     let (opening, _) = fork(7, 3, 1).plan(34, None);
     assert_eq!((opening.captures, opening.is_optimal), (11, true));
 }

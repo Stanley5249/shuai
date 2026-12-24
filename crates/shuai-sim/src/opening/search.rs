@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use super::OpeningMove;
-use super::bound::{Bound, Trees};
+use super::bound::{Bound, Row};
 use super::land::{HOME, Land, Side, Tiles};
 use super::moves::{self, Tree};
 use super::wave::{Later, Target};
@@ -21,6 +21,8 @@ pub(super) struct Search<'a> {
     /// What a plan has to exceed. It is the value of `moves` once there are any.
     pub(super) goal: i64,
     pub(super) moves: Option<Vec<OpeningMove>>,
+    /// How many more moves it may try to play plans.
+    tries: usize,
 }
 
 /// The last waves of a plan. The earliest of them can still grow.
@@ -43,12 +45,18 @@ struct Partial {
     waves: Vec<Rc<Tree>>,
 }
 
+/// How many moves to try for a plan before it counts as unplayable.
+const TRIES_PER_PLAN: usize = 1_000;
+/// How many moves to try for all plans. Where many plans fail, all may, and `settle` tells
+/// that sooner.
+const MOST_TRIES: usize = 300_000;
+
 /// A list of tiles that ends with the general, which counts as no tile.
 #[derive(Debug)]
 struct Open {
     tile: usize,
     /// The best trees at this tile and those before it.
-    trees: Trees,
+    trees: Vec<Row>,
     before: Option<Rc<Open>>,
 }
 
@@ -74,6 +82,7 @@ impl<'a> Search<'a> {
             values,
             goal,
             moves: None,
+            tries: MOST_TRIES,
         }
     }
 
@@ -109,7 +118,7 @@ impl<'a> Search<'a> {
             captured: Tiles::default(),
             due: Tiles::default(),
             tried: Tiles::default(),
-            open: Open::nothing(0),
+            open: Open::nothing(),
             left: 0,
             later: Later::default(),
             priced: self.bound.refund,
@@ -139,9 +148,9 @@ impl<'a> Search<'a> {
         }
         let mut next = partial;
         next.waves.push(Rc::default());
+        let nothing = Open::nothing();
         for entered in 1..=self.target.most_entered(next.later) {
             next.left = entered;
-            let nothing = Open::nothing(entered);
             let mut tried = Tiles::default();
             for side in &self.land.sides[HOME] {
                 if !next.captured.contains(side.tile) {
@@ -203,10 +212,9 @@ impl<'a> Search<'a> {
     }
 
     fn open(&self, before: Rc<Open>, side: Side, wave: usize, most: usize) -> Rc<Open> {
-        let tree = |entered| self.bound.tree(wave, side, entered);
         Rc::new(Open {
             tile: side.tile,
-            trees: before.trees.with(tree, most),
+            trees: self.bound.open(wave, &before.trees, side, most),
             before: Some(before),
         })
     }
@@ -239,7 +247,11 @@ impl<'a> Search<'a> {
             .rev()
             .map(|wave| wave.to_vec())
             .collect();
-        if let Some(moves) = moves::play(self.land, self.target.round, &waves) {
+        let most = self.tries.min(TRIES_PER_PLAN);
+        let mut tries = most;
+        let moves = moves::play(self.land, self.target.round, &waves, &mut tries);
+        self.tries -= most - tries;
+        if let Some(moves) = moves {
             self.goal = value;
             self.moves = Some(moves);
         }
@@ -247,10 +259,10 @@ impl<'a> Search<'a> {
 }
 
 impl Open {
-    fn nothing(most: usize) -> Rc<Self> {
+    fn nothing() -> Rc<Self> {
         Rc::new(Self {
             tile: HOME,
-            trees: Trees::none(most),
+            trees: vec![],
             before: None,
         })
     }
