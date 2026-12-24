@@ -39,7 +39,11 @@ pub(crate) fn check_supported(start: &GameStartData) -> Result<(), UnsupportedGa
     Ok(())
 }
 
-/// Plans the opening from the first observed map. A hard map takes about half a second.
+/// Search steps for a plan. Nearly every map needs less than half a second, and the hardest
+/// ones about two seconds, which is four turns.
+const STEPS: usize = 2_000_000;
+
+/// Plans the opening from the first observed map.
 ///
 /// # Errors
 /// Returns an error if the general is hidden or enclosed.
@@ -59,7 +63,13 @@ pub(super) fn plan(state: &GameState) -> Result<Opening, UnsupportedGame> {
         width: armies.width(),
         height: armies.height(),
     };
-    let opening = plan_opening(grid, general, &passable_tiles(state, start, map));
+    let opening = plan_opening(
+        grid,
+        general,
+        &passable_tiles(state, start, map),
+        None,
+        STEPS,
+    );
     if opening.moves.is_empty() {
         return Err(UnsupportedGame::Enclosed);
     }

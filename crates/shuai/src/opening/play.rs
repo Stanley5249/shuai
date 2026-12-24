@@ -230,7 +230,7 @@ impl<'a> OpeningRun<'a> {
                 let from = i32::try_from(attack.from).expect("map tiles fit the wire type");
                 let to = i32::try_from(attack.to).expect("map tiles fit the wire type");
                 Ok(Some(PendingSend {
-                    send: Box::pin(self.tx.attack(from, to, false, attack.attack_index)),
+                    send: Box::pin(self.tx.attack(from, to, attack.half, attack.attack_index)),
                     attack_timing: Some((decision_trigger, Instant::now())),
                 }))
             }
@@ -428,6 +428,7 @@ mod tests {
                 turn: START_TURN,
                 start: 0,
                 end: 1,
+                half: false,
             }])),
             reactions: Reactions::default(),
             last_wait: None,

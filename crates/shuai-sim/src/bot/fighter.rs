@@ -53,10 +53,12 @@ impl Fighter {
                 if next.turn > turn {
                     return None;
                 }
-                let (start, end) = (next.start, next.end);
+                let OpeningMove {
+                    start, end, half, ..
+                } = *next;
                 self.opening.pop_front();
                 if view.is_mine(start) && view.armies[start] > 1 {
-                    return Some(attack(start, end));
+                    return Some(Attack { start, end, half });
                 }
             }
             return situation.expand();

@@ -44,9 +44,17 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 
 ## Opening
 
-`play_opening` waits for a usable map and plans once on a blocking thread, which takes half a second at most. It cannot use that time to move, because a good first path waits for more armies than that. Its loop then handles server messages, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
+`play_opening` waits for a usable map and plans once on a blocking thread. That takes less than half a second on most maps and about two seconds on the hardest ones. A few openings move on turn 2, so a slow plan can start late. Its loop then handles server messages, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
 
-`plan_opening` is a depth-first search over paths from the general. It drops a branch once the armies, turns and free tiles near the general that are left cannot reach the wanted land. When no branch is left, the plan before it is proven optimal. The search counts steps instead of time, so a map always gives the same plan.
+`plan_opening` builds a plan from its last wave to its first. It asks for the most captures that a round allows, then for one less, until it finds a plan. For each count it does three things:
+
+1. A beam search looks for any plan. It keeps the best few partial plans for each number of captures and passes so far, and finds a plan on nearly every map.
+2. If it finds none, a depth-first search over the same steps finds a plan or proves that the count is impossible. It drops a partial plan once `Bound` shows that the rest cannot be worth enough.
+3. With tile weights, the same two searches look for the plan with the highest weights at that count. More land always beats weights.
+
+The search uses simpler rules than the game, where an army can divide in any way. These rules allow every real move, so nothing beats the best plan under them. `moves::play` then turns the waves into real moves of a whole or half army. If it cannot, the search drops that plan and `is_optimal` stays false. The search counts steps instead of time, so a map always gives the same plan.
+
+The tests compare plans with a brute-force search over the real rules on small maps, and replay the moves in the simulator.
 
 `Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. Opening waits for server progress before surrendering and keeps receiving until match exit.
 
@@ -72,8 +80,10 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 | attack index | How far the server has taken moves from the attack queue |
 | acknowledgement | A Socket.IO reply to a request. An attack index is not one |
 | plan | The timed moves of one opening |
-| path | One army's route in a plan, with a start turn |
-| move | One step of a path, from a tile to a neighbor |
+| wave | An army that leaves the general at once in a plan, and every tile it enters |
+| capture | Entering a tile that nobody owns |
+| pass | Entering a tile that an earlier wave captured |
+| move | One step of a wave, from a tile to a neighbor |
 | attack | The command that submits a move |
 | opening | The Opening bot's work at a match's start: plan it, execute the plan, then surrender |
 | phase | A part of Session's lifecycle: queue, match, rematch |

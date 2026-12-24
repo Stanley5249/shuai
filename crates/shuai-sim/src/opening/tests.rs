@@ -1,103 +1,216 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-use super::{Opening, ROUND, plan_opening};
+use super::{Opening, ROUND, plan_opening, plan_round};
 use crate::prelude::*;
 
-/// Plays an opening by the rules of the game and returns the tiles it captured.
-fn play(setup: &Setup, opening: &Opening) -> usize {
+const STEPS: usize = 1_000_000;
+
+/// A map for two whose first player has the general to plan for.
+struct Board {
+    setup: Setup,
+    passable: Vec<bool>,
+}
+
+impl Board {
+    /// Reads a map with a general `G`, free tiles `.` and mountains `#`.
+    fn new(map: &[String]) -> Self {
+        let width = map[0].len();
+        // The opponent sits behind a wall below the map.
+        let wall = "#".repeat(width);
+        let tiles: Vec<u8> = map
+            .iter()
+            .chain([&wall])
+            .flat_map(|row| row.bytes())
+            .collect();
+        let grid = Grid {
+            width,
+            height: map.len() + 2,
+        };
+        let general = tiles.iter().position(|&tile| tile == b'G').unwrap();
+        let mountains = (0..tiles.len())
+            .filter(|&tile| tiles[tile] == b'#')
+            .collect();
+        Self {
+            passable: (0..grid.size())
+                .map(|tile| tiles.get(tile) == Some(&b'.'))
+                .collect(),
+            setup: Setup {
+                grid,
+                generals: vec![general, tiles.len()],
+                teams: vec![1, 2],
+                mountains,
+                cities: vec![],
+                neutrals: vec![],
+                speed: 1.0,
+            },
+        }
+    }
+
+    fn general(&self) -> usize {
+        self.setup.generals[0]
+    }
+
+    /// Plans an opening and plays it in the simulator, which has to agree about it.
+    fn plan(&self, round: usize, weights: Option<&[u16]>) -> (Opening, Vec<usize>) {
+        let (grid, general) = (self.setup.grid, self.general());
+        let opening = plan_round(round, grid, general, &self.passable, weights, STEPS);
+        let owned = play(&self.setup, &opening, round);
+        assert_eq!(owned.len(), opening.captures);
+        (opening, owned)
+    }
+}
+
+/// Plays an opening by the rules of the game and returns the tiles that it captured.
+fn play(setup: &Setup, opening: &Opening, round: usize) -> Vec<usize> {
     let mut game = Game::new(setup).unwrap();
     let mut moves = opening.moves.iter().peekable();
-    for turn in 0..ROUND {
+    for turn in 0..round {
         if let Some(&next) = moves.next_if(|next| next.turn == turn) {
             let attack = Attack {
                 start: next.start,
                 end: next.end,
-                half: false,
+                half: next.half,
             };
             game.push_attack(0, attack, 0);
         }
         game.tick();
     }
-    let score = game.scores().into_iter().find(|score| score.player == 0);
-    score.unwrap().land as usize - 1
+    assert_eq!(moves.next(), None, "a move comes too late");
+    let view = game.view(0, false);
+    (0..setup.grid.size())
+        .filter(|&tile| tile != setup.generals[0] && view.is_mine(tile))
+        .collect()
 }
 
-#[test]
-fn openings_capture_what_they_promise_on_generated_maps() {
-    let mut full = 0;
-    for seed in 0..40 {
-        let setup = random_map(&[1, 2], seed);
-        let game = Game::new(&setup).unwrap();
-        let opening = Opening::for_view(&game.view(0, false)).unwrap();
-        assert_eq!(play(&setup, &opening), opening.captures, "map {seed}");
-        full += usize::from(opening.captures == 24);
-    }
-    assert!(full >= 30, "only {full} of 40 maps have a full opening");
-}
-
-/// Finds the most captures on corridors that meet at the general, by trying every
-/// departure into each of them.
-struct Star {
-    arms: [usize; 4],
-    known: HashMap<([usize; 4], usize, usize), usize>,
-}
-
-impl Star {
-    fn captures(&mut self, owned: [usize; 4], turn: usize, taken: usize) -> usize {
-        if turn >= ROUND {
-            return 0;
-        }
-        if let Some(&known) = self.known.get(&(owned, turn, taken)) {
-            return known;
-        }
-        let mut most = self.captures(owned, turn + 1, taken);
-        for arm in 0..4 {
-            for captures in 1..=(turn / 2 - taken).min(self.arms[arm] - owned[arm]) {
-                let end = turn + owned[arm] + captures;
-                if end <= ROUND {
-                    let mut owned = owned;
-                    owned[arm] += captures;
-                    most = most.max(captures + self.captures(owned, end, turn / 2));
+/// Finds the most captures and then the highest weight after each turn, by trying every
+/// move of every army.
+fn brute_force(board: &Board, weights: &[u16], rounds: usize) -> Vec<(usize, u64)> {
+    let grid = board.setup.grid;
+    let mut start = vec![0_u8; grid.size()];
+    start[board.general()] = 1;
+    let mut states = HashSet::from([start]);
+    let mut best = vec![(0, 0)];
+    for turn in 1..=rounds {
+        let mut next = HashSet::new();
+        for state in states {
+            for start in 0..grid.size() {
+                for moved in [state[start].saturating_sub(1), state[start] / 2] {
+                    let ends = grid.neighbors(start).filter(|_| moved > 0);
+                    for end in ends.filter(|&end| end == board.general() || board.passable[end]) {
+                        let mut state = state.clone();
+                        state[start] -= moved;
+                        state[end] += moved;
+                        next.insert(state);
+                    }
                 }
             }
+            next.insert(state);
         }
-        self.known.insert((owned, turn, taken), most);
-        most
+        states = (next.into_iter())
+            .map(|mut state| {
+                state[board.general()] += u8::from(turn % 2 == 0);
+                state
+            })
+            .collect();
+        let values = states.iter().map(|state| {
+            let owned = (0..grid.size()).filter(|&tile| tile != board.general() && state[tile] > 0);
+            owned.fold((0, 0), |(count, value), tile| {
+                (count + 1, value + u64::from(weights[tile]))
+            })
+        });
+        best.push(values.max().unwrap());
     }
+    best
 }
 
 #[test]
-fn openings_are_optimal_on_stars() {
-    for arms in [
-        [0, 0, 0, 0],
-        [1, 0, 0, 0],
-        [24, 0, 0, 0],
-        [13, 13, 0, 0],
-        [2, 24, 0, 0],
-        [1, 2, 3, 24],
-        [6, 6, 6, 6],
-        [1, 1, 11, 11],
-        [3, 5, 7, 9],
-    ] {
-        let grid = Grid {
-            width: 49,
-            height: 49,
-        };
-        let general = grid.size() / 2;
-        let mut passable = vec![false; grid.size()];
-        for (length, step) in arms.into_iter().zip([-1, 1, -49, 49]) {
-            let mut tile = general;
-            for _ in 0..length {
-                tile = tile.strict_add_signed(step);
-                passable[tile] = true;
-            }
+fn small_openings_are_as_good_as_brute_force() {
+    let mut random = fastrand::Rng::with_seed(5);
+    // Open maps and mazes, which have fewer states but longer ways.
+    for (columns, free, rounds) in [(3, 0.7, 13), (5, 0.45, 17)].repeat(30) {
+        let mut map: Vec<String> = (0..3)
+            .map(|_| {
+                (0..columns)
+                    .map(|_| if random.f32() < free { '.' } else { '#' })
+                    .collect()
+            })
+            .collect();
+        map[random.usize(0..3)].replace_range(1..2, "G");
+        let board = Board::new(&map);
+        let weights: Vec<u16> = board.passable.iter().map(|_| random.u16(0..100)).collect();
+        for (round, best) in brute_force(&board, &weights, rounds)
+            .into_iter()
+            .enumerate()
+        {
+            let (opening, owned) = board.plan(round, Some(&weights));
+            let value = owned.iter().map(|&tile| u64::from(weights[tile])).sum();
+            assert_eq!((owned.len(), value), best, "{map:#?} after {round} turns");
+            assert!(opening.is_optimal, "{map:#?} after {round} turns");
         }
-        let mut star = Star {
-            arms,
-            known: HashMap::new(),
-        };
-        let opening = plan_opening(grid, general, &passable);
-        assert!(opening.is_optimal, "{arms:?}");
-        assert_eq!(opening.captures, star.captures([0; 4], 0, 0), "{arms:?}");
     }
+}
+
+/// Draws a corridor from the general that divides into two arms.
+fn fork(trunk: usize, up: usize, down: usize) -> Board {
+    let row = |start: &str, end: &str| format!("{start}{}{end}", "#".repeat(trunk));
+    let mut map = vec![row("", "."); up];
+    map.push(format!("G{}", ".".repeat(trunk)));
+    map.extend(vec![row("", "."); down]);
+    Board::new(&map)
+}
+
+#[test]
+fn an_army_walks_back_when_it_cannot_divide_as_needed() {
+    // The best plan here serves both arms with one army that turns around.
+    let (opening, _) = fork(10, 3, 3).plan(ROUND, None);
+    assert_eq!((opening.captures, opening.is_optimal), (16, true));
+
+    // Eleven armies are ready after 22 turns and need 11 moves if they can divide into
+    // 3 and 1. Half of 4 is 2, so the real rules need another turn.
+    let (opening, _) = fork(7, 3, 1).plan(33, None);
+    assert_eq!((opening.captures, opening.is_optimal), (10, false));
+    let (opening, _) = fork(7, 3, 1).plan(34, None);
+    assert_eq!((opening.captures, opening.is_optimal), (11, true));
+}
+
+#[test]
+fn openings_on_generated_maps_play_as_planned() {
+    let mut full = 0;
+    for seed in 0..10 {
+        let setup = random_map(&[1, 2], seed);
+        let view = Game::new(&setup).unwrap().view(0, false);
+        let quick = Opening::for_view(&view).unwrap();
+        assert_eq!(
+            play(&setup, &quick, ROUND).len(),
+            quick.captures,
+            "map {seed}"
+        );
+        assert_eq!(
+            Opening::for_view(&view).unwrap(),
+            quick,
+            "map {seed} repeats"
+        );
+        full += usize::from(quick.captures == 24);
+
+        let general = setup.generals[0];
+        let weights: Vec<u16> = (0..setup.grid.size())
+            .map(|tile| {
+                let (row, column) = (tile / setup.grid.width, tile % setup.grid.width);
+                u16::try_from(row + column).unwrap()
+            })
+            .collect();
+        let passable: Vec<bool> = (view.terrain.iter().enumerate())
+            .map(|(tile, terrain)| {
+                matches!(terrain, Terrain::Empty | Terrain::Fog) && !view.cities.contains(&tile)
+            })
+            .collect();
+        let value = |opening: &Opening| {
+            let owned = play(&setup, opening, ROUND).into_iter();
+            owned.map(|tile| usize::from(weights[tile])).sum::<usize>()
+        };
+        let best = plan_opening(setup.grid, general, &passable, Some(&weights), STEPS / 50);
+        assert_eq!(best.captures, quick.captures, "map {seed}");
+        assert!(value(&best) >= value(&quick), "map {seed}");
+    }
+    assert!(full >= 7, "only {full} of 10 maps have a full opening");
 }

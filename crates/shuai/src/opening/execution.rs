@@ -2,7 +2,9 @@
 //!
 //! The rules and their evidence are in `docs/protocol/attack-queue.md`.
 
-use shuai_sim::opening::OpeningMove;
+use std::collections::HashMap;
+
+use shuai_sim::opening::{OpeningMove, ROUND};
 
 /// How many ticks the index may stay behind a submitted move. One tick is normal, and
 /// the rest tolerates missed ticks.
@@ -34,6 +36,8 @@ pub(super) struct PlannedAttack {
     pub(super) from: usize,
     /// The destination tile.
     pub(super) to: usize,
+    /// Whether half of the army stays, instead of one.
+    pub(super) half: bool,
     /// The client index, unique within the match.
     pub(super) attack_index: i32,
 }
@@ -49,7 +53,7 @@ pub(super) enum Deviation {
     UnexplainedIndex,
     /// The next move's source is not owned.
     SourceLost,
-    /// A path ran out of armies with captures still ahead, and only a general
+    /// A wave ran out of armies with captures still ahead, and only a general
     /// generates more before the opening ends.
     TooFewArmies,
 }
@@ -57,11 +61,11 @@ pub(super) enum Deviation {
 /// What a plan is waiting for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum WaitReason {
-    /// The next path's start turn has not arrived.
+    /// The next wave's start turn has not arrived.
     Schedule,
     /// The index has not yet reached the submitted move.
     IndexAdvance,
-    /// The next path's source does not yet have the armies it needs.
+    /// The general does not yet have the armies that the next wave needs.
     Armies,
 }
 
@@ -83,11 +87,12 @@ pub(super) enum Step {
 struct PlannedMove {
     from: usize,
     to: usize,
+    half: bool,
     earliest_turn: i64,
     planned_turn: i64,
-    starts_path: bool,
-    /// The path's tiles after this move's source.
-    ahead: Vec<usize>,
+    starts_wave: bool,
+    /// The moves of the wave from this one on.
+    ahead: Vec<OpeningMove>,
 }
 
 #[derive(Debug)]
@@ -105,23 +110,24 @@ pub(super) struct Execution {
 }
 
 impl Execution {
-    /// Splits the moves into paths from the general, and holds each path until its turn.
+    /// Splits the moves into waves from the general, and holds each wave until its turn.
     #[must_use]
     pub(super) fn new(moves: &[OpeningMove]) -> Self {
         let general = moves.first().map(|first| first.start);
         let turn = |planned: &OpeningMove| i64::try_from(planned.turn).expect("a round is short");
-        let paths = moves.chunk_by(|_, next| Some(next.start) != general);
-        let moves = paths
-            .flat_map(|path| {
-                path.iter()
+        let waves = moves.chunk_by(|_, next| Some(next.start) != general);
+        let moves = waves
+            .flat_map(|wave| {
+                wave.iter()
                     .enumerate()
                     .map(|(position, planned)| PlannedMove {
                         from: planned.start,
                         to: planned.end,
-                        earliest_turn: turn(&path[0]),
+                        half: planned.half,
+                        earliest_turn: turn(&wave[0]),
                         planned_turn: turn(planned),
-                        starts_path: position == 0,
-                        ahead: path[position..].iter().map(|ahead| ahead.end).collect(),
+                        starts_wave: position == 0,
+                        ahead: wave[position..].to_vec(),
                     })
             })
             .collect();
@@ -187,23 +193,18 @@ impl Execution {
             if !source.owned {
                 return Step::Deviated(Deviation::SourceLost);
             }
-            let captures_ahead = planned
-                .ahead
-                .iter()
-                .filter(|&&tile| !(progress.tile)(tile).owned)
-                .count();
-            if planned.starts_path {
-                // A late departure leaves fewer armies for the next path, so a path
+            let is_owned = |tile| (progress.tile)(tile).owned;
+            if planned.starts_wave {
+                // A late departure leaves fewer armies for the next wave, so a wave
                 // waits for its general. The plan's own schedule never waits here.
-                let required = i64::try_from(captures_ahead).expect("path length fits i64") + 1;
-                if source.army < required.max(2) {
+                if source.army < armies_for(&planned.ahead, is_owned) {
                     return Step::Wait(WaitReason::Armies);
                 }
             } else if source.army < 2 {
-                if captures_ahead > 0 {
+                if planned.ahead.iter().any(|ahead| !is_owned(ahead.end)) {
                     return Step::Deviated(Deviation::TooFewArmies);
                 }
-                // The rest of this path only crosses owned land. The move cannot run
+                // The rest of this wave only crosses owned land. The move cannot run
                 // and would gain nothing, so nothing is left to prove.
                 self.next_move += 1;
                 continue;
@@ -215,16 +216,36 @@ impl Execution {
             return Step::Attack(PlannedAttack {
                 from: planned.from,
                 to: planned.to,
+                half: planned.half,
                 attack_index: i32::try_from(self.next_move + 1).expect("move count fits i32"),
             });
         }
     }
 }
 
+/// Returns the fewest armies on the general with which a wave captures all of its tiles.
+///
+/// More armies never hurt, because every stack of the wave is then at least as large.
+fn armies_for(wave: &[OpeningMove], is_owned: impl Fn(usize) -> bool) -> i64 {
+    let is_enough = |&armies: &i64| {
+        let mut stacks = HashMap::from([(wave[0].start, armies)]);
+        wave.iter().all(|planned| {
+            let start = stacks.get(&planned.start).copied().unwrap_or(0);
+            let moved = if planned.half { start / 2 } else { start - 1 };
+            let end = (stacks.get(&planned.end).copied())
+                .unwrap_or_else(|| i64::from(is_owned(planned.end)));
+            stacks.insert(planned.start, start - moved);
+            stacks.insert(planned.end, end + moved);
+            // A move over owned land may fail, because nothing depends on it.
+            moved > 0 || end > 0
+        })
+    };
+    let most = i64::try_from(ROUND).expect("a round is short");
+    (2..most).find(is_enough).unwrap_or(most)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use serde::Deserialize;
     use serde_json::Value;
 
@@ -268,6 +289,7 @@ mod tests {
             Value::Array(attack) => Step::Attack(PlannedAttack {
                 from: usize::try_from(attack[0].as_u64().unwrap()).unwrap(),
                 to: usize::try_from(attack[1].as_u64().unwrap()).unwrap(),
+                half: false,
                 attack_index: i32::try_from(attack[2].as_i64().unwrap()).unwrap(),
             }),
             other => panic!("unknown expected step {other}"),
@@ -280,6 +302,7 @@ mod tests {
                 turn: start_turn + position,
                 start: pair[0],
                 end: pair[1],
+                half: false,
             })
             .collect()
     }

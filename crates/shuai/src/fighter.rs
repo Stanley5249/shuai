@@ -79,7 +79,7 @@ async fn play(
             continue;
         }
         last_turn = turn;
-        // The first decision plans the opening, which can take half a second.
+        // The first decision plans the opening, which can take a second.
         let attack;
         (fighter, attack) = tokio::task::spawn_blocking(move || {
             let attack = fighter.decide(&view);
