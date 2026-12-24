@@ -1,0 +1,106 @@
+use shuai_net::{Answer, CELLS, OUTPUTS, PASS, TOKENS};
+
+use crate::bf16::Bf16;
+use crate::device::BOARD_OUTPUTS;
+
+/// How much finding the hidden general counts, compared with the move.
+const GENERAL_WEIGHT: f32 = 0.1;
+const LAND_WEIGHT: f32 = 0.1;
+const SLOTS: usize = TOKENS * CELLS;
+
+/// What the network should have known about a position, although the player could not.
+#[derive(Debug, Clone)]
+pub struct Truth {
+    /// The slot of the opponent's general.
+    pub general: usize,
+    /// The slots that the opponent owns.
+    pub land: Vec<u16>,
+}
+
+/// The network's answers for one board, and the gradient of the loss for them.
+pub struct Lesson {
+    outputs: Vec<f32>,
+    slopes: Vec<f32>,
+}
+
+impl Lesson {
+    pub fn new(outputs: &[Bf16]) -> Self {
+        assert_eq!(outputs.len(), BOARD_OUTPUTS);
+        Self {
+            outputs: outputs.iter().map(|&number| number.into()).collect(),
+            slopes: vec![0.0; BOARD_OUTPUTS],
+        }
+    }
+
+    pub fn answer(&self) -> Answer<'_> {
+        Answer::new(&self.outputs)
+    }
+
+    /// Adds the gradient of the logit of an action.
+    pub fn push_action(&mut self, action: usize, slope: f32) {
+        if action == PASS {
+            for output in Answer::pass_outputs() {
+                self.slopes[output] += slope * Answer::SHARE;
+            }
+        } else {
+            self.slopes[Answer::action_output(action)] += slope;
+        }
+    }
+
+    /// Learns the chance of winning and returns the squared error of the old answer.
+    pub fn learn_win(&mut self, target: f32, weight: f32) -> f32 {
+        let error = sigmoid(self.answer().win()) - target;
+        for output in Answer::win_outputs() {
+            self.slopes[output] += weight * error * Answer::SHARE;
+        }
+        error * error
+    }
+
+    /// Learns what the fog hid. Returns the chance that the old answer gave to the
+    /// general's slot.
+    pub fn learn_truth(&mut self, truth: &Truth) -> f32 {
+        let logits: Vec<f32> = (0..SLOTS).map(|slot| self.answer().general(slot)).collect();
+        let chances = softmax(&logits);
+        for (slot, chance) in chances.iter().enumerate() {
+            let slope = chance - f32::from(u8::from(slot == truth.general));
+            self.slopes[Answer::general_output(slot)] = GENERAL_WEIGHT * slope;
+        }
+        let share = LAND_WEIGHT / 64.0;
+        for slot in 0..SLOTS {
+            self.slopes[Answer::land_output(slot)] =
+                share * sigmoid(self.answer().enemy_land(slot));
+        }
+        for &slot in &truth.land {
+            self.slopes[Answer::land_output(slot.into())] -= share;
+        }
+        chances[truth.general]
+    }
+
+    /// Writes the gradient for a board that counts as `share` of the batch.
+    pub fn finish(&self, share: f32, slopes: &mut [Bf16]) {
+        for (target, slope) in slopes.iter_mut().zip(&self.slopes) {
+            *target = (slope * share).into();
+        }
+    }
+}
+
+pub fn sigmoid(logit: f32) -> f32 {
+    1.0 / (1.0 + (-logit).exp())
+}
+
+pub fn softmax(logits: &[f32]) -> Vec<f32> {
+    let most = logits.iter().copied().fold(f32::MIN, f32::max);
+    let mut chances: Vec<f32> = logits.iter().map(|logit| (logit - most).exp()).collect();
+    let sum: f32 = chances.iter().sum();
+    for chance in &mut chances {
+        *chance /= sum;
+    }
+    chances
+}
+
+/// Returns the logits of some actions.
+pub fn logits(answer: Answer<'_>, actions: &[u16]) -> Vec<f32> {
+    (actions.iter().map(|&action| answer.action(action.into()))).collect()
+}
+
+const _: () = assert!(OUTPUTS == 96 && PASS <= u16::MAX as usize);

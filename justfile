@@ -81,6 +81,14 @@ dev: _dev-server _dev-web
 arena *args:
     cargo run --quiet --release -p shuai-sim --example arena -- {{ args }}
 
+# Report who won the recorded games of a bot, such as `just results replays shuai`.
+results *args:
+    cargo run --quiet --release -p shuai-sim --example results -- {{ args }}
+
+# Train the Shuai network, such as `just train imitate <replays> <output> 60`.
+train *args:
+    cargo run --quiet --release -p shuai-train -- {{ args }}
+
 # Play the real bot against an idle bot on the production server.
 [env("RUST_LOG", "shuai=info")]
 live-match *args:

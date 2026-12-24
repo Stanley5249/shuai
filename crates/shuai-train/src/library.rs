@@ -1,0 +1,173 @@
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use fastrand::Rng;
+use rayon::prelude::*;
+use shuai_net::{PASS, SIDE};
+use shuai_sim::prelude::*;
+
+use crate::loss::Truth;
+use crate::seat::Seat;
+
+/// A recorded game for two that ends with a taken general.
+pub struct Record {
+    replay: Replay,
+    winner: usize,
+    turns: u32,
+}
+
+/// Reads all `.gior` files, and `.jsonl` files with the JSON text of a replay per line.
+///
+/// Leaves out games that the simulator does not repeat to the end, because the players
+/// made moves that would not have been possible.
+pub fn read(folder: &Path) -> Result<Vec<Arc<Record>>, Box<dyn Error>> {
+    let mut paths: Vec<_> = (fs::read_dir(folder)?)
+        .map(|entry| Ok(entry?.path()))
+        .collect::<Result<_, std::io::Error>>()?;
+    paths.sort();
+    let mut replays = Vec::new();
+    let (mut files, mut lines) = (0, 0);
+    for path in &paths {
+        match path.extension().and_then(|extension| extension.to_str()) {
+            Some("gior") => {
+                files += 1;
+                replays.extend(Replay::decode(&fs::read(path)?).ok());
+            }
+            Some("jsonl") => {
+                let text = fs::read_to_string(path)?;
+                lines += text.lines().count();
+                let lines: Vec<&str> = text.lines().collect();
+                replays.par_extend(lines.par_iter().filter_map(|line| Replay::parse(line).ok()));
+            }
+            _ => {}
+        }
+    }
+    let records: Vec<_> = replays
+        .into_par_iter()
+        .filter_map(check)
+        .map(Arc::new)
+        .collect();
+    println!("{} of {} games can be used", records.len(), files + lines);
+    Ok(records)
+}
+
+fn check(replay: Replay) -> Option<Record> {
+    let grid = replay.setup.grid;
+    if replay.setup.generals.len() != 2 || grid.width.max(grid.height) > SIDE {
+        return None;
+    }
+    let game = replay.finish();
+    let winner = (0..2).find(|&player| game.is_dead(1 - player))?;
+    // Surrenders also decide a game, but a game that broke off early teaches nothing.
+    let lost = replay.moves.len() - game.moves().len();
+    (game.turn() >= 60 && lost * 100 <= replay.moves.len()).then(|| Record {
+        turns: game.turn(),
+        winner,
+        replay,
+    })
+}
+
+/// What a recorded player did in one position.
+pub struct Example {
+    pub actions: Vec<u16>,
+    /// Which of the actions the player took.
+    pub choice: usize,
+    pub won: bool,
+    pub truth: Truth,
+}
+
+/// One seat of a recorded game that plays on turn by turn.
+pub struct Reader {
+    record: Arc<Record>,
+    playback: Playback,
+    seat: Seat,
+    next_move: usize,
+    rng: Rng,
+}
+
+impl Reader {
+    /// Starts at a random turn of a random game.
+    pub fn new(library: &[Arc<Record>], mut rng: Rng) -> Self {
+        let mut reader = Self::open(library, &mut rng);
+        for _ in 0..reader.rng.u32(..reader.record.turns) {
+            reader.advance(library);
+        }
+        reader
+    }
+
+    fn open(library: &[Arc<Record>], rng: &mut Rng) -> Self {
+        let record = Arc::clone(&library[rng.usize(..library.len())]);
+        let playback = record.replay.play();
+        let seat = Seat::new(playback.game(), rng.usize(..2), rng);
+        Self {
+            record,
+            playback,
+            seat,
+            next_move: 0,
+            rng: rng.fork(),
+        }
+    }
+
+    pub fn seat(&self) -> &Seat {
+        &self.seat
+    }
+
+    /// Returns what the player did on this turn, or `None` for a move against the rules.
+    pub fn example(&mut self) -> Option<Example> {
+        let action = match self.attack() {
+            Some(attack) => self.seat.observer.frame().action(attack)?,
+            None => PASS,
+        };
+        let actions = self.seat.actions();
+        let choice = actions
+            .iter()
+            .position(|&other| usize::from(other) == action)?;
+        let (game, player) = (self.playback.game(), self.seat.player);
+        let home = self.record.replay.setup.generals[1 - player];
+        Some(Example {
+            actions,
+            choice,
+            won: self.record.winner == player,
+            truth: self.seat.truth(game, home),
+        })
+    }
+
+    /// Returns the player's move on this turn. A half of two is the same as a full move.
+    fn attack(&mut self) -> Option<Attack> {
+        let game = self.playback.game();
+        let moves = &self.record.replay.moves;
+        while (moves.get(self.next_move)).is_some_and(|step| step.turn < game.turn()) {
+            self.next_move += 1;
+        }
+        let step = (moves[self.next_move..].iter())
+            .take_while(|step| step.turn == game.turn())
+            .find(|step| step.player == self.seat.player)?;
+        Some(Attack {
+            start: step.start,
+            end: step.end,
+            half: step.half && game.army(step.start) > 2,
+        })
+    }
+
+    /// Goes on by 1 to `most` turns.
+    pub fn skip(&mut self, most: u32, library: &[Arc<Record>]) {
+        for _ in 0..self.rng.u32(1..=most) {
+            self.advance(library);
+        }
+    }
+
+    /// Plays one turn, and opens another game at the end of this one.
+    fn advance(&mut self, library: &[Arc<Record>]) {
+        let attack = self.attack();
+        self.playback.tick();
+        if self.playback.is_finished() || self.playback.game().winning_team().is_some() {
+            let mut rng = self.rng.fork();
+            *self = Self::open(library, &mut rng);
+            return;
+        }
+        self.seat.observer.moved(attack);
+        self.seat.update(self.playback.game());
+    }
+}

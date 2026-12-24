@@ -1,0 +1,81 @@
+//! Trains the Shuai network.
+//!
+//! ```text
+//! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
+//! shuai-train practice <weights> <output> [minutes]
+//! shuai-train compare <weights> <weights or a bot of the simulator>
+//! ```
+//!
+//! `SHUAI_PYTHON` is the command that runs Python with TTNN.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "no random number has to repeat in WebAssembly"
+)]
+#![expect(clippy::cast_precision_loss, reason = "the counts are small")]
+
+mod bf16;
+mod compare;
+mod device;
+mod imitation;
+mod library;
+mod loss;
+mod optimizer;
+mod practice;
+mod seat;
+
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use fastrand::Rng;
+use shuai_net::{Network, Shape};
+
+const SHAPE: Shape = Shape {
+    width: 256,
+    layers: 6,
+    heads: 8,
+    hidden: 768,
+};
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| "python".to_owned());
+    let minutes = |text: Option<&&str>| -> Result<Duration, Box<dyn Error>> {
+        let minutes: f32 = text.map_or(Ok(60.0), |text| text.parse())?;
+        Ok(Duration::from_secs_f32(60.0 * minutes))
+    };
+    match arguments.as_slice() {
+        ["imitate", folder, output, rest @ ..] => {
+            let first = match rest.get(1) {
+                Some(path) => load(path)?,
+                None => Network::random(SHAPE, &mut Rng::with_seed(0)),
+            };
+            let first = (first.shape(), first.weights().to_vec());
+            let time = minutes(rest.first())?;
+            imitation::imitate(&python, first, Path::new(folder), Path::new(output), time)
+        }
+        ["practice", first, output, rest @ ..] => practice::practice(
+            &python,
+            &load(first)?,
+            Path::new(output),
+            minutes(rest.first())?,
+        ),
+        ["compare", first, second] => compare::compare(&python, first, second),
+        _ => Err("use imitate, practice or compare".into()),
+    }
+}
+
+fn load(path: &str) -> Result<Network, Box<dyn Error>> {
+    Ok(Network::decode(&fs::read(path)?)?)
+}
+
+/// Writes a file next to the output first, so a stopped run leaves a whole file.
+fn save(output: &Path, shape: Shape, weights: &[f32]) -> Result<(), Box<dyn Error>> {
+    let partial = output.with_extension("partial");
+    fs::write(&partial, Network::new(shape, weights.to_vec()).encode())?;
+    fs::rename(partial, output)?;
+    Ok(())
+}

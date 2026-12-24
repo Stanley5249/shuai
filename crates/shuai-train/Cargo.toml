@@ -1,0 +1,19 @@
+[package]
+name = "shuai-train"
+version.workspace = true
+edition.workspace = true
+description = "Trains the Shuai network from replays and from its own games"
+repository.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+fastrand.workspace = true
+memmap2.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+shuai-net.workspace = true
+shuai-sim.workspace = true
+
+[lints]
+workspace = true
