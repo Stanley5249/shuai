@@ -1,7 +1,7 @@
 //! Plays two bots against each other and reports who wins.
 //!
 //! ```text
-//! cargo run --release -p shuai-sim --example arena -- expander idle [games] [replay directory]
+//! cargo run --release -p shuai-sim --example arena -- fighter expander [games] [replay directory]
 //! ```
 //!
 //! Each map is played twice with the bots on swapped sides, so an unfair map helps both.
