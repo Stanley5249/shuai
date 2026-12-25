@@ -104,7 +104,8 @@ export class Lab {
   roleOf(player: number): string {
     const bot = this.view.players[player];
     if (bot === null) {
-      return soleHuman(this.view.players) === player ? "You" : "Human";
+      const controlled = this.mode === "play" ? this.human : soleHuman(this.view.players);
+      return controlled === player ? "You" : "Human";
     }
     return bot === SHUAI ? "Shuai" : (bot ?? "Bot");
   }
@@ -206,7 +207,10 @@ export class Lab {
     this.viewer = viewer;
     if (this.cursor?.player === player) this.cursor = undefined;
     this.#applyView(view);
-    if (this.mode === "play" && !this.cursor && bot === null) this.selectHome();
+    if (this.mode === "play" && bot === null) {
+      this.speed = 1;
+      if (!this.cursor) this.selectHome();
+    }
   }
 
   async look(viewer: number | undefined) {

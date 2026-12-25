@@ -21,7 +21,7 @@
         <th>POV</th>
         {#if hasTeams}<th>Team</th>{/if}
         <th>Player</th>
-        <th>{lab.mode === "replay" ? "On resume" : "Role"}</th>
+        <th>{lab.mode === "replay" ? "On Resume" : "Role"}</th>
         <th class="number">Army</th>
         <th class="number">Land</th>
         {#if thoughts}<th class="number">Win</th>{/if}
@@ -33,14 +33,14 @@
           <td>
             <input
               type="checkbox"
-              aria-label={`Show only what ${start.usernames[i] ?? i} sees`}
+              aria-label={`View as ${start.usernames[i] ?? i}`}
               disabled={lab.resuming}
               checked={lab.viewer === i}
               onchange={() => void lab.look(lab.viewer === i ? undefined : i).catch(lab.fail)}
             />
           </td>
           {#if hasTeams}<td>{view.teams[i]}</td>{/if}
-          <td class="player" style:--player={colorOf(start.colors[i])}>
+          <td class="player" title={start.usernames[i]} style:--player={colorOf(start.colors[i])}>
             {start.usernames[i]}
           </td>
           <td>

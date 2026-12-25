@@ -11,7 +11,9 @@
   type Props = { lab: Lab; onsetup: () => void };
   let { lab, onsetup }: Props = $props();
   let map = $state<GameMap>();
-  let confirmSurrender = $state<HTMLDialogElement>();
+  let confirmSurrender: HTMLDialogElement;
+  let controls: HTMLDialogElement;
+  let dialogOpen = $state(false);
 
   /** Official speed presets for bot-vs-bot play. */
   const SPECTATE_SPEEDS = [1, 2, 5, 10, 25];
@@ -31,7 +33,7 @@
 
   // Sequential clock loop: waits for each worker tick to complete so frames never pile up.
   $effect(() => {
-    if (!lab.playing) return;
+    if (!lab.playing || dialogOpen) return;
     const interval = 500 / lab.speed;
     let timer = 0;
     let stopped = false;
@@ -71,22 +73,33 @@
 
   function askSurrender() {
     if (!isHumanAlive || lab.mode !== "play" || lab.isOver) return;
-    if (confirmSurrender?.open) {
-      confirmSurrender.close();
-    } else {
-      confirmSurrender?.showModal();
-    }
+    showDialog(confirmSurrender);
+  }
+
+  function showDialog(dialog: HTMLDialogElement) {
+    dialogOpen = true;
+    dialog.showModal();
   }
 
   function doSurrender() {
-    confirmSurrender?.close();
+    confirmSurrender.close();
     lab.command("surrender");
   }
 
-  function moveOrStep(columns: number, rows: number, selectionOnly: boolean) {
-    if (selectionOnly) lab.stepCursor(columns, rows);
-    else lab.move(columns, rows);
-  }
+  const directions: Record<string, [number, number]> = {
+    KeyW: [0, -1],
+    ArrowUp: [0, -1],
+    KeyI: [0, -1],
+    KeyS: [0, 1],
+    ArrowDown: [0, 1],
+    KeyK: [0, 1],
+    KeyA: [-1, 0],
+    ArrowLeft: [-1, 0],
+    KeyJ: [-1, 0],
+    KeyD: [1, 0],
+    ArrowRight: [1, 0],
+    KeyL: [1, 0],
+  };
 
   function replayStep(event: KeyboardEvent): number {
     if (event.ctrlKey) return 50;
@@ -94,32 +107,33 @@
     return 1;
   }
 
-  /**
-   * Exact official generals.io key bindings (module 1085 of v31.4.6):
-   * - Play mode: WASD/Arrows move (Shift+dir or IJKL moves selection only), Space deselects,
-   *   Z toggles 50%, E undoes, Q clears queue, G centers general, H selects general, Esc surrenders,
-   *   0/9 zoom in/out, 1/2/3 zoom presets, C centers & fits map.
-   * - Replay mode: Space toggles autoplay, Left/Right (or A/D) steps replay (Shift=5 turns, Ctrl=round),
-   *   0/9/1/2/3/C zoom & fit map.
-   */
-  function keydown(event: KeyboardEvent) {
-    if (confirmSurrender?.open) {
-      if (event.code === "Escape") {
-        event.preventDefault();
-        confirmSurrender.close();
-      } else if (event.code === "Enter") {
-        event.preventDefault();
-        doSurrender();
-      }
-      return;
+  // After a pointer click, Space belongs to the game. Tab still focuses controls.
+  function releasePointerFocus(event: MouseEvent) {
+    if (event.detail && event.target instanceof Element) {
+      const target = event.target.closest("button, input[type=checkbox]");
+      if (target instanceof HTMLElement && target === document.activeElement) target.blur();
     }
+  }
 
+  function keydown(event: KeyboardEvent) {
+    if (dialogOpen || event.defaultPrevented) return;
     const typing =
       event.target instanceof Element &&
       event.target.closest("dialog, form, input, select, textarea");
     if (typing || event.metaKey || event.altKey || lab.resuming) return;
 
-    // Map camera keys work in both play and replay modes.
+    if (event.key === "?") {
+      event.preventDefault();
+      showDialog(controls);
+      return;
+    }
+    if (
+      event.code === "Space" &&
+      event.target instanceof HTMLButtonElement &&
+      event.target.matches(":focus-visible")
+    )
+      return;
+
     if (!event.ctrlKey) {
       if (event.code === "Digit0") {
         event.preventDefault();
@@ -167,45 +181,18 @@
       return;
     }
 
-    // Play mode bindings (exact official generals.io).
     if (event.ctrlKey) return;
+    const direction = directions[event.code];
+    if (direction) {
+      event.preventDefault();
+      if (event.shiftKey || ["KeyI", "KeyJ", "KeyK", "KeyL"].includes(event.code)) {
+        lab.stepCursor(...direction);
+      } else {
+        lab.move(...direction);
+      }
+      return;
+    }
     switch (event.code) {
-      case "KeyW":
-      case "ArrowUp":
-        event.preventDefault();
-        moveOrStep(0, -1, event.shiftKey);
-        break;
-      case "KeyS":
-      case "ArrowDown":
-        event.preventDefault();
-        moveOrStep(0, 1, event.shiftKey);
-        break;
-      case "KeyA":
-      case "ArrowLeft":
-        event.preventDefault();
-        moveOrStep(-1, 0, event.shiftKey);
-        break;
-      case "KeyD":
-      case "ArrowRight":
-        event.preventDefault();
-        moveOrStep(1, 0, event.shiftKey);
-        break;
-      case "KeyI":
-        event.preventDefault();
-        lab.stepCursor(0, -1);
-        break;
-      case "KeyK":
-        event.preventDefault();
-        lab.stepCursor(0, 1);
-        break;
-      case "KeyJ":
-        event.preventDefault();
-        lab.stepCursor(-1, 0);
-        break;
-      case "KeyL":
-        event.preventDefault();
-        lab.stepCursor(1, 0);
-        break;
       case "Space":
         event.preventDefault();
         lab.cursor = undefined;
@@ -238,7 +225,7 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={keydown} onclick={releasePointerFocus} />
 
 <main>
   <GameMap
@@ -254,10 +241,9 @@
       <div class="turn-row">
         {#if lab.mode === "replay"}
           <TurnJump {lab} />
-          <span class="muted">/ {formatTurn(view.end)}</span>
         {:else}
           <span class="turn-label">
-            Turn <strong class="number">{formatTurn(view.turn)}</strong>
+            Turn <strong class="turn-number">{formatTurn(view.turn)}</strong>
           </span>
         {/if}
       </div>
@@ -268,8 +254,12 @@
             <span class="swatch" style:--player={colorOf(start.colors[humanPlayer])}></span>
             <span>{lab.roleOf(humanPlayer)}</span>
           </span>
+        {:else if lab.viewer !== undefined}
+          <span class="role-chip">
+            <span class="swatch" style:--player={colorOf(start.colors[lab.viewer])}></span>POV
+          </span>
         {:else}
-          <span class="muted">Spectating</span>
+          <span>Full Map</span>
         {/if}
       </div>
     </header>
@@ -280,7 +270,7 @@
         <button onclick={() => location.reload()}>Reload Lab</button>
       </div>
     {/if}
-    <button disabled={lab.resuming} onclick={onsetup}>New Game</button>
+
     {#if lab.isOver}
       <output class="block">{winners.join(", ")} won</output>
       {#if lab.mode === "play"}
@@ -289,12 +279,17 @@
     {:else if lab.mode === "play"}
       <button onclick={() => lab.enterReplay()}>Pause &amp; Replay</button>
     {/if}
-    <button onclick={() => void save().catch(lab.fail)}>Save Replay</button>
+
     {#if lab.canThink}
       <button onclick={() => lab.toggleThoughts()}>
         {lab.thinks ? "Hide Thoughts" : "Show Thoughts"}
       </button>
     {/if}
+    <button onclick={() => showDialog(controls)}>Controls <kbd>?</kbd></button>
+    <div class="actions">
+      <button onclick={() => void save().catch(lab.fail)}>Save Replay</button>
+      <button disabled={lab.resuming} onclick={onsetup}>New Game</button>
+    </div>
     {#if lab.mode === "play" && isHumanAlive && !lab.isOver}
       <button onclick={askSurrender}>Surrender</button>
     {/if}
@@ -315,13 +310,67 @@
   {/if}
 </main>
 
-<dialog bind:this={confirmSurrender} class="sheet" aria-labelledby="surrender-title">
+<dialog
+  bind:this={controls}
+  onclose={() => (dialogOpen = false)}
+  class="sheet"
+  aria-labelledby="controls-title"
+>
+  <h2 id="controls-title">{lab.mode === "play" ? "Play" : "Replay"} Controls</h2>
+  <form method="dialog">
+    <dl>
+      {#if lab.mode === "play"}
+        <dt>WASD or arrows</dt>
+        <dd>Move armies</dd>
+        <dt>Shift + direction or IJKL</dt>
+        <dd>Move selection only</dd>
+        <dt>Z</dt>
+        <dd>Toggle half army</dd>
+        <dt>E / Q</dt>
+        <dd>Undo last move / clear queue</dd>
+        <dt>Space</dt>
+        <dd>Deselect</dd>
+        <dt>H / G</dt>
+        <dd>Select general / center on general</dd>
+        <dt>Esc</dt>
+        <dd>Open surrender dialog</dd>
+      {:else}
+        <dt>Space</dt>
+        <dd>Play or pause</dd>
+        <dt>Left / Right</dt>
+        <dd>Step half a turn</dd>
+        <dt>Shift + Left / Right</dt>
+        <dd>Jump 5 turns</dd>
+        <dt>Ctrl + Left / Right</dt>
+        <dd>Jump one round</dd>
+        <dt>Turn field</dt>
+        <dd>Enter 12. for turn 12 and a half</dd>
+      {/if}
+      <dt>Drag / scroll</dt>
+      <dd>Pan / zoom</dd>
+      <dt>0 / 9</dt>
+      <dd>Zoom in / out</dd>
+      <dt>1 / 2 / 3</dt>
+      <dd>Set zoom level</dd>
+      <dt>C</dt>
+      <dd>Fit map</dd>
+    </dl>
+  </form>
+  <footer><button class="inverted" onclick={() => controls.close()}>Close</button></footer>
+</dialog>
+
+<dialog
+  onclose={() => (dialogOpen = false)}
+  bind:this={confirmSurrender}
+  class="sheet"
+  aria-labelledby="surrender-title"
+>
   <h2 id="surrender-title">Surrender?</h2>
   <form method="dialog">
     <p>Are you sure you want to surrender this match?</p>
   </form>
   <footer>
-    <button type="button" onclick={() => confirmSurrender?.close()}>Cancel</button>
+    <button type="button" onclick={() => confirmSurrender.close()}>Cancel</button>
     <button type="button" class="inverted" onclick={doSurrender}>Surrender</button>
   </footer>
 </dialog>
@@ -336,11 +385,25 @@
     height: 100%;
   }
 
+  dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .actions {
+    display: grid;
+    gap: var(--space-1);
+    margin-block: var(--space-2);
+  }
+
   nav {
     display: grid;
     grid-area: nav;
     gap: var(--space-1);
     align-self: start;
+    max-height: 100%;
+    overflow-y: auto;
   }
 
   .hud {
@@ -363,7 +426,11 @@
 
   dialog[open] {
     display: grid;
-    grid-template: auto auto auto / minmax(0, 1fr);
+    grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  }
+
+  dialog form {
+    overflow: auto;
   }
 
   dialog footer {

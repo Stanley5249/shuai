@@ -10,7 +10,14 @@
   function jump(event: SubmitEvent) {
     event.preventDefault();
     const turn = parseTurn(draft ?? "");
-    if (turn !== undefined) lab.seek(turn);
+    if (turn === undefined || turn > lab.view.end) {
+      input.setCustomValidity(
+        `Enter a turn from 0 to ${formatTurn(lab.view.end)}. A trailing dot adds half a turn.`,
+      );
+      input.reportValidity();
+      return;
+    }
+    lab.seek(turn);
     // The keyboard goes back to the game.
     input.blur();
   }
@@ -22,24 +29,32 @@
     bind:this={input}
     id="turn"
     disabled={lab.resuming}
-    class="field number"
+    class="field turn-number"
     inputmode="decimal"
     autocomplete="off"
     value={draft ?? formatTurn(lab.view.turn)}
     onfocus={() => input.select()}
-    oninput={() => (draft = input.value)}
-    onblur={() => (draft = undefined)}
+    oninput={() => {
+      input.setCustomValidity("");
+      draft = input.value;
+    }}
+    onblur={() => {
+      input.setCustomValidity("");
+      draft = undefined;
+    }}
   />
 </form>
 
 <style>
   form {
     display: flex;
+    flex: 1;
+    justify-content: space-between;
     gap: var(--space-1);
     align-items: center;
   }
 
   input {
-    width: var(--size-number);
+    width: var(--size-turn);
   }
 </style>

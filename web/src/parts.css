@@ -133,7 +133,7 @@ button.inverted:hover {
   cursor: default;
 }
 
-.joined button:disabled > * {
+.joined button:disabled:not(.inverted) > * {
   opacity: var(--faded);
 }
 
@@ -158,6 +158,8 @@ textarea.field {
 
 /* The name of a player, on the color that the player has on the map. */
 .player {
+  font-weight: bold;
+  text-shadow: var(--shadow-name);
   padding: var(--space-1);
   overflow: hidden;
   text-align: center;
@@ -207,11 +209,6 @@ td select {
 
 .hud {
   text-align: left;
-}
-
-.turn-label {
-  font-size: var(--text-button);
-  white-space: nowrap;
 }
 
 .badge {
@@ -343,4 +340,47 @@ dialog.sheet {
 .error {
   padding: var(--space-1);
   background: var(--alert);
+}
+
+.turn-number {
+  font-size: var(--text-title);
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.turn-label {
+  white-space: nowrap;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+}
+
+nav button kbd {
+  display: inline;
+  padding-inline: var(--space-1);
+  border: var(--line-thin) solid var(--line-color);
+}
+
+dt {
+  font-weight: bold;
+  text-align: right;
+}
+
+dd {
+  margin: 0;
+}
+
+.joined button.inverted:disabled {
+  background: var(--accent);
+}
+
+dl {
+  text-align: left;
+}
+
+nav {
+  box-sizing: border-box;
+  padding: 0 var(--space-1) var(--space-1) 0;
 }

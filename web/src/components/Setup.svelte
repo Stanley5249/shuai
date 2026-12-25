@@ -169,7 +169,7 @@
           <table>
             <thead>
               <tr>
-                <th>Seat</th>
+                <th>Player</th>
                 <th>Role</th>
                 <th>Team</th>
               </tr>
@@ -178,7 +178,7 @@
               {#each players.slice(0, count) as player, index (index)}
                 <tr>
                   <td class="player" style:--player={colorOf(index)}>
-                    {String.fromCharCode("A".charCodeAt(0) + index)}
+                    {player.name}
                   </td>
                   <td>
                     <select

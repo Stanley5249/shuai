@@ -17,19 +17,13 @@ export function botOf(choice: string): string | null {
   return choice === HUMAN ? null : choice;
 }
 
-/** Returns a display name for a player seat based on its role. */
-export function roleName(choices: string[], index: number): string {
-  const choice = choices[index] ?? HUMAN;
-  const label = choice === HUMAN ? "You" : choice === SHUAI ? "Shuai" : choice;
-  const same = choices.filter((other) => other === choice).length;
-  if (same <= 1) return label;
-  const rank = choices.slice(0, index + 1).filter((other) => other === choice).length;
-  return `${choice === HUMAN ? "Human" : label} ${rank}`;
-}
-
-/** Builds a player entry with a clear role-based name. */
-export function newPlayer(index: number, choice: string, team = index + 1, name?: string): Player {
-  return { name: name ?? roleName([choice], 0), team, bot: botOf(choice) };
+/** Seat names stay the same when a human hands control to a bot. */
+export function newPlayer(index: number, choice: string, team = index + 1): Player {
+  return {
+    name: `Seat ${String.fromCharCode("A".charCodeAt(0) + index)}`,
+    team,
+    bot: botOf(choice),
+  };
 }
 
 /** Reads who plays, defaulting to you against Shuai when available (otherwise two humans). */
@@ -42,7 +36,7 @@ export function readPlayers(
   const choices = given.length > 0 ? given : [HUMAN, fallback];
   const teams = parameters.getAll("team");
   return choices.map((choice, index) =>
-    newPlayer(index, choice, Number(teams[index] ?? index + 1), roleName(choices, index)),
+    newPlayer(index, choice, Number(teams[index] ?? index + 1)),
   );
 }
 

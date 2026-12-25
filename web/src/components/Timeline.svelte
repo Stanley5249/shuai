@@ -12,10 +12,12 @@
 
 <footer class="block">
   <div class="time">
-    <output class="number" aria-label="Current turn">{formatTurn(turn)}</output>
+    <span>0</span>
     <input
       type="range"
-      aria-label="Turn"
+      aria-label="Replay position"
+      aria-valuetext={`Turn ${formatTurn(turn)} of ${formatTurn(end)}`}
+      onpointerup={(event) => event.currentTarget.blur()}
       disabled={lab.resuming}
       min="0"
       max={end}
@@ -35,8 +37,8 @@
     <button disabled={lab.resuming || turn === 0} onclick={() => lab.step(-1)}>
       <kbd>[&larr;]</kbd><span>Back</span>
     </button>
-    <button disabled={lab.resuming} onclick={() => lab.togglePlaying()}>
-      <kbd>[spacebar]</kbd><span>{lab.playing ? "Pause" : "Play"}</span>
+    <button disabled={lab.resuming || end === 0} onclick={() => lab.togglePlaying()}>
+      <kbd>[Space]</kbd><span>{lab.playing ? "Pause" : lab.isPast ? "Play" : "Restart"}</span>
     </button>
     <button disabled={lab.resuming || !lab.isPast} onclick={() => lab.step(1)}>
       <kbd>[&rarr;]</kbd><span>Next</span>

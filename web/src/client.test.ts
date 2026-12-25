@@ -64,16 +64,16 @@ test("an address names a replay or a game", () => {
     id: "seed-5",
     map: { seed: 5 },
     players: [
-      { name: "You", team: 1, bot: null },
-      { name: "Shuai", team: 2, bot: "shuai" },
+      { name: "Seat A", team: 1, bot: null },
+      { name: "Seat B", team: 2, bot: "shuai" },
     ],
   });
   expect(read("?player=shuai&team=3&player=human&team=1&seed=8&map=")).toEqual({
     id: "seed-8",
     map: { seed: 8 },
     players: [
-      { name: "Shuai", team: 3, bot: "shuai" },
-      { name: "You", team: 1, bot: null },
+      { name: "Seat A", team: 3, bot: "shuai" },
+      { name: "Seat B", team: 1, bot: null },
     ],
   });
   expect(read("?map=A+B&seed=8")).toMatchObject({ map: { text: "A B" } });

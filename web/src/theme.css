@@ -35,6 +35,7 @@
   --line-thin: 1px;
   --line-inset: -2px;
   --corner: 4px;
+  --shadow-name: 1px 1px var(--shade);
   --shadow: 2px 2px var(--accent);
   --shadow-hover: 3px 3px var(--accent);
   --shadow-inverted: 2px 2px var(--ink);
@@ -46,7 +47,8 @@
   --size-check: 18px;
   --size-swatch: 12px;
   --size-tab: 30px;
-  --size-number: 50px;
+  --size-number: 42px;
+  --size-turn: 5.8ch;
   --size-name: 150px;
   --size-field: 240px;
   --size-sheet: 620px;

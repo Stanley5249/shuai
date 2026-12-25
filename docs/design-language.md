@@ -46,9 +46,10 @@ The lab does things that the site does not, so a few controls have no original. 
 | Separate live Play from Replay | Live Play hides the timeline bar and uses official play key bindings (`Space` deselects, `Esc` confirms surrender, `Shift`+dir / `IJKL` moves selection). Replay shows the bottom bar and uses official replay bindings (`Space` autoplays, `ArrowLeft`/`ArrowRight` step 1, `Shift` steps 5 turns, `Ctrl` steps 1 round) |
 | See how long a replay is, and scan it | The slider in the Replay bar |
 | Continue from an earlier turn | "Play From Here" / "Resume Play" in Replay mode |
-| Change who plays | A "Role" column in the leaderboard highlighting human seats |
+| Change who plays | Stable seat names and a Role column. In replay, On Resume shows who will take over. |
 | Play long games of bots | A 25x tab after the site's 10x |
 | See how Shuai reads a position | "Show Thoughts" puts teal over the tiles where Shuai expects the general, draws its best moves as teal arrows, and adds a "Win" column |
+| Find keyboard shortcuts | Controls or `?` pauses the clock and shows the keys for the current mode |
 | Start or open another game | "New Game", where the site has "Exit" |
 | Keep a game | "Save Replay" |
 | See who won | A block in the left stack beside "Watch Replay" |

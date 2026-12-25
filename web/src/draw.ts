@@ -29,7 +29,7 @@ const ARROW = new Path2D("M-4 -3.5L3 0L-4 3.5Z");
 /** Less likely thoughts would only fill the board. */
 const SHOWN_CHANCE = 0.02;
 
-type Sets = { cities: Set<number>; generals: Set<number> };
+type Sets = { cities: Set<number>; generals: Set<number>; reachable: Set<number> };
 
 function background(board: View, tile: number, colors: string[], sets: Sets): string {
   const terrain = board.terrain[tile] ?? FOG;
@@ -47,7 +47,7 @@ function icon(board: View, tile: number, sets: Sets): Path2D | undefined {
 }
 
 function drawText(context: CanvasRenderingContext2D, text: string, y = 16) {
-  context.lineWidth = 2;
+  context.lineWidth = 2.5;
   context.strokeStyle = BOARD.outline;
   context.strokeText(text, 16, y, 30);
   context.fillStyle = BOARD.mark;
@@ -74,6 +74,10 @@ function drawTile(
     context.lineWidth = line(cell);
     context.strokeStyle = BOARD.line;
     context.strokeRect(0, 0, 32, 32);
+  }
+  if (terrain !== MOUNTAIN && sets.reachable.has(tile)) {
+    context.fillStyle = BOARD.reachable;
+    context.fillRect(0, 0, 32, 32);
   }
   const shape = icon(board, tile, sets);
   if (shape) {
@@ -137,13 +141,6 @@ function drawOrders(
   }
 
   if (!cursor) return;
-  for (const tile of neighbors(board, cursor.tile)) {
-    if (board.terrain[tile] === MOUNTAIN) continue;
-    at(tile, () => {
-      context.fillStyle = BOARD.reachable;
-      context.fillRect(0, 0, 32, 32);
-    });
-  }
   at(cursor.tile, () => {
     context.lineWidth = 2 * line(cell);
     context.strokeStyle = BOARD.mark;
@@ -162,6 +159,7 @@ export function drawBoard(
 ) {
   const sets: Sets = {
     cities: new Set(board.cities),
+    reachable: new Set(cursor ? neighbors(board, cursor.tile) : []),
     generals: new Set(board.generals.filter((tile): tile is number => tile !== null)),
   };
   // Whole pixels leave no seams between tiles.
@@ -171,7 +169,7 @@ export function drawBoard(
     number,
   ];
   context.save();
-  context.font = "400 12px Quicksand, sans-serif";
+  context.font = "700 13px Quicksand, sans-serif";
   context.textAlign = "center";
   context.textBaseline = "middle";
   context.lineJoin = "round";
