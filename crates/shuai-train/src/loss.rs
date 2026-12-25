@@ -4,9 +4,9 @@ use crate::bf16::Bf16;
 use crate::device::BOARD_OUTPUTS;
 
 /// How much finding the hidden general counts, compared with the move.
-const GENERAL_WEIGHT: f32 = 0.1;
-const LAND_WEIGHT: f32 = 0.1;
-const ARMY_PATCH_WEIGHT: f32 = 0.05;
+const GENERAL_WEIGHT: f32 = 0.35;
+const LAND_WEIGHT: f32 = 0.25;
+const ARMY_PATCH_WEIGHT: f32 = 0.10;
 const SLOTS: usize = TOKENS * CELLS;
 
 /// What the network should have known about a position, although the player could not.
