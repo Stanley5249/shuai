@@ -1,5 +1,7 @@
 # Game data specification
 
+This document covers the data a client receives. See [game rules](game.md) for how the simulator produces the next turn.
+
 `shuai::game` follows the existing shuai-client field names. Its inline `serde_json` fixtures in `crates/shuai/src/game/tests.rs` define the accepted assumptions. The [protocol evidence](protocol/evidence.md) records browser behavior. [Audit progress](protocol/progress.md) lists open questions about the server.
 
 ## Map layout

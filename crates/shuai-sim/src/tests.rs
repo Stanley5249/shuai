@@ -218,3 +218,34 @@ fn production_stacks_on_farm_turns() {
         assert_eq!(game.army(3), 45);
     }
 }
+
+#[test]
+fn equal_attacks_on_empty_land_alternate_priority() {
+    for first in [0, 1] {
+        let mut game = game("A . B", &[1, 2], &[(0, 0, 4), (2, 1, 4)]);
+        if first == 1 {
+            game.tick();
+        }
+        attack(&mut game, 0, 0, 1);
+        attack(&mut game, 1, 2, 1);
+        game.tick();
+        assert_eq!(movers(&game), [first, 1 - first]);
+        assert_eq!(game.owner(1), Some(first));
+        assert_eq!(game.army(1), 0);
+    }
+}
+
+#[test]
+fn a_city_taken_before_turn_fifty_receives_both_increments() {
+    let mut game = game("A 23 B", &[1, 2], &[]);
+    for _ in 0..49 {
+        game.tick();
+    }
+    assert_eq!(game.army(0), 25);
+    attack(&mut game, 0, 0, 1);
+    game.tick();
+    assert_eq!(game.turn(), 50);
+    assert_eq!(game.owner(1), Some(0));
+    assert_eq!(game.army(1), 3);
+    assert_eq!(game.army(0), 3);
+}
