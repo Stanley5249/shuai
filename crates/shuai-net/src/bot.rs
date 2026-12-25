@@ -2,15 +2,23 @@ use std::sync::Arc;
 
 use shuai_sim::prelude::{Attack, Bot, Roster, View};
 
-use crate::{Answer, Frame, INPUTS, Network, Observer, PASS, TOKENS};
+use crate::{
+    Answer, Frame, INPUTS, Network, Observer, OpeningPlan, OpeningStep, PASS, TOKENS, is_safe_move,
+    strategy, tactical_move,
+};
 
-/// Plays a whole game for two with a network.
+/// Plays a whole game for two with a network, backed by the proven opening planner and
+/// exact tactical kill/defense checks.
 ///
 /// It makes no move in a game that is too large for the network or has more players.
 #[derive(Debug, Clone)]
 pub struct Shuai {
     network: Arc<Network>,
     observer: Option<Observer>,
+    opening: Option<OpeningPlan>,
+    planned_opening: bool,
+    strategy: strategy::Strategy,
+    hybrid: bool,
 }
 
 /// What a network thinks of a player's position.
@@ -26,12 +34,29 @@ pub struct Thoughts {
 }
 
 impl Shuai {
-    /// Starts a bot for one game.
+    /// Starts Shuai for one game (proven optimal opening + exact tactics + neural network).
     #[must_use]
     pub fn new(network: Arc<Network>) -> Self {
         Self {
             network,
             observer: None,
+            opening: None,
+            planned_opening: false,
+            strategy: strategy::Strategy::default(),
+            hybrid: true,
+        }
+    }
+
+    /// Starts a pure-network instance without the opening planner or tactical overrides.
+    #[must_use]
+    pub fn raw(network: Arc<Network>) -> Self {
+        Self {
+            network,
+            observer: None,
+            opening: None,
+            planned_opening: true,
+            strategy: strategy::Strategy::default(),
+            hybrid: false,
         }
     }
 
@@ -95,7 +120,51 @@ impl Shuai {
 
 impl Bot for Shuai {
     fn decide(&mut self, view: &View) -> Option<Attack> {
-        let (attack, _) = *self.think(view)?.moves.first()?;
+        if self.hybrid {
+            if let Some(attack) = tactical_move(view) {
+                self.observe(view);
+                self.opening = None;
+                self.moved(Some(attack));
+                return Some(attack);
+            }
+            if !self.planned_opening {
+                self.planned_opening = true;
+                self.opening = OpeningPlan::start(view);
+            }
+            if let Some(plan) = &mut self.opening {
+                match plan.step(view) {
+                    OpeningStep::Move(attack) => {
+                        self.observe(view);
+                        self.moved(Some(attack));
+                        return Some(attack);
+                    }
+                    OpeningStep::Wait => {
+                        self.observe(view);
+                        self.moved(None);
+                        return None;
+                    }
+                    OpeningStep::Done => {
+                        self.opening = None;
+                    }
+                }
+            }
+        }
+        let thoughts = self.think(view)?;
+        let attack = if self.hybrid {
+            self.observer
+                .as_ref()
+                .and_then(|observer| self.strategy.decide(view, observer, Some(&thoughts)))
+                .or_else(|| {
+                    thoughts
+                        .moves
+                        .iter()
+                        .find(|&&(candidate, _)| is_safe_move(view, candidate))
+                        .or_else(|| thoughts.moves.first())
+                        .map(|&(candidate, _)| candidate)?
+                })
+        } else {
+            thoughts.moves.first()?.0
+        };
         self.moved(attack);
         attack
     }
@@ -103,6 +172,9 @@ impl Bot for Shuai {
     fn watch(&mut self, view: &View, played: Option<Attack>) {
         self.observe(view);
         self.moved(played);
+        self.opening = None;
+        self.planned_opening = true;
+        self.strategy.reset();
     }
 }
 

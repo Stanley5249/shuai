@@ -4,8 +4,8 @@
 //! just arena networks/a.safetensors networks/b.safetensors [games]
 //! ```
 //!
-//! Each map is played twice with the sides swapped, so an unfair map helps both.
-//! Games that the first checkpoint did not win print a lab link with the map seed.
+//! Prefix a path with `raw:` to evaluate the network alone without the opening planner or
+//! tactical checks. Each map is played twice with swapped sides, so an unfair map helps both.
 
 use std::error::Error;
 use std::sync::Arc;
@@ -26,12 +26,17 @@ struct Outcome {
     turns: u32,
 }
 
+struct Entry {
+    network: Arc<Network>,
+    raw: bool,
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [first, second, options @ ..] = arguments.as_slice() else {
         return Err("pass two weight files: just arena <first> <second> [games]".into());
     };
-    let networks = [load(first)?, load(second)?];
+    let entries = [parse_entry(first)?, parse_entry(second)?];
     let games: u64 = options.first().map_or(Ok(200), |games| games.parse())?;
 
     let started = Instant::now();
@@ -41,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let play_some = || {
             std::iter::repeat_with(|| next_game.fetch_add(1, Ordering::Relaxed))
                 .take_while(|number| *number < games)
-                .map(|number| play_one(&networks, number))
+                .map(|number| play_one(&entries, number))
                 .collect::<Vec<_>>()
         };
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(play_some)).collect();
@@ -75,18 +80,32 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn load(path: &str) -> Result<Arc<Network>, Box<dyn Error>> {
-    Ok(Arc::new(Network::decode(&std::fs::read(path)?)?))
+fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
+    let (raw, path) = match spec.strip_prefix("raw:") {
+        Some(path) => (true, path),
+        None => (false, spec),
+    };
+    Ok(Entry {
+        network: Arc::new(Network::decode(&std::fs::read(path)?)?),
+        raw,
+    })
 }
 
-fn play_one(networks: &[Arc<Network>; 2], number: u64) -> Outcome {
+fn play_one(entries: &[Entry; 2], number: u64) -> Outcome {
     let seed = number / 2;
     let swapped = number % 2 == 1;
     let order = if swapped { [1, 0] } else { [0, 1] };
     // The lab numbers teams from 1, and a map depends on the teams.
     let setup = random_map(&[1, 2], seed);
-    let mut bots: [Box<dyn Bot>; 2] =
-        order.map(|index| Box::new(Shuai::new(Arc::clone(&networks[index]))) as Box<dyn Bot>);
+    let mut bots: [Box<dyn Bot>; 2] = order.map(|index| {
+        let entry = &entries[index];
+        let bot = if entry.raw {
+            Shuai::raw(Arc::clone(&entry.network))
+        } else {
+            Shuai::new(Arc::clone(&entry.network))
+        };
+        Box::new(bot) as Box<dyn Bot>
+    });
     let game = play(&setup, &mut bots, MAX_TURNS).expect("generated maps are valid");
     let winner = game.winning_team().map(|team| {
         let side = usize::from(team - 1);

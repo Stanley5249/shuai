@@ -135,6 +135,36 @@ impl Observer {
         &self.frame
     }
 
+    /// Returns the opponent's general tile once seen.
+    #[must_use]
+    pub fn enemy_home(&self) -> Option<usize> {
+        self.enemy_home
+    }
+
+    /// Returns the most recent move made by this player.
+    #[must_use]
+    pub fn last_move(&self) -> Option<Attack> {
+        self.moves[0]
+    }
+
+    /// Returns whether `tile` was ever revealed to this player.
+    #[must_use]
+    pub fn is_seen(&self, tile: usize) -> bool {
+        self.is_seen.get(tile).copied().unwrap_or(false)
+    }
+
+    /// Returns the last-known terrain at `tile` (remembered across fog).
+    #[must_use]
+    pub fn remembered_terrain(&self, tile: usize) -> Terrain {
+        self.terrain.get(tile).copied().unwrap_or(Terrain::Fog)
+    }
+
+    /// Returns the estimated army at `tile` (remembered across fog with growth).
+    #[must_use]
+    pub fn remembered_army(&self, tile: usize) -> i32 {
+        self.armies.get(tile).copied().unwrap_or(0)
+    }
+
     /// Iterates over the actions that the rules allow now, without the pass.
     pub fn actions(&self) -> impl Iterator<Item = usize> {
         (0..self.armies.len())

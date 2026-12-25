@@ -1,0 +1,516 @@
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+
+use shuai_sim::opening::{Opening, ROUND};
+use shuai_sim::prelude::{Attack, Terrain, View};
+
+/// Maximum search depth for exact forced general kills.
+const MAX_KILL_STEPS: usize = 14;
+/// Maximum distance from our general to check for lethal enemy threats.
+const MAX_DEFEND_STEPS: usize = 8;
+
+/// Outcome of advancing a planned opening by one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpeningStep {
+    /// Execute this opening move now.
+    Move(Attack),
+    /// Deliberately wait on this turn for the next scheduled wave.
+    Wait,
+    /// Opening finished or interrupted; hand over to the network.
+    Done,
+}
+
+/// Tracks a Verus-proved optimal opening plan for the first 50 turns.
+#[derive(Debug, Clone)]
+pub struct OpeningPlan {
+    opening: Opening,
+    next: usize,
+}
+
+impl OpeningPlan {
+    /// Plans an optimal opening from the first turn's view.
+    #[must_use]
+    pub fn start(view: &View) -> Option<Self> {
+        if view.turn > 1 || view.generals.len() != 2 {
+            return None;
+        }
+        let opening = Opening::for_view(view)?;
+        Some(Self { opening, next: 0 })
+    }
+
+    /// Returns the planned move for `view`, `Wait`, or `Done` when finished or interrupted.
+    pub fn step(&mut self, view: &View) -> OpeningStep {
+        let turn = view.turn as usize;
+        if turn >= ROUND || enemy_visible(view) {
+            return OpeningStep::Done;
+        }
+        let Ok(me) = u8::try_from(view.player) else {
+            return OpeningStep::Done;
+        };
+        let me = Terrain::Player(me);
+        let Some(step) = self.opening.moves.get(self.next) else {
+            return OpeningStep::Done;
+        };
+        if step.turn < turn {
+            return OpeningStep::Done;
+        }
+        if step.turn > turn {
+            return OpeningStep::Wait;
+        }
+        if view.terrain[step.start] != me || view.armies[step.start] < 2 {
+            return OpeningStep::Done;
+        }
+        self.next += 1;
+        OpeningStep::Move(Attack {
+            start: step.start,
+            end: step.end,
+            half: step.half,
+        })
+    }
+}
+
+/// Checks for exact tactical wins (forced general capture) or emergency general defense.
+///
+/// Uses only what `view` legally shows. Never looks through fog.
+#[must_use]
+pub fn tactical_move(view: &View) -> Option<Attack> {
+    if view.generals.len() != 2 {
+        return None;
+    }
+    kill_general(view).or_else(|| defend_general(view))
+}
+
+/// Returns `false` if `attack` pulls armies off our general while a visible enemy within
+/// [`MAX_DEFEND_STEPS`] could then kill it.
+#[must_use]
+pub fn is_safe_move(view: &View, attack: Option<Attack>) -> bool {
+    let Some(attack) = attack else {
+        return true;
+    };
+    let Some(home) = view.generals.get(view.player).copied().flatten() else {
+        return true;
+    };
+    if attack.start != home || view.generals.len() != 2 {
+        return true;
+    }
+    let Ok(enemy_id) = u8::try_from(1 - view.player) else {
+        return true;
+    };
+    let enemy = Terrain::Player(enemy_id);
+    // Do not veto a direct counter-capture of the threatening tile itself.
+    if view.terrain[attack.end] == enemy && view.armies[attack.end] >= 2 {
+        return true;
+    }
+    let remaining = if attack.half {
+        view.armies[home] - view.armies[home] / 2
+    } else {
+        1
+    };
+    let map = home_map(view, home, enemy);
+    for tile in 0..view.grid.size() {
+        if view.terrain[tile] != enemy || map.dist[tile] > MAX_DEFEND_STEPS || view.armies[tile] < 2
+        {
+            continue;
+        }
+        let d = map.dist[tile];
+        let home_defense = remaining + general_growth(view.turn, d);
+        if (view.armies[tile] - 1) - map.path_cost[tile] > home_defense {
+            return false;
+        }
+    }
+    true
+}
+
+fn enemy_visible(view: &View) -> bool {
+    let Ok(me) = u8::try_from(view.player) else {
+        return false;
+    };
+    view.terrain
+        .iter()
+        .any(|&terrain| matches!(terrain, Terrain::Player(owner) if owner != me))
+}
+
+fn general_growth(turn: u32, steps: usize) -> i32 {
+    let end = turn.saturating_add(u32::try_from(steps).unwrap_or(u32::MAX));
+    let recruits = end / 2 - turn / 2;
+    let farmed = end / 50 - turn / 50;
+    i32::try_from(recruits + farmed).unwrap_or(i32::MAX)
+}
+
+fn is_passable(terrain: Terrain) -> bool {
+    !matches!(
+        terrain,
+        Terrain::Mountain | Terrain::Fog | Terrain::FogObstacle
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Node {
+    tile: usize,
+    parent: Option<usize>,
+    first_step: Option<Attack>,
+}
+
+/// Finds a shortest guaranteed path to capture a visible enemy general within [`MAX_KILL_STEPS`].
+fn kill_general(view: &View) -> Option<Attack> {
+    let target = view.generals.get(1 - view.player).copied().flatten()?;
+    if !is_passable(view.terrain[target]) {
+        return None;
+    }
+    let me = Terrain::Player(u8::try_from(view.player).ok()?);
+    let size = view.grid.size();
+
+    let mut best = vec![0_i32; (MAX_KILL_STEPS + 1) * size];
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut heap: BinaryHeap<(Reverse<usize>, i32, usize)> = BinaryHeap::new();
+
+    for tile in 0..size {
+        if view.terrain[tile] == me && view.armies[tile] >= 2 {
+            let mobile = view.armies[tile] - 1;
+            best[tile] = mobile;
+            let id = nodes.len();
+            nodes.push(Node {
+                tile,
+                parent: None,
+                first_step: None,
+            });
+            heap.push((Reverse(0), mobile, id));
+        }
+    }
+
+    let mut is_city = vec![false; size];
+    for &city in &view.cities {
+        is_city[city] = true;
+    }
+
+    while let Some((Reverse(steps), army, node_id)) = heap.pop() {
+        let node = nodes[node_id];
+        if army < best[steps * size + node.tile] || steps >= MAX_KILL_STEPS {
+            continue;
+        }
+        let next_steps = steps + 1;
+        for next in view.grid.neighbors(node.tile) {
+            if !is_passable(view.terrain[next]) || on_path(&nodes, node_id, next) {
+                continue;
+            }
+            let first_step = node.first_step.unwrap_or(Attack {
+                start: node.tile,
+                end: next,
+                half: false,
+            });
+            if next == target {
+                let needed = view.armies[target] + general_growth(view.turn, next_steps);
+                if army > needed {
+                    return Some(first_step);
+                }
+                continue;
+            }
+            let next_army = if view.terrain[next] == me {
+                army + (view.armies[next] - 1).max(0)
+            } else {
+                let extra = if matches!(view.terrain[next], Terrain::Player(_)) && is_city[next] {
+                    general_growth(view.turn, next_steps)
+                } else {
+                    0
+                };
+                army - view.armies[next] - extra - 1
+            };
+            if next_army < 1 {
+                continue;
+            }
+            let slot = next_steps * size + next;
+            if next_army > best[slot] {
+                best[slot] = next_army;
+                let id = nodes.len();
+                nodes.push(Node {
+                    tile: next,
+                    parent: Some(node_id),
+                    first_step: Some(first_step),
+                });
+                heap.push((Reverse(next_steps), next_army, id));
+            }
+        }
+    }
+    None
+}
+
+fn on_path(nodes: &[Node], mut current: usize, tile: usize) -> bool {
+    loop {
+        if nodes[current].tile == tile {
+            return true;
+        }
+        let Some(parent) = nodes[current].parent else {
+            return false;
+        };
+        current = parent;
+    }
+}
+
+struct HomeMap {
+    dist: Vec<usize>,
+    toward_home: Vec<usize>,
+    path_cost: Vec<i32>,
+}
+
+fn home_map(view: &View, home: usize, enemy: Terrain) -> HomeMap {
+    let size = view.grid.size();
+    let mut dist = vec![usize::MAX; size];
+    let mut toward_home = vec![usize::MAX; size];
+    let mut queue = VecDeque::new();
+    dist[home] = 0;
+    queue.push_back(home);
+    while let Some(tile) = queue.pop_front() {
+        let d = dist[tile];
+        if d >= MAX_DEFEND_STEPS {
+            continue;
+        }
+        for next in view.grid.neighbors(tile) {
+            if dist[next] != usize::MAX || !is_passable(view.terrain[next]) {
+                continue;
+            }
+            dist[next] = d + 1;
+            toward_home[next] = tile;
+            queue.push_back(next);
+        }
+    }
+
+    let mut path_cost = vec![i32::MAX; size];
+    let mut cost_heap: BinaryHeap<(Reverse<i32>, usize)> = BinaryHeap::new();
+    path_cost[home] = 0;
+    cost_heap.push((Reverse(0), home));
+    while let Some((Reverse(cost), tile)) = cost_heap.pop() {
+        if cost > path_cost[tile] || dist[tile] >= MAX_DEFEND_STEPS {
+            continue;
+        }
+        let step_cost = if tile == home || view.terrain[tile] == enemy {
+            0
+        } else {
+            view.armies[tile] + 1
+        };
+        let next_cost = cost.saturating_add(step_cost);
+        for next in view.grid.neighbors(tile) {
+            if dist[next] > MAX_DEFEND_STEPS || !is_passable(view.terrain[next]) {
+                continue;
+            }
+            if next_cost < path_cost[next] {
+                path_cost[next] = next_cost;
+                cost_heap.push((Reverse(next_cost), next));
+            }
+        }
+    }
+    HomeMap {
+        dist,
+        toward_home,
+        path_cost,
+    }
+}
+
+/// Defends our general when a visible enemy army has a lethal path to it within [`MAX_DEFEND_STEPS`].
+fn defend_general(view: &View) -> Option<Attack> {
+    let home = view.generals.get(view.player).copied().flatten()?;
+    let me = Terrain::Player(u8::try_from(view.player).ok()?);
+    let enemy = Terrain::Player(u8::try_from(1 - view.player).ok()?);
+    let map = home_map(view, home, enemy);
+
+    let mut urgent: Option<(usize, i32, usize)> = None;
+    for tile in 0..view.grid.size() {
+        if view.terrain[tile] != enemy || map.dist[tile] > MAX_DEFEND_STEPS || view.armies[tile] < 2
+        {
+            continue;
+        }
+        let d = map.dist[tile];
+        let home_defense = view.armies[home] + general_growth(view.turn, d);
+        let surplus = (view.armies[tile] - 1) - map.path_cost[tile] - home_defense;
+        if surplus > 0 {
+            let is_worse = urgent
+                .is_none_or(|(best_d, best_s, _)| d < best_d || (d == best_d && surplus > best_s));
+            if is_worse {
+                urgent = Some((d, surplus, tile));
+            }
+        }
+    }
+    let (threat_dist, surplus, threat_tile) = urgent?;
+    intercept_threat(view, home, me, enemy, threat_tile, surplus)
+        .or_else(|| gather_defense(view, home, me, &map, threat_dist, threat_tile))
+}
+
+fn intercept_threat(
+    view: &View,
+    home: usize,
+    me: Terrain,
+    enemy: Terrain,
+    threat_tile: usize,
+    surplus: i32,
+) -> Option<Attack> {
+    let other_adjacent_enemies = view
+        .grid
+        .neighbors(home)
+        .filter(|&n| n != threat_tile && view.terrain[n] == enemy && view.armies[n] >= 2)
+        .count();
+    let mut best: Option<(i32, Attack)> = None;
+    for neighbor in view.grid.neighbors(threat_tile) {
+        if view.terrain[neighbor] != me || view.armies[neighbor] < 2 {
+            continue;
+        }
+        let mobile = view.armies[neighbor] - 1;
+        if neighbor == home && (mobile <= view.armies[threat_tile] || other_adjacent_enemies > 0) {
+            continue;
+        }
+        if mobile > view.armies[threat_tile] || mobile >= surplus {
+            let score = if neighbor == home { 0 } else { 10_000 }
+                + if mobile > view.armies[threat_tile] {
+                    5_000
+                } else {
+                    0
+                }
+                + mobile;
+            if best.is_none_or(|(best_score, _)| score > best_score) {
+                best = Some((
+                    score,
+                    Attack {
+                        start: neighbor,
+                        end: threat_tile,
+                        half: false,
+                    },
+                ));
+            }
+        }
+    }
+    best.map(|(_, attack)| attack)
+}
+
+fn gather_defense(
+    view: &View,
+    home: usize,
+    me: Terrain,
+    map: &HomeMap,
+    threat_dist: usize,
+    threat_tile: usize,
+) -> Option<Attack> {
+    let size = view.grid.size();
+    let mut threat_path = vec![false; size];
+    let mut cursor = threat_tile;
+    while cursor != home && cursor != usize::MAX {
+        threat_path[cursor] = true;
+        cursor = map.toward_home[cursor];
+    }
+
+    // Pull from the furthest army that can still reach home in time so armies merge into
+    // one wave instead of arriving piecemeal one tile at a time.
+    let mut best: Option<(i32, Attack)> = None;
+    for tile in 0..size {
+        if tile == home || view.terrain[tile] != me || view.armies[tile] < 2 {
+            continue;
+        }
+        let d = map.dist[tile];
+        if d == usize::MAX || d > threat_dist {
+            continue;
+        }
+        let mut best_next: Option<(i32, usize)> = None;
+        for next in view.grid.neighbors(tile) {
+            if map.dist[next] + 1 != d || !is_passable(view.terrain[next]) {
+                continue;
+            }
+            let next_score = if threat_path[next] { 100 } else { 0 }
+                + if view.terrain[next] == me {
+                    20 + view.armies[next].min(50)
+                } else {
+                    0
+                };
+            if best_next.is_none_or(|(s, _)| next_score > s) {
+                best_next = Some((next_score, next));
+            }
+        }
+        if let Some((bonus, next)) = best_next {
+            // Favor larger armies and prefer pulling from the outer edge (`d` close to
+            // `threat_dist`) when merging onto an owned inner tile.
+            let merge_bonus = if view.terrain[next] == me && view.armies[next] >= 2 {
+                i32::try_from(d).unwrap_or(0) * 40
+            } else {
+                0
+            };
+            let score = view.armies[tile] * 10 + bonus + merge_bonus;
+            if best.is_none_or(|(s, _)| score > s) {
+                best = Some((
+                    score,
+                    Attack {
+                        start: tile,
+                        end: next,
+                        half: false,
+                    },
+                ));
+            }
+        }
+    }
+    best.map(|(_, attack)| attack)
+}
+
+#[cfg(test)]
+mod tests {
+    use shuai_sim::prelude::{Game, Setup};
+
+    use super::*;
+
+    #[test]
+    fn kills_visible_enemy_general_along_shortest_surplus_path() {
+        let setup: Setup = "A . . . B\n. . . . .".parse().unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..40 {
+            game.tick();
+        }
+        for (start, end) in [(0, 1), (1, 2), (2, 3)] {
+            game.push_attack(
+                0,
+                Attack {
+                    start,
+                    end,
+                    half: false,
+                },
+                1,
+            );
+            game.tick();
+        }
+        let view = game.view(0, false);
+        assert_eq!(view.generals[1], Some(4));
+        let attack = tactical_move(&view).expect("should find forced general kill");
+        assert_eq!(attack.end, 4);
+    }
+
+    #[test]
+    fn defends_general_against_lethal_adjacent_threat() {
+        let setup: Setup = "A . . B\n. . . .".parse().unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..30 {
+            game.tick();
+        }
+        game.push_attack(
+            0,
+            Attack {
+                start: 0,
+                end: 4,
+                half: true,
+            },
+            1,
+        );
+        game.tick();
+        for _ in 0..20 {
+            game.tick();
+        }
+        for (start, end) in [(3, 2), (2, 1)] {
+            game.push_attack(
+                1,
+                Attack {
+                    start,
+                    end,
+                    half: false,
+                },
+                1,
+            );
+            game.tick();
+        }
+        let view = game.view(0, false);
+        let attack = defend_general(&view).expect("should defend against lethal threat");
+        assert_eq!(attack.start, 4);
+        assert_eq!(attack.end, 0);
+    }
+}
