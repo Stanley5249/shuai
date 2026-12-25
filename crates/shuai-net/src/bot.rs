@@ -3,8 +3,8 @@ use std::sync::Arc;
 use shuai_sim::prelude::{Attack, Bot, Roster, View};
 
 use crate::{
-    Answer, Frame, INPUTS, Network, Observer, OpeningPlan, OpeningStep, PASS, TOKENS, is_safe_move,
-    strategy, tactical_move,
+    Answer, Evaluator, Frame, INPUTS, Network, Observer, OpeningPlan, OpeningStep, PASS, TOKENS,
+    is_safe_move, strategy, tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by the proven opening planner and
@@ -14,6 +14,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct Shuai {
     network: Arc<Network>,
+    evaluator: Option<Arc<dyn Evaluator>>,
     observer: Option<Observer>,
     opening: Option<OpeningPlan>,
     planned_opening: bool,
@@ -47,12 +48,21 @@ impl Shuai {
     pub fn new(network: Arc<Network>) -> Self {
         Self {
             network,
+            evaluator: None,
             observer: None,
             opening: None,
             planned_opening: false,
             strategy: strategy::Strategy::default(),
             mode: Mode::Standard,
         }
+    }
+
+    /// Replaces the forward-pass evaluator (for example, a Tenstorrent inference backend)
+    /// while keeping the CPU [`Network`] as the reference weights and metadata source.
+    #[must_use]
+    pub fn with_evaluator(mut self, evaluator: Arc<dyn Evaluator>) -> Self {
+        self.evaluator = Some(evaluator);
+        self
     }
 
     /// Starts a pure-network instance without the opening planner or tactical overrides.
@@ -96,11 +106,17 @@ impl Shuai {
         self.evaluate(view).map(|(_, thoughts)| thoughts)
     }
 
+    fn evaluator(&self) -> &dyn Evaluator {
+        self.evaluator
+            .as_deref()
+            .unwrap_or_else(|| self.network.as_ref())
+    }
+
     fn evaluate(&self, view: &View) -> Option<(Vec<f32>, Thoughts)> {
         let observer = self.observer.as_ref()?;
         let mut inputs = vec![0.0; TOKENS * INPUTS];
         observer.encode(&mut inputs);
-        let outputs = self.network.forward(&inputs);
+        let outputs = self.evaluator().forward(&inputs);
         let answer = Answer::new(&outputs);
 
         let actions: Vec<usize> = observer.actions().chain([PASS]).collect();
@@ -172,7 +188,14 @@ impl Shuai {
         }
         let (outputs, thoughts) = self.evaluate(view)?;
         if matches!(self.mode, Mode::Search | Mode::Hybrid) {
-            return crate::search::choose(view, observer, &self.network, &outputs, &thoughts);
+            return crate::search::choose(
+                view,
+                observer,
+                &self.network,
+                self.evaluator(),
+                &outputs,
+                &thoughts,
+            );
         }
         if self.mode == Mode::Standard {
             self.strategy

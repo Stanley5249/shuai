@@ -68,6 +68,32 @@ impl Shape {
     }
 }
 
+/// Evaluates one or more encoded board inputs (`TOKENS * INPUTS` floats per board).
+///
+/// [`Network`] provides the default CPU implementation. Native hosts can supply an accelerator
+/// backend without introducing I/O into `shuai-net`, keeping WebAssembly builds intact.
+pub trait Evaluator: Send + Sync + std::fmt::Debug {
+    /// Runs a forward pass on one board (`inputs.len() == TOKENS * INPUTS`).
+    fn forward(&self, inputs: &[f32]) -> Vec<f32>;
+
+    /// Runs a forward pass on `count` boards packed contiguously.
+    fn forward_batch(&self, inputs: &[f32], count: usize) -> Vec<f32> {
+        let board_in = TOKENS * INPUTS;
+        assert_eq!(inputs.len(), count * board_in);
+        let mut out = Vec::with_capacity(count * TOKENS * OUTPUTS);
+        for chunk in inputs.chunks_exact(board_in) {
+            out.extend_from_slice(&self.forward(chunk));
+        }
+        out
+    }
+}
+
+impl Evaluator for Network {
+    fn forward(&self, inputs: &[f32]) -> Vec<f32> {
+        Self::forward(self, inputs)
+    }
+}
+
 /// The weights of a transformer that reads a board of tokens, plus optional learned search
 /// heuristic weights.
 ///

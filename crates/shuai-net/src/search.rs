@@ -9,7 +9,7 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 use shuai_sim::prelude::{Attack, Terrain, View};
 
-use crate::{Answer, INPUTS, Network, Observer, TOKENS, Thoughts};
+use crate::{Answer, Evaluator, INPUTS, Network, OUTPUTS, Observer, TOKENS, Thoughts};
 
 /// Number of trainable search heuristic parameters steering beam pruning and reranking.
 pub const SEARCH_WEIGHTS: usize = 24;
@@ -191,6 +191,7 @@ pub(super) fn choose(
     view: &View,
     observer: &Observer,
     network: &Network,
+    evaluator: &dyn Evaluator,
     outputs: &[f32],
     thoughts: &Thoughts,
 ) -> Option<Attack> {
@@ -265,10 +266,20 @@ pub(super) fn choose(
         return shortlist[0].0;
     }
 
+    let mut batch_inputs = Vec::with_capacity(shortlist.len() * TOKENS * INPUTS);
+    for (_, plan, _) in &shortlist {
+        simulate_plan_inputs(view, observer, &context, plan, &mut batch_inputs);
+    }
+    let batch_outputs = evaluator.forward_batch(&batch_inputs, shortlist.len());
+
     let mut chosen = shortlist[0].0;
     let mut best_total = f32::NEG_INFINITY;
-    for (candidate, plan, beam_score) in &shortlist {
-        let post_win = simulate_plan_value(view, observer, network, &context, plan);
+    for ((candidate, _, beam_score), post_outputs) in shortlist
+        .iter()
+        .zip(batch_outputs.as_chunks::<{ TOKENS * OUTPUTS }>().0)
+    {
+        let win_logit = Answer::new(post_outputs).win();
+        let post_win = 1.0 / (1.0 + (-win_logit).exp());
         let delta_v = post_win - thoughts.win;
         let lp = log_probs
             .get(&option_key(*candidate))
@@ -1077,13 +1088,13 @@ fn score_node(node: &BeamNode, context: &Context) -> f32 {
     score
 }
 
-fn simulate_plan_value(
+fn simulate_plan_inputs(
     view: &View,
     observer: &Observer,
-    network: &Network,
     context: &Context,
     plan: &[Attack],
-) -> f32 {
+    target: &mut Vec<f32>,
+) {
     let mut sim_view = view.clone();
     let mut sim_obs = observer.clone();
 
@@ -1104,11 +1115,9 @@ fn simulate_plan_value(
         }
     }
 
-    let mut inputs = vec![0.0; TOKENS * INPUTS];
-    sim_obs.encode(&mut inputs);
-    let outputs = network.forward(&inputs);
-    let win_logit = Answer::new(&outputs).win();
-    1.0 / (1.0 + (-win_logit).exp())
+    let start = target.len();
+    target.resize(start + TOKENS * INPUTS, 0.0);
+    sim_obs.encode(&mut target[start..]);
 }
 
 fn apply_legal_move(view: &mut View, context: &Context, attack: Attack) {
@@ -1603,7 +1612,14 @@ mod tests {
             moves: vec![(None, 0.95), (Some(kill), 0.05)],
         };
         assert_eq!(
-            choose(&view, &observer, &network, &outputs, &thoughts),
+            choose(
+                &view,
+                &observer,
+                &network,
+                network.as_ref(),
+                &outputs,
+                &thoughts
+            ),
             Some(kill)
         );
     }
@@ -1648,11 +1664,25 @@ mod tests {
             moves: vec![(Some(up), 0.5), (Some(down), 0.5)],
         };
         assert_eq!(
-            choose(&view, &observer, &network, &outputs, &thoughts_up),
+            choose(
+                &view,
+                &observer,
+                &network,
+                network.as_ref(),
+                &outputs,
+                &thoughts_up
+            ),
             Some(up)
         );
         assert_eq!(
-            choose(&view, &observer, &network, &outputs, &thoughts_down),
+            choose(
+                &view,
+                &observer,
+                &network,
+                network.as_ref(),
+                &outputs,
+                &thoughts_down
+            ),
             Some(down)
         );
     }
