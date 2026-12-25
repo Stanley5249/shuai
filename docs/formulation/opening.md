@@ -22,7 +22,7 @@ The rules leave out one thing. In the game, a move takes all armies but one, or 
 
 ## Results
 
-The tests ask both questions about a few maps. `just cross-check` asks them about 1,000 generated maps.
+The tests ask both questions about a few maps. `cargo test --release -p shuai-cpsat --test planner -- --ignored --nocapture` asks them about 1,000 generated maps.
 
 - The rules allow all 1,000 plans.
 - 893 plans capture 24 tiles, which is all that the armies of 50 turns are enough for.

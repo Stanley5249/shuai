@@ -1,4 +1,4 @@
-# The prover of `just prove`. Pixi installs it into `spec/.pixi`.
+# Pixi installs Verus into `spec/.pixi`.
 [workspace]
 name = "shuai-spec"
 channels = ["conda-forge"]

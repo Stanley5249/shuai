@@ -3,7 +3,9 @@ use shuai_sim::prelude::Replay;
 use std::error::Error;
 use std::process::Command;
 
-fn main() -> Result<(), Box<dyn Error>> {
+#[test]
+#[ignore = "downloads public replays with curl"]
+fn public_replays_match_ladder_history() -> Result<(), Box<dyn Error>> {
     for (id, turns, winner) in [
         ("4vZU9llnT", 293, "Average Joe"),
         ("JNCmkEpnB", 709, "Average Joe"),

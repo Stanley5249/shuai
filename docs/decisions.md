@@ -54,7 +54,7 @@ An earlier search split all plans by the wave that captures one tile, and proved
 
 The real rules needed a check of their own. Some limits hold when an army may split in any way, but the game cannot reach them. `can_divide` covers the plans that use every turn, because each move then has to enter a new tile. It does not cover plans with a spare turn. The search tries to play those, and has always found a way so far.
 
-Verus has its own compiler and takes about a minute, so `just prove` is not part of `just ci`.
+Verus has its own compiler and takes about a minute, so `pixi run --manifest-path spec/pixi.toml verus` is not part of `just ci`.
 
 ## Simulate for experiments
 

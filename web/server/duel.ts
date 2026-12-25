@@ -1,3 +1,4 @@
+import { $ } from "bun";
 import { appendFile, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Result } from "./match.ts";
@@ -80,7 +81,7 @@ if (
   seed + pairs > 2 ** 32
 )
   throw new Error(
-    "just duel <first executable> <second executable> <new folder> <first seed> <pairs>",
+    "bun web/server/duel.ts <first executable> <second executable> <new folder> <first seed> <pairs>",
   );
 const commands = [first, second];
 const digest = async (path: string) =>
@@ -91,6 +92,7 @@ if (!weights && commands.some((command) => /(^|[\\/])shuai(\.exe)?$/.test(comman
 const files = weights ? [...commands, weights] : commands;
 const hashes = await Promise.all(files.map(digest));
 const policy = process.env["SHUAI_POLICY"];
+await $`cargo build --quiet --release --target wasm32-unknown-unknown -p shuai-sim-wasm`;
 await mkdir(folder);
 await Bun.write(
   join(folder, "run.json"),
@@ -120,3 +122,4 @@ for (let i = 0; i < pairs; i++) {
     }
   }
 }
+await $`cargo run --quiet --example audit -- ${folder}`;

@@ -1,4 +1,4 @@
-//! Why the search looks at every play. Only `just prove` reads this.
+//! Why the search looks at every play. Only Verus reads this.
 //!
 //! A partial plan stands for all plays that end like it. [`Plans::is_ending`] tells which
 //! plays those are while the waves are complete, and [`Plans::is_growing`] while one of

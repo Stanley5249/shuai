@@ -1,5 +1,4 @@
-//! Why the planner's rules allow everything that the game does. Only `just prove` reads
-//! this.
+//! Why the planner's rules allow everything that the game does. Only Verus reads this.
 //!
 //! The planner numbers the tiles that the general can reach. [`renamed`] writes orders
 //! with these numbers, and [`they_agree`] shows that the armies stay the same.

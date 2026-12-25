@@ -141,7 +141,7 @@ fn no_opening_beats_the_plans() {
 }
 
 #[test]
-#[ignore = "it takes several minutes, so `just cross-check` runs it"]
+#[ignore = "checking 1,000 maps takes several minutes"]
 fn nothing_beats_the_plans_of_1000_maps() {
     let (confirmed, open) = (AtomicUsize::new(0), AtomicUsize::new(0));
     for_each(0..1000, |seed| {

@@ -1,7 +1,7 @@
 //! Reports who won the games in a folder of replays.
 //!
 //! ```text
-//! just results replays shuai
+//! cargo run --release --example results -- replays shuai
 //! ```
 //!
 //! The second argument is the player whose games count. The others are its opponents,

@@ -36,6 +36,10 @@ torch = { version = ">=2.11.0,<2.12", index = "https://download.pytorch.org/whl/
 [tool.pixi.environments]
 default = ["dev"]
 
+[tool.pixi.tasks]
+fmt = "ruff format ."
+check = "ruff format --check . && ruff check --output-format concise . && pyrefly check && pytest -q"
+
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [

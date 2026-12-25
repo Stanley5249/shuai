@@ -118,7 +118,7 @@
               <time>{new Date(saved).toLocaleString(LOCALE)}</time>
             {:else}
               {#if list === null}
-                <p>Could not load local games. Check that <code>just serve</code> is running.</p>
+                <p>Could not load local games. Check that <code>just prod</code> is running.</p>
               {:else}
                 <p>Saved arena and local server games appear here.</p>
               {/if}

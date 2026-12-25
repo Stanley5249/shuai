@@ -1,147 +1,100 @@
 set default-list
+set quiet
 
 [windows]
 set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
 
-# Format Rust, documents, configuration, and recipes.
+# Format Rust, docs, configuration and recipes.
 [parallel]
-fmt: _fmt-rust _fmt-oxfmt _fmt-just
+fmt: _fmt-rust _oxfmt _just-fmt
 
-# Check formatting, lints and types without changing sources.
+# Format first, then apply Rust and web lint fixes.
+fix: fmt (_clippy "--fix" "--allow-dirty" "--allow-staged") (_eslint "--fix") (_stylelint "--fix")
+
+# Check formatting, lints and types.
 [parallel]
-check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web lint-styles typecheck-web typecheck-server
+check: (_fmt-rust "--check") (_oxfmt "--check") (_just-fmt "--check") lint typecheck
 
-# Lint every Rust target.
-lint:
-    cargo clippy --quiet --workspace --all-targets -- -D warnings
+# Lint Rust, the lab and the server.
+[parallel]
+lint: _clippy _eslint _stylelint
 
-# Lint the lab and the local server.
-[working-directory("web")]
-lint-web:
-    bun run eslint . --max-warnings 0
+# Check Svelte and server types.
+[parallel]
+typecheck: _typecheck-web _typecheck-server
 
-# Reject colors, sizes and spaces outside the lab's theme.
-[working-directory("web")]
-lint-styles:
-    bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0
-
-# Check the types of the lab.
-[working-directory("web")]
-typecheck-web:
-    bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings --output human
-
-# Check the types of the local server.
-[working-directory("web")]
-typecheck-server:
-    bun run tsc -p tsconfig.server.json
-
-# Run workspace target tests, doctests and web tests.
+# Run workspace tests, doctests and web tests.
 test: test-targets test-docs test-web
 
-# Run workspace target tests, such as `just test-targets --stress-count 10`.
-test-targets *args:
-    cargo nextest run --workspace --all-targets {{ args }}
+# Run checks, tests, the lab build and API docs.
+ci: check test _build-web _gen-docs
 
-# Run workspace doctests.
-test-docs:
-    cargo test --quiet --workspace --doc
-
-# Test the lab's logic, and the local server with real Socket.IO clients.
-[working-directory("web")]
-test-web: _sim-wasm
-    bun test
-
-# Prove the rules of the opening planner with Verus, which Pixi installs into `spec`.
-prove:
-    pixi run --manifest-path spec/pixi.toml verus
-
-# Compare the opening planner with CP-SAT on 1,000 maps, which takes several minutes.
-cross-check:
-    cargo test --release -p shuai-cpsat --test planner -- --ignored --nocapture
-
-# Build API documentation with warnings treated as errors.
-[env("RUSTDOCFLAGS", "-D warnings")]
-gen-docs:
-    cargo doc --quiet --no-deps --workspace
-
-# Run the complete local validation gate.
-ci: check test gen-docs
-
-# Open the lab on http://127.0.0.1:8080, beside rooms for bots that speak the generals.io protocol.
-[working-directory("web")]
-serve: _sim-wasm
-    bun run vite build --logLevel warn
-    bun server/main.ts
-
-# Work on the lab at http://localhost:5173, beside a local server.
+# Run the lab with hot reload and a local server.
 [parallel]
 dev: _dev-server _dev-web
 
-# Compare two Shuai checkpoints, such as `just arena networks/a.safetensors networks/b.safetensors 200`.
-arena *args:
-    cargo run --quiet --release -p shuai-net --example arena -- {{ args }}
+# Serve the built lab and bot rooms on http://127.0.0.1:8080.
+[working-directory("web")]
+prod: _build-web
+    bun server/main.ts
 
-# Report who won the recorded games of a bot, such as `just results replays shuai`.
-results *args:
-    cargo run --quiet --release -p shuai-sim --example results -- {{ args }}
+# Run Rust targets with optional nextest flags.
+test-targets *args:
+    cargo nextest run --workspace --all-targets --status-level fail --final-status-level fail {{ args }}
 
-# Train the Shuai network, such as `just train imitate <replays> <output> 60`.
-train *args:
-    cargo run --quiet --release -p shuai-train -- {{ args }}
+# Run Rust doctests.
+test-docs:
+    cargo test --quiet --workspace --doc
 
-# Play the real bot against an idle bot on the production server.
-[env("RUST_LOG", "shuai=info")]
-live-match *args:
-    cargo run --example live_match -- {{ args }}
+# Test the lab and local Socket.IO server.
+[working-directory("web")]
+test-web: _build-wasm
+    bun test --only-failures
 
-# Capture attack-queue scenarios, or manage live accounts.
-probe *args:
-    cargo run -p shuai --example attack_probe -- {{ args }}
+# Build API docs and reject warnings.
+[env("RUSTDOCFLAGS", "-D warnings")]
+_gen-docs:
+    cargo doc --quiet --no-deps --workspace
+
+_fmt-rust *args:
+    cargo fmt --all {{ args }}
+
+_oxfmt *args:
+    bunx oxfmt@latest {{ args }}
+
+_just-fmt *args:
+    just --fmt {{ args }}
+
+_clippy *args:
+    cargo clippy --quiet --workspace --all-targets {{ args }} -- -D warnings
 
 [working-directory("web")]
-_dev-server: _sim-wasm
+_eslint *args:
+    bun run eslint . --max-warnings 0 {{ args }}
+
+[working-directory("web")]
+_stylelint *args:
+    bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0 {{ args }}
+
+[working-directory("web")]
+_typecheck-web:
+    bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings --output human
+
+[working-directory("web")]
+_typecheck-server:
+    bun run tsc -p tsconfig.server.json
+
+[working-directory("web")]
+_dev-server: _build-wasm
     bun --watch server/main.ts
 
 [working-directory("web")]
 _dev-web:
     bun run vite
 
-[env("RUSTFLAGS", "-C target-feature=+simd128")]
-_sim-wasm:
+[working-directory("web")]
+_build-web: _build-wasm
+    bun run vite build --logLevel warn
+
+_build-wasm:
     cargo build --quiet --release --target wasm32-unknown-unknown -p shuai-sim-wasm
-
-_fmt-rust *args:
-    cargo fmt --all {{ args }}
-
-_fmt-oxfmt *args:
-    bunx oxfmt@latest {{ args }}
-
-_fmt-just *args:
-    just --fmt {{ args }}
-
-# Play two external Socket.IO clients twice per map.
-duel first second folder seed pairs: _sim-wasm
-    bun web/server/duel.ts "{{ first }}" "{{ second }}" "{{ folder }}" "{{ seed }}" "{{ pairs }}"
-    just audit "{{ folder }}"
-
-# Compare captured live updates and public ladder results with the simulator.
-oracle:
-    cargo test -p shuai-sim --lib --test live
-    cargo run --quiet -p shuai-sim --example oracle
-
-# Verify the schedule, moves and outcomes of a finished duel.
-audit folder:
-    cargo run --quiet -p shuai-sim --example audit -- "{{ folder }}"
-
-# Check formatting, lints, types and CPU reference tests for `tt-shuai`.
-[working-directory("tt-shuai")]
-tt-check:
-    pixi run ruff format --check .
-    pixi run ruff check .
-    pixi run pyrefly check
-    pixi run pytest
-
-# Run Wormhole N300d device correctness and inference tests for `tt-shuai`.
-[working-directory("tt-shuai")]
-tt-test-device:
-    pixi run pytest -m device -v

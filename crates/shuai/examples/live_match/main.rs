@@ -7,7 +7,7 @@
 //! own.
 //!
 //! ```sh
-//! just live-match [matches] [--new-room]
+//! RUST_LOG=shuai=info cargo run --example live_match -- [matches] [--new-room]
 //! ```
 
 #[path = "../support/accounts.rs"]

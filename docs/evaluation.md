@@ -18,7 +18,7 @@ Run `pixi install` in `tt-shuai` on a two-chip N300d host or set `SHUAI_PYTHON` 
 
 ```sh
 out=$(mktemp -d)
-just train self-play 731 "$out/model.safetensors" 12
+cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
 ```
 
 Each round advances 512 games by 128 ticks. Search guides move selection. The curriculum moves from tactical positions to full maps. Only completed games with a winner enter the replay buffer. The trainer learns from these moves and discounted outcomes once it has at least 16 episodes. Report truncations and actual update counts. Frequent truncation reduces the supply of training labels. Equal round budgets can yield different amounts of learning.
@@ -31,9 +31,9 @@ For a fixed round budget, use the native TT optimizer and keep the checkpoint se
 
 ```sh
 export SHUAI_CHECKPOINT="$out/state.safetensors"
-just train self-play 731 "$out/model.safetensors" 12
+cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
 # After an interruption with a saved round:
-SHUAI_RESUME="$SHUAI_CHECKPOINT" just train self-play 731 "$out/model.safetensors" 12
+SHUAI_RESUME="$SHUAI_CHECKPOINT" cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
 unset SHUAI_CHECKPOINT
 ```
 
@@ -53,7 +53,7 @@ Choose the baseline and the change you want to test before running games. Compar
 
 ```sh
 p="$out/model.safetensors"
-REPLAYS="$out/dev" just arena "search:$p" "raw:$p" 20
+REPLAYS="$out/dev" cargo run --release --example arena -- "search:$p" "raw:$p" 20
 ```
 
 The arena starts at seed 0 and swaps seats after each game. Use an even count. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
@@ -75,10 +75,10 @@ Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/general
 cargo build --release --bin shuai
 export SHUAI_NETWORK="$out/model.safetensors"
 export SHUAI_POLICY=search
-just duel target/release/shuai scripts/human "$out/smoke" 3100000000 1
+bun web/server/duel.ts target/release/shuai scripts/human "$out/smoke" 3100000000 1
 ```
 
-`just duel` runs `just audit` automatically. To verify a saved run again, use `just audit "$out/smoke"`. The example seed is public. Exclude it from formal reports.
+The duel runner builds the simulator and audits the results automatically. To verify a saved run again, use `cargo run --example audit -- "$out/smoke"`. The example seed is public. Exclude it from formal reports.
 
 Both executables receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. The default port is 8080 for Human.exe. Other clients can use `DUEL_PORT=0` for a free port. The server assigns seats before arrival, disables built-in players and hides lab routes. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
 

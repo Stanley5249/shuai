@@ -21,11 +21,11 @@ Surrender kills the player and settles the game immediately. Leaving defers sett
 
 ## Evidence
 
-Run `just oracle` with curl and network access. Offline CI runs the local tests.
+Run `cargo test -p shuai-sim -- --include-ignored` with curl and network access. Offline CI runs the local tests.
 
 - [Rule tests](../crates/shuai-sim/src/tests.rs) compare combat with pairwise attrition and check both production schedules through turn 100. Equal full attacks on an empty tile leave it with the first mover at zero armies. A city taken on the tick from turn 49 to 50 receives both production increments.
 - [Live captures](../crates/shuai-sim/tests/live.rs) supply commands and expected player updates from 13 sessions. Compare each observed update after removing account and lobby fields. Three additional games have standings from the site's viewer. See [queue evidence](protocol/attack-queue.md).
-- [Public games](../crates/shuai-sim/examples/oracle.rs) pair nine downloads with winners and turn counts recorded separately from the ladder history. Compare every executed move in order, then the winner. In this sample the ladder count equals the exit turn for two exits and the simulator end plus one for seven captures. Check new samples separately before extending that convention.
+- [Public games](../crates/shuai-sim/tests/oracle.rs) pair nine downloads with winners and turn counts recorded separately from the ladder history. Compare every executed move in order, then the winner. In this sample the ladder count equals the exit turn for two exits and the simulator end plus one for seven captures. Check new samples separately before extending that convention.
 
 A `.gior` file omits rejected commands, network arrival times and per-player updates. It cannot establish fog or queue timing. Replaying a locally recorded game checks consistency only. Use live captures to resolve disagreements.
 

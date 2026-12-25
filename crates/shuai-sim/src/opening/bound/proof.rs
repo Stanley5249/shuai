@@ -1,4 +1,4 @@
-//! Why the tables of the bound miss no plan. Only `just prove` reads this.
+//! Why the tables of the bound miss no plan. Only Verus reads this.
 
 use super::super::proof::*;
 use super::*;

@@ -1,4 +1,4 @@
-//! What the planner promises, in the rules of the game. Only `just prove` reads this.
+//! What the planner promises, in the rules of the game. Only Verus reads this.
 //!
 //! [`is_best`] is the promise behind `Opening::is_optimal`. It only talks about armies on
 //! a grid, so it does not depend on how the planner works.

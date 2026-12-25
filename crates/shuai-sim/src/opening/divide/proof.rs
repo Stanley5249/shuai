@@ -1,5 +1,4 @@
-//! Why a plan without a turn to spare is a small game for each wave. Only `just prove`
-//! reads this.
+//! Why a plan without a turn to spare is a small game for each wave. Only Verus reads this.
 //!
 //! If the captures and the entered tiles of the last waves fill the round, then every turn
 //! enters a new tile ([`every_turn_enters`]). So no army waits, joins another one or walks

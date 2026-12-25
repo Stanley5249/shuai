@@ -75,7 +75,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: cargo test --locked --workspace --doc
 
-  # Runs `just prove`. docs/architecture.md lists what it shows.
+  # See docs/architecture.md for the opening planner proof.
   prove:
     timeout-minutes: 30
     runs-on: ubuntu-latest

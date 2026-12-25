@@ -24,7 +24,7 @@ The simulator in `crates/shuai-sim` follows the rules of generals.io. The lab is
 
 ```sh
 cd web && bun install && cd ..
-just serve
+just prod
 ```
 
 Open `http://127.0.0.1:8080` to play against `Shuai` with weights in `networks/shuai.safetensors`. The Lab separates live Play mode (official generals.io key bindings, turn counter in the top left) from Replay mode (timeline scrubber, step keys, and branching).
@@ -39,7 +39,7 @@ The address of the page starts the same game again, so you can bookmark it. Your
 To compare two Shuai checkpoints:
 
 ```sh
-just arena networks/a.safetensors networks/b.safetensors 200
+cargo run --release --example arena -- networks/a.safetensors networks/b.safetensors 200
 ```
 
 To test Shuai or an external bot (such as Human.exe) over Socket.IO, connect it to a room on the local server. A room named `shuai` starts a match against Shuai. Any other room waits for a second client. The Lab lists replays saved in `replays/`.
@@ -84,8 +84,8 @@ Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [T
 
 ```sh
 out=$(mktemp -d)
-just train self-play 731 "$out/model.safetensors" 12
-REPLAYS="$out/dev" just arena "search:$out/model.safetensors" "raw:$out/model.safetensors" 20
+cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
+REPLAYS="$out/dev" cargo run --release --example arena -- "search:$out/model.safetensors" "raw:$out/model.safetensors" 20
 ```
 
 The live client uses CPU inference by default. Set `SHUAI_BACKEND=tt` for one Wormhole chip. See [continuing training](docs/evaluation.md#continuing-training) before reusing a checkpoint.

@@ -1,7 +1,7 @@
 //! Plays two Shuai checkpoints against each other and reports who wins.
 //!
 //! ```text
-//! just arena networks/a.safetensors networks/b.safetensors [games]
+//! cargo run --release --example arena -- networks/a.safetensors networks/b.safetensors [games]
 //! ```
 //!
 //! Use `search:` for beam search or `hybrid:` to add tactics and the opening planner.
@@ -39,7 +39,7 @@ struct Entry {
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [first, second, options @ ..] = arguments.as_slice() else {
-        return Err("pass two weight files: just arena <first> <second> [games]".into());
+        return Err("pass two weight files: cargo run --release --example arena -- <first> <second> [games]".into());
     };
     let entries = [parse_entry(first)?, parse_entry(second)?];
     let games: u64 = options.first().map_or(Ok(200), |games| games.parse())?;

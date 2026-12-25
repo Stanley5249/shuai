@@ -1,4 +1,4 @@
-//! Why the planner's rules for waves miss no opening. Only `just prove` reads this.
+//! Why the planner's rules for waves miss no opening. Only Verus reads this.
 //!
 //! The rules here let an army divide in any way, so they allow every move of the real
 //! game. Every army carries the number of the wave that it left the general with. Where

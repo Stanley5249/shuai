@@ -13,7 +13,7 @@
 //! - `moves` turns waves into moves of the real game.
 //! - `replay` plays them once more, to check what they capture.
 //!
-//! `just prove` checks that `Opening::is_optimal` keeps its promise. `rules.rs` has the
+//! Verus checks that `Opening::is_optimal` keeps its promise. `rules.rs` has the
 //! promise, in the rules of the game.
 
 mod bound;

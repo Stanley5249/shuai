@@ -1,4 +1,4 @@
-//! Why no play is worth more than the bound. Only `just prove` reads this.
+//! Why no play is worth more than the bound. Only Verus reads this.
 //!
 //! [`spread`] turns the tiles that a wave still enters into trees, one move at a time. By
 //! [`forest_fits`], the tables are at least as good as any tree. [`climb`] then adds up the

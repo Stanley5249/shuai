@@ -8,7 +8,7 @@
 //! `accounts.db`. Most scenarios need two, and `three` needs three.
 //!
 //! ```sh
-//! just probe <out-dir> [scenario...]
+//! cargo run --example attack_probe -- <out-dir> [scenario...]
 //! ```
 //!
 //! Passing `check-accounts` instead of an output directory reports which registered
