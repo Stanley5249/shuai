@@ -458,7 +458,12 @@ fn add_front_gather_candidate(
                     0.0
                 };
                 let army = (view.armies[tile] - 1).clamp(0, 60) as f32 * 0.015;
-                context.goal_pot[tile] * 2.8 + front + army
+                let keep_rally = if context.last_move.is_some_and(|last| last.end == tile) {
+                    0.35
+                } else {
+                    0.0
+                };
+                context.goal_pot[tile] * 2.8 + front + army + keep_rally
             };
             score(a).total_cmp(&score(b))
         });
@@ -1046,20 +1051,24 @@ fn score_node(node: &BeamNode, context: &Context) -> f32 {
         0.0
     };
 
+    let path_gain = w[1] * (node.max_goal_pot - node.start_goal_pot)
+        + w[2] * context.goal_pot[node.tile]
+        + w[3] * f32::from(node.enemy_cities)
+        + w[4] * neutral_city_term
+        + w[5] * (f32::from(node.enemy_tiles) / 3.0)
+        + w[6] * (node.fog_enemy_exp / 3.0)
+        + w[7] * (node.enemy_army_wiped as f32 / 25.0)
+        + w[8] * empty_early
+        + w[9] * empty_late
+        + w[10] * empty_behind
+        + w[11] * ((node.gathered_army as f32).sqrt() / 4.0)
+        + w[12] * stack_ratio
+        + w[13] * (node.fog_reveal / 2.0);
+    // Rate-normalize cumulative multi-step gains so long low-value empty-tile snakes do not
+    // drown out sharper raids, city captures, or multi-branch army consolidation.
+    let horizon_scale = 1.0 + 0.16 * (depth - 1.0).max(0.0);
+    score += path_gain / horizon_scale;
     score += w[0] * (node.first_log_p / 3.0);
-    score += w[1] * (node.max_goal_pot - node.start_goal_pot);
-    score += w[2] * context.goal_pot[node.tile];
-    score += w[3] * f32::from(node.enemy_cities);
-    score += w[4] * neutral_city_term;
-    score += w[5] * (f32::from(node.enemy_tiles) / 3.0);
-    score += w[6] * (node.fog_enemy_exp / 3.0);
-    score += w[7] * (node.enemy_army_wiped as f32 / 25.0);
-    score += w[8] * empty_early;
-    score += w[9] * empty_late;
-    score += w[10] * empty_behind;
-    score += w[11] * ((node.gathered_army as f32).sqrt() / 4.0);
-    score += w[12] * stack_ratio;
-    score += w[13] * (node.fog_reveal / 2.0);
     score += w[14] * (node.exposure_penalty / 5.0);
     score += w[15] * (depth / 12.0);
     score += w[16] * f32::from(u8::from(node.continues_stack));

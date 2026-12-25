@@ -16,12 +16,12 @@ use shuai_net::{Network, SEARCH_WEIGHTS, SearchWeights, Shuai};
 use shuai_sim::prelude::{Bot, play, random_map};
 
 const TRAIN_SEED_BASE: u64 = 100_000;
-const MAX_TURNS: u32 = 1200;
-const POP_PAIRS: usize = 10;
+const MAX_TURNS: u32 = 800;
+const POP_PAIRS: usize = 8;
 const POOL_SIZE: usize = 6;
-const SIGMA_START: f32 = 1.6;
-const SIGMA_END: f32 = 0.6;
-const STEP_SIZE: f32 = 0.85;
+const SIGMA_START: f32 = 2.0;
+const SIGMA_END: f32 = 0.8;
+const STEP_SIZE: f32 = 1.6;
 
 pub fn tune(
     weights_path: &str,
