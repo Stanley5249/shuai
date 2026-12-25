@@ -386,6 +386,28 @@ mod tests {
     }
 
     #[test]
+    fn public_scores_distinguish_large_armies_and_land_under_fog() {
+        let setup = random_map(&[1, 2], 3);
+        let game = Game::new(&setup).unwrap();
+        let encode = |army, land| {
+            let mut view = game.view(0, false);
+            let enemy = view.scores.iter_mut().find(|s| s.player == 1).unwrap();
+            enemy.army = army;
+            enemy.land = land;
+            let observer = Observer::new(&view, Frame::new(setup.grid).unwrap()).unwrap();
+            let mut inputs = vec![0.0; TOKENS * INPUTS];
+            observer.encode(&mut inputs);
+            assert!(inputs.iter().all(|x| x.is_finite()));
+            inputs
+        };
+        let scores = [50, 1_000, 2_000, 4_000].map(|army| encode(army, 20));
+        for pair in scores.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+        assert_ne!(encode(4_000, 21), scores[3]);
+    }
+
+    #[test]
     fn the_actions_are_the_moves_that_the_game_accepts() {
         let setup = random_map(&[1, 2], 5);
         let mut game = Game::new(&setup).unwrap();

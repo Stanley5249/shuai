@@ -87,6 +87,12 @@ A `Bot` chooses at most one attack from each `View`. The arena and lab call it d
 
 `play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
 
+### Observation and action contract
+
+The encoder can use visible tiles, remembered observations, previous moves and public score history. Keep army and land totals for both players even when neither army is visible to the other. Hidden positions can supply training labels. Predictions about hidden tiles must depend only on the player view.
+
+An attack names a source tile, a cardinal direction and a full or half move. Pass is one action for the whole board. Transform directions with the map. Mask padding and illegal moves before choosing an action. Every legal attack must round-trip through the frame. Changing the board size or feature layout requires a matching encoder, model and checkpoint format on CPU and TT.
+
 ### Network
 
 ```text
