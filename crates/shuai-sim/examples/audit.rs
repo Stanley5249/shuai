@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let run: Run = serde_json::from_slice(&fs::read(folder.join("run.json"))?)?;
     let games = fs::read_to_string(folder.join("games.jsonl"))?;
     let mut ids = HashSet::new();
-    let (mut wins, mut losses, mut draws) = (0, 0, 0);
+    let (mut wins, mut losses, mut draws) = (0_u32, 0_u32, 0_u32);
     if run.seed < 1 << 31
         || run.pairs == 0
         || run.pairs.checked_mul(2) != Some(games.lines().count())
@@ -83,6 +83,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "Wins {wins}, losses {losses}, draws {draws}, map pairs {}",
         run.pairs
+    );
+    let games = f64::from(wins + losses + draws);
+    println!(
+        "Win rate {:.1}%, non-loss rate {:.1}%",
+        100.0 * f64::from(wins) / games,
+        100.0 * f64::from(wins + draws) / games
     );
     Ok(())
 }
