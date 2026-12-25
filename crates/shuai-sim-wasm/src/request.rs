@@ -297,7 +297,7 @@ fn think(
         .as_ref()
         .is_none_or(|cached| cached.player != player || cached.turn != turn);
     if needs_rebuild {
-        let mut bot = Shuai::new(Arc::clone(network));
+        let mut bot = Shuai::raw(Arc::clone(network));
         sandbox.show(player, &mut bot);
         *cache = Some(ThoughtCache {
             player,

@@ -14,10 +14,12 @@ pub trait Bot: Send {
     /// Decides the next move from what the player sees now.
     fn decide(&mut self, view: &View) -> Option<Attack>;
 
-    /// Remembers a turn that was played before, with the move that the player made.
-    ///
-    /// A game that goes on from a past turn shows its bots every turn up to there. A bot
-    /// whose decisions are slow can skip them here.
+    /// Rebuilds decision state before continuing a recorded game.
+    fn replay(&mut self, view: &View, played: Option<Attack>) {
+        self.watch(view, played);
+    }
+
+    /// Observes a turn without needing to make a decision, such as a missed live turn.
     fn watch(&mut self, view: &View, _played: Option<Attack>) {
         self.decide(view);
     }

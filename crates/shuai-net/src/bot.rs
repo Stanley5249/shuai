@@ -51,12 +51,8 @@ impl Shuai {
     #[must_use]
     pub fn raw(network: Arc<Network>) -> Self {
         Self {
-            network,
-            observer: None,
-            opening: None,
-            planned_opening: true,
-            strategy: strategy::Strategy::default(),
             hybrid: false,
+            ..Self::new(network)
         }
     }
 
@@ -71,6 +67,10 @@ impl Shuai {
     /// move that the player made, unless the game ends here.
     pub fn think(&mut self, view: &View) -> Option<Thoughts> {
         self.observe(view);
+        self.prediction(view)
+    }
+
+    fn prediction(&self, view: &View) -> Option<Thoughts> {
         let observer = self.observer.as_ref()?;
         let mut inputs = vec![0.0; TOKENS * INPUTS];
         observer.encode(&mut inputs);
@@ -116,15 +116,13 @@ impl Shuai {
             observer.moved(attack);
         }
     }
-}
 
-impl Bot for Shuai {
-    fn decide(&mut self, view: &View) -> Option<Attack> {
+    fn choose(&mut self, view: &View) -> Option<Attack> {
+        self.observe(view);
+        let observer = self.observer.as_ref()?;
         if self.hybrid {
             if let Some(attack) = tactical_move(view) {
-                self.observe(view);
                 self.opening = None;
-                self.moved(Some(attack));
                 return Some(attack);
             }
             if !self.planned_opening {
@@ -134,13 +132,9 @@ impl Bot for Shuai {
             if let Some(plan) = &mut self.opening {
                 match plan.step(view) {
                     OpeningStep::Move(attack) => {
-                        self.observe(view);
-                        self.moved(Some(attack));
                         return Some(attack);
                     }
                     OpeningStep::Wait => {
-                        self.observe(view);
-                        self.moved(None);
                         return None;
                     }
                     OpeningStep::Done => {
@@ -149,11 +143,10 @@ impl Bot for Shuai {
                 }
             }
         }
-        let thoughts = self.think(view)?;
-        let attack = if self.hybrid {
-            self.observer
-                .as_ref()
-                .and_then(|observer| self.strategy.decide(view, observer, Some(&thoughts)))
+        let thoughts = self.prediction(view)?;
+        if self.hybrid {
+            self.strategy
+                .decide(view, observer, Some(&thoughts))
                 .or_else(|| {
                     thoughts
                         .moves
@@ -164,9 +157,27 @@ impl Bot for Shuai {
                 })
         } else {
             thoughts.moves.first()?.0
-        };
+        }
+    }
+}
+
+impl Bot for Shuai {
+    fn decide(&mut self, view: &View) -> Option<Attack> {
+        let attack = self.choose(view);
         self.moved(attack);
         attack
+    }
+
+    fn replay(&mut self, view: &View, played: Option<Attack>) {
+        if !self.hybrid {
+            self.watch(view, played);
+            return;
+        }
+        if self.choose(view) != played {
+            self.opening = None;
+            self.strategy.reset();
+        }
+        self.moved(played);
     }
 
     fn watch(&mut self, view: &View, played: Option<Attack>) {
@@ -189,4 +200,44 @@ fn softmax(mut logits: Vec<f32>) -> Vec<f32> {
         *chance /= sum;
     }
     logits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Shape;
+    use shuai_sim::prelude::{Sandbox, random_map};
+
+    #[test]
+    fn branching_preserves_opening_and_later_moves() {
+        let shape = Shape {
+            width: 16,
+            layers: 1,
+            heads: 2,
+            hidden: 32,
+        };
+        let network = Network::random(shape, &mut fastrand::Rng::with_seed(0));
+        let mut roster = Roster::default();
+        Shuai::join(&mut roster, Arc::new(network));
+        let mut lab = Sandbox::new(
+            "branch".into(),
+            random_map(&[1, 2], 7),
+            vec!["Shuai".into(), "Idle".into()],
+            vec![Some("shuai".into()), None],
+            Arc::new(roster),
+        )
+        .unwrap();
+        for _ in 0..80 {
+            lab.tick();
+        }
+        let original = lab.record();
+        for turn in [10, 65] {
+            lab.seek(turn);
+            lab.branch();
+            for _ in turn..80 {
+                lab.tick();
+            }
+            assert_eq!(lab.record().moves, original.moves, "branch at {turn}");
+        }
+    }
 }

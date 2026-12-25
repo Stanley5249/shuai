@@ -276,7 +276,7 @@ fn show(replay: &Replay, end: u32, player: usize, bot: &mut dyn Bot) {
             end: step.end,
             half: step.half,
         });
-        bot.watch(&playback.game().view(player, false), attack);
+        bot.replay(&playback.game().view(player, false), attack);
         playback.tick();
     }
 }
