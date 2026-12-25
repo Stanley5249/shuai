@@ -155,13 +155,34 @@ fn view(game: &GameState) -> Option<View> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use shuai_sim::bot::{self, Fighter};
-    use shuai_sim::prelude::{Game, Updates, random_map};
+    use shuai_sim::prelude::{Attack, Game, Updates, random_map};
     use tokio_util::sync::CancellationToken;
 
     use super::*;
     use crate::session::SurrenderOnce;
     use crate::test_support::{FakeServer, game_start_data};
+
+    fn mover(view: &View) -> Option<Attack> {
+        let me = Terrain::Player(u8::try_from(view.player).unwrap());
+        (0..view.grid.size())
+            .filter(|&tile| view.terrain[tile] == me && view.armies[tile] > 1)
+            .max_by_key(|&tile| view.armies[tile])
+            .and_then(|start| {
+                view.grid
+                    .neighbors(start)
+                    .find(|&end| {
+                        !matches!(
+                            view.terrain[end],
+                            Terrain::Mountain | Terrain::Fog | Terrain::FogObstacle
+                        )
+                    })
+                    .map(|end| Attack {
+                        start,
+                        end,
+                        half: false,
+                    })
+            })
+    }
 
     /// A 2x2 map, with a general on tile 0 that has armies to move.
     fn update(turn: usize, attack_index: usize) -> Value {
@@ -197,10 +218,7 @@ mod tests {
             server.send(&json!(["game_won"]));
             server.send(&json!(["game_over"]));
         };
-        let (result, ()) = tokio::join!(
-            play_whole_match(context, Box::new(Fighter::default())),
-            script
-        );
+        let (result, ()) = tokio::join!(play_whole_match(context, Box::new(mover)), script);
         result.unwrap();
         tx.leave_game().await.unwrap();
         server.expect("leave_game").await;
@@ -210,7 +228,7 @@ mod tests {
     #[test]
     fn a_bot_sees_what_the_simulator_shows() {
         let mut game = Game::new(&random_map(&[0, 1], 1)).unwrap();
-        let mut bots = [0, 1].map(|_| Box::new(bot::expander) as Box<dyn Bot>);
+        let mut bots = [0, 1].map(|_| Box::new(mover) as Box<dyn Bot>);
         let mut updates = Updates::default();
         let mut state = GameState::default();
         (state.start(Box::new(serde_json::from_value(game_start_data()).unwrap()))).unwrap();
@@ -250,7 +268,7 @@ mod tests {
             let mut start = game_start_data();
             start[field] = value;
             let start = Box::new(serde_json::from_value(start).unwrap());
-            let played = play(start, &mut rx, &tx, Box::new(Fighter::default())).await;
+            let played = play(start, &mut rx, &tx, Box::new(mover)).await;
             assert!(matches!(played, Err(MatchError::Abandon(_))), "{field}");
         }
     }

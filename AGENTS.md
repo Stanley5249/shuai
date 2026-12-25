@@ -20,9 +20,9 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `GENERALS_IO_QUEUE=1v1` queues for the ladder of the bot server instead. The [official FAQ](https://dev.generals.io/faq) allows bots only there, under a username that starts with `[Bot]`.
 
-`GENERALS_IO_BOT=fighter` plays whole matches instead of openings. `GENERALS_IO_BOT=shuai` does so with the network in the file that `SHUAI_NETWORK` names.
+`SHUAI_NETWORK=<path>` sets the weights file for `Shuai` (defaults to `networks/shuai.safetensors`).
 
-`just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try the real bot there instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM` to `idle`, `expander` or `fighter`, which names its opponent.
+`just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try a bot there over Socket.IO instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM=shuai` (or a shared room name for two external bots).
 
 `just arena <bot> <bot> [games]` compares two simulated bots and prints lab addresses for the games that the first did not win. `SHUAI_NETWORK` adds the bot `shuai`. `just results <folder> <player>` counts the wins in a folder of replays.
 

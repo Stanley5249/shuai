@@ -1,7 +1,6 @@
 use std::fmt;
 
-use super::{Bot, Fighter, expander};
-use crate::view::View;
+use super::Bot;
 
 type Create = Box<dyn Fn() -> Box<dyn Bot> + Send + Sync>;
 
@@ -12,11 +11,13 @@ type Create = Box<dyn Fn() -> Box<dyn Bot> + Send + Sync>;
 ///
 /// let mut roster = Roster::default();
 /// roster.add("lazy", || Box::new(|_: &View| None));
-/// let mut bots = ["lazy", "expander"].map(|name| roster.create(name).unwrap());
-/// let game = play(&random_map(&[1, 2], 7), &mut bots, 2000)?;
-/// assert_eq!(game.winning_team(), Some(2));
+/// roster.add("still", || Box::new(|_: &View| None));
+/// let mut bots = ["lazy", "still"].map(|name| roster.create(name).unwrap());
+/// let game = play(&random_map(&[1, 2], 7), &mut bots, 10)?;
+/// assert_eq!(game.turn(), 10);
 /// # Ok::<(), SetupError>(())
 /// ```
+#[derive(Default)]
 pub struct Roster {
     bots: Vec<(String, Create)>,
 }
@@ -43,17 +44,6 @@ impl Roster {
     pub fn create(&self, name: &str) -> Option<Box<dyn Bot>> {
         let (_, create) = self.bots.iter().find(|(other, _)| other == name)?;
         Some(create())
-    }
-}
-
-impl Default for Roster {
-    /// Offers the bots of this crate.
-    fn default() -> Self {
-        let mut roster = Self { bots: Vec::new() };
-        roster.add("idle", || Box::new(|_: &View| None));
-        roster.add("expander", || Box::new(expander));
-        roster.add("fighter", || Box::new(Fighter::default()));
-        roster
     }
 }
 

@@ -290,7 +290,50 @@ fn create_bot(roster: &Roster, name: Option<&str>) -> Result<Option<Box<dyn Bot>
 mod tests {
     use super::*;
     use crate::generate::random_map;
-    use crate::view::View;
+    use crate::view::{Terrain, View};
+
+    /// Stateful test bot whose next move depends on how many turns it has watched.
+    struct StatefulMover {
+        seen: usize,
+    }
+
+    impl Bot for StatefulMover {
+        fn decide(&mut self, view: &View) -> Option<Attack> {
+            let step = self.seen;
+            self.seen += 1;
+            let me = Terrain::Player(u8::try_from(view.player).unwrap());
+            let mut candidates = Vec::new();
+            for start in 0..view.grid.size() {
+                if view.terrain[start] != me || view.armies[start] < 2 {
+                    continue;
+                }
+                for end in view.grid.neighbors(start) {
+                    if !matches!(
+                        view.terrain[end],
+                        Terrain::Mountain | Terrain::Fog | Terrain::FogObstacle
+                    ) {
+                        candidates.push(Attack {
+                            start,
+                            end,
+                            half: false,
+                        });
+                    }
+                }
+            }
+            (!candidates.is_empty()).then(|| candidates[step % candidates.len()])
+        }
+
+        fn watch(&mut self, _view: &View, _played: Option<Attack>) {
+            self.seen += 1;
+        }
+    }
+
+    fn test_roster() -> Arc<Roster> {
+        let mut roster = Roster::default();
+        roster.add("idle", || Box::new(|_: &View| None));
+        roster.add("mover", || Box::new(StatefulMover { seen: 0 }));
+        Arc::new(roster)
+    }
 
     fn sandbox(players: [Option<&str>; 2]) -> Sandbox {
         let players = players.map(|bot| bot.map(str::to_owned));
@@ -300,7 +343,7 @@ mod tests {
             random_map(&[1, 2], 0),
             names,
             players.to_vec(),
-            Arc::default(),
+            test_roster(),
         )
         .unwrap()
     }
@@ -325,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_branch_repeats_the_game_until_someone_acts_otherwise() {
-        let players = [Some("fighter"), Some("expander")];
+        let players = [Some("mover"), Some("mover")];
         let whole = play_until(&mut self::sandbox(players), 130);
         let mut sandbox = sandbox(players);
         let boards = play_until(&mut sandbox, 120);
@@ -353,7 +396,7 @@ mod tests {
 
     #[test]
     fn a_bot_keeps_its_memory_when_a_person_plays_against_it() {
-        let players = [Some("fighter"), None];
+        let players = [Some("mover"), None];
         let whole = play_until(&mut sandbox(players), 160);
         let mut sandbox = sandbox(players);
         play_until(&mut sandbox, 100);
@@ -364,7 +407,7 @@ mod tests {
 
     #[test]
     fn commands_need_the_last_turn() {
-        let mut sandbox = sandbox([None, Some("expander")]);
+        let mut sandbox = sandbox([None, Some("mover")]);
         play_until(&mut sandbox, 40);
         sandbox.seek(20);
         assert_eq!(sandbox.command(0).err(), Some(SandboxError::Past(20)));
@@ -387,10 +430,10 @@ mod tests {
 
     #[test]
     fn a_surrender_stays_the_last_thing_in_a_recording() {
-        let mut sandbox = sandbox([None, Some("expander")]);
+        let mut sandbox = sandbox([None, Some("mover")]);
         play_until(&mut sandbox, 40);
         sandbox.command(0).unwrap().surrender(0);
-        let mut opened = Sandbox::open(&sandbox.record(), Arc::default());
+        let mut opened = Sandbox::open(&sandbox.record(), test_roster());
         assert_eq!(opened.end(), 40);
         for sandbox in [&mut sandbox, &mut opened] {
             sandbox.seek(39);
@@ -412,7 +455,7 @@ mod tests {
         let start = |players: Vec<Option<String>>| {
             let names = vec!["A".to_owned(), "B".to_owned()];
             let map = random_map(&[1, 2], 3);
-            Sandbox::new(String::new(), map, names, players, Arc::default()).err()
+            Sandbox::new(String::new(), map, names, players, test_roster()).err()
         };
         let mismatch = SandboxError::Players {
             generals: 2,

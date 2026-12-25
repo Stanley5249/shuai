@@ -3,7 +3,7 @@
 //! ```text
 //! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
 //! shuai-train practice <weights> <output> [minutes]
-//! shuai-train compare <weights> <weights or a bot of the simulator>
+//! shuai-train compare <first weights> <second weights>
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.

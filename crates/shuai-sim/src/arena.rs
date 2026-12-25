@@ -38,19 +38,65 @@ pub fn take_turn<'a, 'b: 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bot::expander;
+    use crate::game::Attack;
     use crate::generate::random_map;
     use crate::replay::Replay;
-    use crate::view::View;
+    use crate::view::{Terrain, View};
+
+    /// Tiny test mover that marches its largest army toward the nearest unowned tile.
+    fn mover(view: &View) -> Option<Attack> {
+        let me = Terrain::Player(u8::try_from(view.player).unwrap());
+        let start = (0..view.grid.size())
+            .filter(|&tile| view.terrain[tile] == me && view.armies[tile] > 1)
+            .max_by_key(|&tile| view.armies[tile])?;
+        let army = view.armies[start];
+        let mut first_step = vec![None; view.grid.size()];
+        let mut queue = std::collections::VecDeque::new();
+        for next in view.grid.neighbors(start) {
+            if matches!(
+                view.terrain[next],
+                Terrain::Mountain | Terrain::Fog | Terrain::FogObstacle
+            ) {
+                continue;
+            }
+            first_step[next] = Some(next);
+            queue.push_back(next);
+        }
+        while let Some(tile) = queue.pop_front() {
+            let terrain = view.terrain[tile];
+            let can_take = terrain != me && army > view.armies[tile] + 1;
+            if can_take && (!view.cities.contains(&tile) || army > view.armies[tile] + 10) {
+                return Some(Attack {
+                    start,
+                    end: first_step[tile]?,
+                    half: false,
+                });
+            }
+            for next in view.grid.neighbors(tile) {
+                if first_step[next].is_some()
+                    || next == start
+                    || matches!(
+                        view.terrain[next],
+                        Terrain::Mountain | Terrain::Fog | Terrain::FogObstacle
+                    )
+                {
+                    continue;
+                }
+                first_step[next] = first_step[tile];
+                queue.push_back(next);
+            }
+        }
+        None
+    }
 
     #[test]
-    fn an_expander_beats_an_idle_player_and_its_replay_repeats_the_game() {
+    fn a_mover_beats_an_idle_player_and_its_replay_repeats_the_game() {
         let setup = random_map(&[0, 1], 7);
-        let mut bots: [Box<dyn Bot>; 2] = [Box::new(expander), Box::new(|_: &View| None)];
+        let mut bots: [Box<dyn Bot>; 2] = [Box::new(mover), Box::new(|_: &View| None)];
         let game = play(&setup, &mut bots, 2000).unwrap();
         assert_eq!(game.winning_team(), Some(0));
 
-        let names = vec!["expander".to_owned(), "idle".to_owned()];
+        let names = vec!["mover".to_owned(), "idle".to_owned()];
         let file = Replay::record("test".to_owned(), names, setup, &game).encode();
         let replay = Replay::decode(&file).unwrap();
         let replayed = replay.finish().view(0, true);

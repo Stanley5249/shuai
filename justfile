@@ -77,7 +77,7 @@ serve: _sim-wasm
 [parallel]
 dev: _dev-server _dev-web
 
-# Compare two bots, such as `just arena fighter expander 200`. `SHUAI_NETWORK` adds `shuai`.
+# Compare two Shuai checkpoints, such as `just arena networks/a.safetensors networks/b.safetensors 200`.
 arena *args:
     cargo run --quiet --release -p shuai-net --example arena -- {{ args }}
 
@@ -106,6 +106,7 @@ _dev-server: _sim-wasm
 _dev-web:
     bun run vite
 
+[env("RUSTFLAGS", "-C target-feature=+simd128")]
 _sim-wasm:
     cargo build --quiet --release --target wasm32-unknown-unknown -p shuai-sim-wasm
 

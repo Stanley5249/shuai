@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { io } from "socket.io-client";
@@ -8,16 +8,57 @@ import type { ClientEvents, ServerEvents } from "./protocol.ts";
 import { serve } from "./serve.ts";
 
 let server: Awaited<ReturnType<typeof serve>>;
-let replays: string;
+let workDir: string;
+
+/** Builds a minimal valid safetensors file for Shuai (width=4, layers=1, heads=1, hidden=4). */
+function tinyNetwork(): Uint8Array {
+  const [width, layers, heads, hidden] = [4, 1, 1, 4];
+  const [tokens, inputs, outputs] = [64, 320, 96];
+  const matrices: [string, [number, number]][] = [
+    ["embed", [inputs, width]],
+    ["place", [tokens, width]],
+    ["0.attend", [width, 3 * width]],
+    ["0.join", [width, width]],
+    ["0.widen", [width, hidden]],
+    ["0.narrow", [hidden, width]],
+    ["answer", [width, outputs]],
+  ];
+  const header: Record<string, unknown> = {
+    __metadata__: {
+      width: String(width),
+      layers: String(layers),
+      heads: String(heads),
+      hidden: String(hidden),
+    },
+  };
+  let offset = 0;
+  for (const [name, shape] of matrices) {
+    const bytes = shape[0] * shape[1] * 4;
+    header[name] = { dtype: "F32", shape, data_offsets: [offset, offset + bytes] };
+    offset += bytes;
+  }
+  const headerBytes = new TextEncoder().encode(JSON.stringify(header));
+  const file = new Uint8Array(8 + headerBytes.length + offset);
+  new DataView(file.buffer).setBigUint64(0, BigInt(headerBytes.length), true);
+  file.set(headerBytes, 8);
+  return file;
+}
 
 beforeAll(async () => {
-  replays = await mkdtemp(join(tmpdir(), "shuai-replays-"));
-  server = await serve({ port: 0, replays, timing: { preGame: 5, turn: 5 } });
+  workDir = await mkdtemp(join(tmpdir(), "shuai-replays-"));
+  const network = join(workDir, "tiny.safetensors");
+  await writeFile(network, tinyNetwork());
+  server = await serve({
+    port: 0,
+    replays: join(workDir, "replays"),
+    network,
+    timing: { preGame: 5, turn: 5 },
+  });
 });
 
 afterAll(async () => {
   await server.stop();
-  await rm(replays, { recursive: true });
+  await rm(workDir, { recursive: true });
 });
 
 /** A client that records what it receives, so a test can wait for any of it. */
@@ -87,13 +128,13 @@ test("two clients play, and the server keeps the replay", async () => {
   expect((await file.bytes()).length).toBeGreaterThan(0);
 });
 
-test("a room named after a bot needs one client, and can be joined again", async () => {
+test("a room named after shuai needs one client, and can be joined again", async () => {
   const player = new Player("alone");
   for (let match = 0; match < 2; match++) {
-    await player.join("expander", 1);
+    await player.join("shuai", 1);
     const [start] = await player.next("game_start");
-    expect(start.usernames).toEqual(["alone", "expander"]);
-    await player.next("game_update", ({ scores }) => scores.some(({ tiles }) => tiles > 1));
+    expect(start.usernames).toEqual(["alone", "shuai"]);
+    await player.next("game_update", ({ turn }) => turn >= 4);
     player.socket.emit("leave_game");
     const username = await new Promise((resolve) => {
       player.socket.emit("get_username", "id of alone", resolve);

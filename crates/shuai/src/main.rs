@@ -3,7 +3,6 @@ use std::sync::Arc;
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
 use shuai_net::{Network, Shuai};
-use shuai_sim::prelude::Roster;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt::format::FmtSpan};
 use url::Url;
@@ -11,6 +10,7 @@ use url::Url;
 const LIVE_ENDPOINT: &str = "https://ws.generals.io";
 /// The official server that lets bots play the ladder.
 const BOT_ENDPOINT: &str = "https://botws.generals.io";
+const DEFAULT_NETWORK: &str = "networks/shuai.safetensors";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -45,15 +45,7 @@ async fn main() -> Result<()> {
         .into_diagnostic()
         .wrap_err("GENERALS_IO_USER_ID not set")?;
 
-    let roster = roster()?;
-    // Without a bot, it only plays openings.
-    let bot = std::env::var("GENERALS_IO_BOT").ok();
-    if let Some(name) = &bot
-        && roster.create(name).is_none()
-    {
-        return Err(miette!("GENERALS_IO_BOT is not one of {roster:?}"));
-    }
-
+    let network = load_network()?;
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
 
@@ -64,28 +56,17 @@ async fn main() -> Result<()> {
     } else if let Ok(room_id) = std::env::var("GENERALS_IO_ROOM") {
         session = session.with_queue_mode(QueueMode::FixedPrivate(room_id));
     }
-    let Some(name) = bot else {
-        return session.run(play_opening).await;
-    };
     session
         .run(async |context: MatchContext<'_>| {
-            let bot = roster.create(&name).expect("the name was checked");
-            play_whole_match(context, bot).await
+            play_whole_match(context, Box::new(Shuai::new(Arc::clone(&network)))).await
         })
         .await
 }
 
-/// Returns the bots of the simulator, and `shuai` if `SHUAI_NETWORK` names its file.
-fn roster() -> Result<Roster> {
-    let mut roster = Roster::default();
-    if let Ok(path) = std::env::var("SHUAI_NETWORK") {
-        let file = std::fs::read(&path)
-            .into_diagnostic()
-            .wrap_err_with(|| format!("SHUAI_NETWORK cannot be read from {path}"))?;
-        Shuai::join(
-            &mut roster,
-            Arc::new(Network::decode(&file).into_diagnostic()?),
-        );
-    }
-    Ok(roster)
+fn load_network() -> Result<Arc<Network>> {
+    let path = std::env::var("SHUAI_NETWORK").unwrap_or_else(|_| DEFAULT_NETWORK.to_owned());
+    let file = std::fs::read(&path)
+        .into_diagnostic()
+        .wrap_err_with(|| format!("SHUAI_NETWORK cannot be read from {path}"))?;
+    Ok(Arc::new(Network::decode(&file).into_diagnostic()?))
 }

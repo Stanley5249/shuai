@@ -23,17 +23,16 @@ struct Played {
     land: usize,
 }
 
-/// Plays an opening against the bot named `enemy`. An update or attack takes as long as
+/// Plays an opening against `enemy`. An update or attack takes as long as
 /// `down` or `up` says for the turn it is sent on, and never overtakes the one before it.
 fn play(
     setup: &Setup,
     opening: &Opening,
-    enemy: &str,
+    mut enemy: impl Bot,
     mut down: impl FnMut(usize) -> u32,
     mut up: impl FnMut(usize) -> u32,
 ) -> Played {
     let mut game = Game::new(setup).unwrap();
-    let mut enemy = Roster::default().create(enemy).unwrap();
     let mut execution = Execution::new(&opening.moves);
     let mut end = None;
     let mut land = 0;
@@ -144,7 +143,7 @@ fn one_late_update_delays_no_move_with_one_before_it() {
         };
         for late_turn in 1..ROUND {
             let down = |turn| USUAL + if turn == late_turn { 600 } else { 0 };
-            let played = play(&setup, &opening, "idle", down, |_| USUAL);
+            let played = play(&setup, &opening, |_: &View| None, down, |_| USUAL);
             let late = ticks_late(&opening, &played);
             let is_start = opening.moves.iter().any(|next| next.turn == late_turn);
             if !is_start || follows(late_turn) {
@@ -173,7 +172,7 @@ fn a_burst_of_old_updates_does_not_stop_the_plan() {
                 Some(since @ 0..6) => USUAL + (6 - u32::try_from(since).unwrap()) * TICK,
                 _ => USUAL,
             };
-            let played = play(&setup, &opening, "idle", delay, delay);
+            let played = play(&setup, &opening, |_: &View| None, delay, delay);
             ticks_late(&opening, &played);
         }
     }
@@ -188,7 +187,7 @@ fn moves_run_once_and_in_order_over_a_jittery_connection() {
             let played = play(
                 &setup,
                 &opening,
-                "idle",
+                |_: &View| None,
                 |_| USUAL + random.u32(0..800),
                 |_| USUAL + other.u32(0..800),
             );
@@ -205,10 +204,32 @@ fn an_enemy_next_door_stops_the_plan_without_a_replay() {
     for (seed, (mut setup, opening)) in (0..).zip(plans()) {
         let mut random = Rng::with_seed(seed);
         setup.generals[1] = opening.moves[3].end;
+        let attacker = |view: &View| {
+            let me = Terrain::Player(u8::try_from(view.player).unwrap());
+            (0..view.grid.size())
+                .filter(|&tile| view.terrain[tile] == me && view.armies[tile] > 1)
+                .max_by_key(|&tile| view.armies[tile])
+                .and_then(|start| {
+                    view.grid
+                        .neighbors(start)
+                        .find(|&end| {
+                            !matches!(
+                                view.terrain[end],
+                                Terrain::Mountain | Terrain::Fog | Terrain::FogObstacle
+                            ) && view.terrain[end] != me
+                                && !view.cities.contains(&end)
+                        })
+                        .map(|end| Attack {
+                            start,
+                            end,
+                            half: false,
+                        })
+                })
+        };
         let played = play(
             &setup,
             &opening,
-            "expander",
+            attacker,
             |_| USUAL + random.u32(0..400),
             |_| USUAL,
         );

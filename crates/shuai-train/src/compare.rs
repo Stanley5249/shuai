@@ -2,7 +2,6 @@ use std::error::Error;
 
 use fastrand::Rng;
 use rayon::prelude::*;
-use shuai_net::Network;
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
@@ -12,13 +11,6 @@ use crate::loss::logits;
 use crate::seat::Seat;
 
 const MOST_TURNS: u32 = 1500;
-
-/// Who plays one side of all games.
-pub enum Side<'a> {
-    Weights(&'a [f32]),
-    /// A bot of the simulator.
-    Bot(&'a str),
-}
 
 /// Games that ended for the first side.
 #[derive(Debug, Default, Clone, Copy)]
@@ -41,36 +33,27 @@ struct Match {
     /// Which player each side is.
     players: [usize; 2],
     seats: [Seat; 2],
-    bots: [Option<Box<dyn Bot>>; 2],
 }
 
 impl Match {
-    /// Lets the bots decide, then plays the turn.
+    /// Plays the turn and updates both seats.
     fn finish_turn(&mut self) {
-        let game = &mut self.game;
-        if game.winning_team().is_some() {
+        if self.game.winning_team().is_some() {
             return;
         }
-        for (bot, &player) in self.bots.iter_mut().zip(&self.players) {
-            if let Some(bot) = bot {
-                let attack = bot.decide(&game.view(player, false));
-                push(game, player, attack);
-            }
-        }
-        game.tick();
+        self.game.tick();
         for seat in &mut self.seats {
-            seat.update(game);
+            seat.update(&self.game);
         }
     }
 }
 
-/// Plays [`BOARDS`] games. Each map is used twice, with swapped sides.
+/// Plays [`BOARDS`] games between two weight sets. Each map is used twice, with swapped sides.
 pub fn play_all(
     device: &mut Device,
-    sides: [&Side<'_>; 2],
+    sides: [&[f32]; 2],
     seed: u64,
 ) -> Result<Tally, Box<dyn Error>> {
-    let roster = Roster::default();
     let mut matches: Vec<Match> = (0..BOARDS)
         .map(|number| {
             let setup = random_map(&[1, 2], seed + number as u64 / 2);
@@ -78,33 +61,19 @@ pub fn play_all(
             let players = [number % 2, 1 - number % 2];
             let mut rng = Rng::with_seed(number as u64);
             let seats = players.map(|player| Seat::new(&game, player, &mut rng));
-            let bots = sides.map(|side| match side {
-                Side::Bot(name) => roster.create(name),
-                Side::Weights(_) => None,
-            });
             Match {
                 game,
                 players,
                 seats,
-                bots,
             }
         })
         .collect();
-    let networks = sides
-        .iter()
-        .filter(|side| matches!(side, Side::Weights(_)))
-        .count();
-    for turn in 0..MOST_TURNS {
+    for _ in 0..MOST_TURNS {
         if matches.iter().all(|one| one.game.winning_team().is_some()) {
             break;
         }
-        for (index, side) in sides.iter().enumerate() {
-            let Side::Weights(weights) = side else {
-                continue;
-            };
-            if networks == 2 || turn == 0 {
-                device.load(weights)?;
-            }
+        for (index, weights) in sides.iter().enumerate() {
+            device.load(weights)?;
             let seats: Vec<&Seat> = matches.iter().map(|one| &one.seats[index]).collect();
             (seats.par_iter())
                 .zip(device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
@@ -149,22 +118,15 @@ fn decide(seat: &Seat, outputs: &[Bf16]) -> Option<Attack> {
     seat.observer.frame().attack(actions[best].into())
 }
 
-/// Compares saved weights with others, or with a bot of the simulator.
+/// Compares two saved weight files on the device.
 pub fn compare(python: &str, first: &str, second: &str) -> Result<(), Box<dyn Error>> {
     let network = load(first)?;
-    let other: Option<Network> = if Roster::default().create(second).is_some() {
-        None
-    } else {
-        Some(load(second)?)
-    };
-    let opponent = match &other {
-        Some(other) if other.shape() == network.shape() => Side::Weights(other.weights()),
-        Some(_) => return Err("the networks have different shapes".into()),
-        None => Side::Bot(second),
-    };
+    let other = load(second)?;
+    if other.shape() != network.shape() {
+        return Err("the networks have different shapes".into());
+    }
     let mut device = Device::start(python, network.shape(), network.weights())?;
-    let sides = [&Side::Weights(network.weights()), &opponent];
-    let tally = play_all(&mut device, sides, 1_000_000)?;
+    let tally = play_all(&mut device, [network.weights(), other.weights()], 1_000_000)?;
     println!(
         "{first} {} - {} {second}, {} open",
         tally.won, tally.lost, tally.open

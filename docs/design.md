@@ -86,13 +86,9 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 
 ## Bots
 
-A `Bot` decides one move from each `View`, so it plays the same in the arena, in the lab and through `play_whole_match`. A `Roster` offers bots by name. `Bot::watch` shows a bot a past turn, so that a branch or a skipped turn costs no decision.
+A `Bot` decides one move from each `View`, so it plays the same in the arena, in the lab and through `play_whole_match`. A `Roster` starts empty and lets each program register bots by name; Shuai itself only registers `shuai`. External bots (such as Human.exe or Average Joe) connect over Socket.IO to the local server or implement `Bot` outside this repository. `Bot::watch` shows a bot a past turn, so that a branch or a skipped turn costs no decision.
 
 `play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
-
-## Fighter
-
-The fighter follows fixed rules. Its `Memory` keeps what the fog hides again and guesses where the opponent's general is. After the planned opening, every round of 50 turns collects one army, pushes it toward that guess and spends the other moves on land. Defense comes first.
 
 ## Network
 

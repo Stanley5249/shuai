@@ -3,16 +3,8 @@
 use crate::game::Attack;
 use crate::view::View;
 
-mod expander;
-mod fighter;
-mod memory;
 mod roster;
 
-#[cfg(test)]
-mod tests;
-
-pub use expander::expander;
-pub use fighter::Fighter;
 pub use roster::Roster;
 
 /// Plays one player of a simulated game.
