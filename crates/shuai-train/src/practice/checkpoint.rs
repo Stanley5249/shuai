@@ -369,7 +369,7 @@ mod tests {
                     .and_then(|i| seat.observer.frame().attack(i));
                 table.moves[player].push(action);
                 table.policies[player].push(PolicyTarget {
-                    entries: vec![(action, 255)],
+                    entries: vec![(action, 127)],
                 });
                 seat.observer.moved(action);
                 push(&mut table.game, player, action);

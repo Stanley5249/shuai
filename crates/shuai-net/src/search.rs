@@ -74,9 +74,9 @@ impl Default for SearchConfig {
             simulations: 64,
             batch_size: 8,
             c_puct: 1.35,
-            root_width: 14,
-            child_width: 8,
-            static_eval_weight: 0.15,
+            root_width: 10,
+            child_width: 5,
+            static_eval_weight: 0.25,
         }
     }
 }
@@ -101,6 +101,7 @@ pub struct SelfPlayCandidate {
 const DEPTH: usize = 12;
 const BEAM_WIDTH: usize = 36;
 const MAX_DEFEND_DIST: usize = 8;
+const MACRO_HORIZON: usize = 8;
 const VIRTUAL_LOSS: f32 = 0.25;
 const FPU_REDUCTION: f32 = 0.05;
 const INF: usize = usize::MAX / 4;
@@ -160,6 +161,9 @@ struct SearchScratch {
     kept: Vec<BeamNode>,
     per_tile: Vec<u8>,
     per_first: Vec<u8>,
+    front_gather: Option<BeamNode>,
+    city_gather: Option<BeamNode>,
+    home_gather: Option<BeamNode>,
     gt_depth: Vec<usize>,
     gt_parent: Vec<usize>,
     gt_selected: Vec<bool>,
@@ -222,7 +226,7 @@ struct Context {
     weights: SearchWeights,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "compact tactical flags for a beam search state"
@@ -235,6 +239,8 @@ struct BeamNode {
     start_army: i32,
     visited: [u16; DEPTH + 1],
     len: u8,
+    /// Optional explicit multi-branch plan (for gather trees + city captures).
+    macro_plan: Option<Vec<Attack>>,
     first_log_p: f32,
     killed_general: bool,
     saved_home: bool,
@@ -269,6 +275,9 @@ impl BeamNode {
     }
 
     fn plan_steps(&self, max_steps: usize) -> Vec<Attack> {
+        if let Some(plan) = &self.macro_plan {
+            return plan.iter().copied().take(max_steps).collect();
+        }
         let steps = self.depth().min(max_steps);
         let mut out = Vec::with_capacity(steps);
         for index in 0..steps {
@@ -350,6 +359,7 @@ pub fn static_board_eval(view: &View, observer: &Observer, goal_pot: &[f32]) -> 
     let mut max_stack = 0_i32;
     let mut weighted_pot = 0.0_f32;
     let mut mobile_sum = 0.0_f32;
+    let mut exposed_army = 0.0_f32;
     for tile in 0..view.grid.size() {
         if view.terrain[tile] == me && view.armies[tile] > 1 {
             let mobile = view.armies[tile] - 1;
@@ -360,6 +370,14 @@ pub fn static_board_eval(view: &View, observer: &Observer, goal_pot: &[f32]) -> 
                 weighted_pot += mobile as f32 * pot;
                 mobile_sum += mobile as f32;
             }
+            if mobile >= 4
+                && view
+                    .grid
+                    .neighbors(tile)
+                    .any(|n| view.terrain[n] == enemy && view.armies[n] - 1 > view.armies[tile])
+            {
+                exposed_army += mobile as f32;
+            }
         }
     }
     let avg_pot = if mobile_sum > 0.0 {
@@ -368,20 +386,43 @@ pub fn static_board_eval(view: &View, observer: &Observer, goal_pot: &[f32]) -> 
         0.0
     };
     let concentration = (max_stack as f32 / my_army).clamp(0.0, 1.0);
+    let exposure_term = -(exposed_army / my_army).clamp(0.0, 1.0) * 1.2;
 
-    // Penalize immediate adjacent visible enemy threat to home.
+    // Penalize immediate adjacent visible enemy threat to home and under-defended home.
     let home_danger = view
         .grid
         .neighbors(home)
         .filter(|&n| view.terrain[n] == enemy && view.armies[n] - 1 > view.armies[home])
         .count();
-    let danger_term = if home_danger > 0 { -4.0 } else { 0.0 };
+    let near_enemy_max = (0..view.grid.size())
+        .filter(|&t| {
+            view.terrain[t] == enemy && view.grid.distance(t, home) <= 6 && view.armies[t] >= 4
+        })
+        .map(|t| view.armies[t])
+        .max()
+        .unwrap_or(0);
+    let danger_term = if home_danger > 0 {
+        -4.5
+    } else if near_enemy_max > view.armies[home] + 4 {
+        -1.2 * ((near_enemy_max - view.armies[home]) as f32 / opp_army).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
 
-    let logit = 1.6 * army_ratio
-        + 1.0 * land_ratio
-        + 0.45 * city_diff
-        + 0.55 * avg_pot
-        + 0.35 * concentration
+    // Balance army concentration (between farm ticks) vs land expansion (right before farm tick).
+    let phase = (view.turn % 50) as f32 / 50.0;
+    let farm_urgency = 1.0 + 0.45 * phase;
+    let conc_weight = if view.turn >= 50 && (50 - (view.turn % 50)) > 12 {
+        0.85
+    } else {
+        0.35
+    };
+    let logit = 1.65 * army_ratio
+        + 1.05 * farm_urgency * land_ratio
+        + 0.65 * city_diff
+        + 0.65 * avg_pot
+        + conc_weight * concentration
+        + exposure_term
         + danger_term;
     sigmoid(logit)
 }
@@ -414,8 +455,8 @@ pub fn propose_selfplay_candidates(
     }
 
     let search_weights = SearchWeights::default();
-    let (context, is_city, p_enemy, p_enemy_army, goal_pot, beam_nodes) =
-        SCRATCH.with_borrow_mut(|scratch| {
+    let (context, is_city, p_enemy, p_enemy_army, goal_pot, beam_nodes, macro_options) = SCRATCH
+        .with_borrow_mut(|scratch| {
             let Some(context) =
                 build_context(view, observer, outputs, thoughts, search_weights, scratch)
             else {
@@ -426,10 +467,21 @@ pub fn propose_selfplay_candidates(
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
+                    Vec::new(),
                 );
             };
             scratch.populate_log_probs(context.width, context.size, thoughts);
             gather_all_candidates(view, observer, &context, scratch);
+            let mut macros = Vec::with_capacity(3);
+            if let Some(node) = scratch.home_gather.clone() {
+                macros.push(node);
+            }
+            if let Some(node) = scratch.city_gather.clone() {
+                macros.push(node);
+            }
+            if let Some(node) = scratch.front_gather.clone() {
+                macros.push(node);
+            }
             (
                 Some(context),
                 scratch.is_city.clone(),
@@ -437,6 +489,7 @@ pub fn propose_selfplay_candidates(
                 scratch.p_enemy_army.clone(),
                 scratch.goal_pot.clone(),
                 scratch.best_nodes.clone(),
+                macros,
             )
         });
     let Some(context) = context else {
@@ -455,14 +508,16 @@ pub fn propose_selfplay_candidates(
         } else {
             None
         };
-        let (post_view, post_obs, step_term) = simulate_rollout(
+        let (post_view, post_obs, step_term) = simulate_horizon(
             view,
             observer,
             &context,
             &is_city,
             &p_enemy,
             &p_enemy_army,
+            &goal_pot,
             &best0.plan_steps(rollout_steps.max(1)),
+            rollout_steps.max(1),
         );
         let static_eval = static_board_eval(&post_view, &post_obs, &goal_pot);
         return vec![SelfPlayCandidate {
@@ -491,11 +546,25 @@ pub fn propose_selfplay_candidates(
             .then_with(|| option_attack_key(a.1).cmp(&option_attack_key(b.1)))
     });
 
-    // Reserve up to half the slots for Gumbel-Top-K policy moves and the rest for top
-    // structural beam/gather moves (so early random weights still discover decisive lines).
+    // Reserve up to half the slots for structural lines (1 top macro gather/city/defense +
+    // top beam raid) and the rest for Gumbel-Top-K policy moves so self-play learns both
+    // macro consolidation and creative tactics.
     let mut chosen: Vec<(usize, Option<Attack>, f32, Vec<Attack>)> =
         Vec::with_capacity(max_candidates);
     let structural_slots = (max_candidates / 2).max(1);
+    if let Some(node) = macro_options
+        .iter()
+        .find(|n| !n.home_unsafe || n.saved_home)
+        && chosen.len() < structural_slots
+        && let Some(code) = frame.action(node.first_move)
+    {
+        chosen.push((
+            code,
+            Some(node.first_move),
+            answer.action(code),
+            node.plan_steps(rollout_steps.max(1)),
+        ));
+    }
     for node in &beam_nodes {
         if chosen.len() >= structural_slots {
             break;
@@ -523,8 +592,9 @@ pub fn propose_selfplay_candidates(
             continue;
         }
         let steps = match attack {
-            Some(a) => beam_nodes
+            Some(a) => macro_options
                 .iter()
+                .chain(beam_nodes.iter())
                 .find(|n| n.first_move == a)
                 .map_or_else(|| vec![a], |n| n.plan_steps(rollout_steps.max(1))),
             None => Vec::new(),
@@ -535,14 +605,16 @@ pub fn propose_selfplay_candidates(
     chosen
         .into_iter()
         .map(|(action_code, attack, root_logit, steps)| {
-            let (post_view, post_obs, terminal) = simulate_rollout(
+            let (post_view, post_obs, terminal) = simulate_horizon(
                 view,
                 observer,
                 &context,
                 &is_city,
                 &p_enemy,
                 &p_enemy_army,
+                &goal_pot,
                 &steps,
+                rollout_steps.max(1),
             );
             let static_eval = static_board_eval(&post_view, &post_obs, &goal_pot);
             SelfPlayCandidate {
@@ -560,6 +632,7 @@ pub fn propose_selfplay_candidates(
 struct TreeNode {
     action: Option<Attack>,
     parent: usize,
+    depth: u8,
     prior: f32,
     visits: u32,
     virtual_loss: u32,
@@ -569,14 +642,22 @@ struct TreeNode {
     pending: bool,
     children_start: usize,
     children_len: usize,
+    plan_tail: Vec<Attack>,
     state: Option<(View, Observer)>,
 }
 
 impl TreeNode {
-    fn new_child(action: Option<Attack>, parent: usize, prior: f32) -> Self {
+    fn new_child(
+        action: Option<Attack>,
+        parent: usize,
+        depth: u8,
+        prior: f32,
+        plan_tail: Vec<Attack>,
+    ) -> Self {
         Self {
             action,
             parent,
+            depth,
             prior,
             visits: 0,
             virtual_loss: 0,
@@ -586,6 +667,7 @@ impl TreeNode {
             pending: false,
             children_start: 0,
             children_len: 0,
+            plan_tail,
             state: None,
         }
     }
@@ -635,35 +717,56 @@ pub(super) fn choose(
     }
     let search_weights = network.search_weights().cloned().unwrap_or_default();
 
-    let (context, is_city, p_enemy, p_enemy_army, goal_pot, home_dist, home_path_cost, beam_nodes) =
-        SCRATCH.with_borrow_mut(|scratch| {
-            let Some(context) =
-                build_context(view, observer, outputs, thoughts, search_weights, scratch)
-            else {
-                return (
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                );
-            };
-            scratch.populate_log_probs(context.width, context.size, thoughts);
-            gather_all_candidates(view, observer, &context, scratch);
-            (
-                Some(context),
-                scratch.is_city.clone(),
-                scratch.p_enemy.clone(),
-                scratch.p_enemy_army.clone(),
-                scratch.goal_pot.clone(),
-                scratch.home_dist.clone(),
-                scratch.home_path_cost.clone(),
-                scratch.best_nodes.clone(),
-            )
-        });
+    let (
+        context,
+        is_city,
+        p_enemy,
+        p_enemy_army,
+        goal_pot,
+        home_dist,
+        home_path_cost,
+        beam_nodes,
+        macro_options,
+    ) = SCRATCH.with_borrow_mut(|scratch| {
+        let Some(context) =
+            build_context(view, observer, outputs, thoughts, search_weights, scratch)
+        else {
+            return (
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+        };
+        scratch.populate_log_probs(context.width, context.size, thoughts);
+        gather_all_candidates(view, observer, &context, scratch);
+        let mut macro_options = Vec::with_capacity(3);
+        if let Some(node) = scratch.home_gather.clone() {
+            macro_options.push(node);
+        }
+        if let Some(node) = scratch.city_gather.clone() {
+            macro_options.push(node);
+        }
+        if let Some(node) = scratch.front_gather.clone() {
+            macro_options.push(node);
+        }
+        (
+            Some(context),
+            scratch.is_city.clone(),
+            scratch.p_enemy.clone(),
+            scratch.p_enemy_army.clone(),
+            scratch.goal_pot.clone(),
+            scratch.home_dist.clone(),
+            scratch.home_path_cost.clone(),
+            scratch.best_nodes.clone(),
+            macro_options,
+        )
+    });
     let Some(context) = context else {
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     };
@@ -675,7 +778,7 @@ pub(super) fn choose(
         return Some(best0.first_move);
     }
 
-    // 2. Build root candidate priors: NN top moves + up to 4 unique structural beam/gather moves.
+    // 2. Build root candidate priors: guaranteed gather/city/defense macros + top raids + NN moves.
     let root_candidates = build_root_candidates(
         view,
         &context,
@@ -683,6 +786,7 @@ pub(super) fn choose(
         &home_path_cost,
         thoughts,
         &beam_nodes,
+        &macro_options,
         config.root_width.max(1),
     );
     if root_candidates.is_empty() {
@@ -704,6 +808,7 @@ pub(super) fn choose(
     nodes.push(TreeNode {
         action: None,
         parent: 0,
+        depth: 0,
         prior: 1.0,
         visits: 1,
         virtual_loss: 0,
@@ -713,16 +818,98 @@ pub(super) fn choose(
         pending: false,
         children_start: 1,
         children_len: root_candidates.len(),
+        plan_tail: Vec::new(),
         state: Some((view.clone(), observer.clone())),
     });
     for &(action, prior) in &root_candidates {
-        nodes.push(TreeNode::new_child(action, 0, prior));
+        let plan_tail = match action {
+            Some(a) => macro_options
+                .iter()
+                .chain(beam_nodes.iter())
+                .find(|n| n.first_move == a)
+                .map_or_else(Vec::new, |n| {
+                    let mut steps = n.plan_steps(MACRO_HORIZON);
+                    if !steps.is_empty() {
+                        steps.remove(0);
+                    }
+                    steps
+                }),
+            None => Vec::new(),
+        };
+        nodes.push(TreeNode::new_child(action, 0, 1, prior, plan_tail));
     }
 
     let mut batch_inputs: Vec<f32> = Vec::with_capacity(batch_size * board_inputs);
     let mut pending_nodes: Vec<usize> = Vec::with_capacity(batch_size);
     let mut done_sims = 0_usize;
 
+    // Phase A: Equal-horizon macro-option evaluation for all root candidates in ONE batch.
+    // Compares multi-branch gather trees, city captures, deep raids, and NN micro moves on
+    // the exact same `t + MACRO_HORIZON` turn so long-horizon plans never lose to myopic pops.
+    if config.simulations >= root_candidates.len() && !should_stop() {
+        let macro_budget = root_candidates.len().min(config.simulations);
+        batch_inputs.clear();
+        pending_nodes.clear();
+        let mut macro_statics: Vec<f32> = Vec::with_capacity(macro_budget);
+        for child_offset in 0..macro_budget {
+            let child_idx = 1 + child_offset;
+            let action = nodes[child_idx].action;
+            let plan = match action {
+                Some(a) => {
+                    let mut steps = Vec::with_capacity(1 + nodes[child_idx].plan_tail.len());
+                    steps.push(a);
+                    steps.extend_from_slice(&nodes[child_idx].plan_tail);
+                    steps
+                }
+                None => Vec::new(),
+            };
+            let (post_view, post_obs, terminal) = simulate_horizon(
+                view,
+                observer,
+                &context,
+                &is_city,
+                &p_enemy,
+                &p_enemy_army,
+                &goal_pot,
+                &plan,
+                MACRO_HORIZON,
+            );
+            if let Some(term_v) = terminal {
+                backup(&mut nodes, child_idx, term_v, false);
+                done_sims += 1;
+                continue;
+            }
+            macro_statics.push(static_board_eval(&post_view, &post_obs, &goal_pot));
+            let start = batch_inputs.len();
+            batch_inputs.resize(start + board_inputs, 0.0);
+            post_obs.encode(&mut batch_inputs[start..start + board_inputs]);
+            pending_nodes.push(child_idx);
+        }
+        if !pending_nodes.is_empty() {
+            let batch_outputs = evaluator.forward_grid_batch(
+                &batch_inputs,
+                pending_nodes.len(),
+                token_rows,
+                token_cols,
+            );
+            for ((&child_idx, &v_static), out_chunk) in pending_nodes
+                .iter()
+                .zip(&macro_statics)
+                .zip(batch_outputs.chunks_exact(board_outputs))
+            {
+                let v_nn = sigmoid(Answer::new(out_chunk).win());
+                let v_macro =
+                    (1.0 - config.static_eval_weight) * v_nn + config.static_eval_weight * v_static;
+                // Give the equal-horizon macro rollout 2 initial visits so PUCT prioritizes
+                // refining the genuinely strongest strategic plans.
+                backup(&mut nodes, child_idx, v_macro, false);
+                backup(&mut nodes, child_idx, v_macro, false);
+                done_sims += 1;
+            }
+        }
+    }
+
+    // Phase B: Batched PUCT tree search refines micro-tactics and multi-turn continuations.
     while done_sims < config.simulations {
         if should_stop() {
             break;
@@ -742,14 +929,19 @@ pub(super) fn choose(
                 continue;
             }
             // Materialize leaf state from parent on first visit.
+            // Depth 1-2 use 1-step exact tactical resolution; depth 3+ advance 2 steps
+            // along the carried plan (or greedy continuation) so deep PUCT evaluates real
+            // multi-turn macro outcomes rather than myopic 1-tile steps.
             if nodes[leaf].state.is_none() {
                 let parent = nodes[leaf].parent;
                 let action = nodes[leaf].action;
+                let leaf_depth = nodes[leaf].depth;
+                let next_planned = nodes[leaf].plan_tail.first().copied();
                 let (p_view, p_obs) = nodes[parent]
                     .state
                     .as_ref()
                     .expect("parent state is always materialized before selection");
-                let (c_view, c_obs, terminal) = step_belief_state(
+                let (mut c_view, mut c_obs, mut terminal) = step_belief_state(
                     p_view,
                     p_obs,
                     &context,
@@ -758,6 +950,30 @@ pub(super) fn choose(
                     &p_enemy_army,
                     action,
                 );
+                let mut consumed_tail = false;
+                if terminal.is_none() && leaf_depth >= 3 {
+                    let follow = next_planned.or_else(|| {
+                        greedy_continuation(&c_view, &c_obs, &context, &is_city, &goal_pot)
+                    });
+                    if next_planned.is_some() {
+                        consumed_tail = true;
+                    }
+                    let (v2, o2, t2) = step_belief_state(
+                        &c_view,
+                        &c_obs,
+                        &context,
+                        &is_city,
+                        &p_enemy,
+                        &p_enemy_army,
+                        follow,
+                    );
+                    c_view = v2;
+                    c_obs = o2;
+                    terminal = t2;
+                }
+                if consumed_tail && !nodes[leaf].plan_tail.is_empty() {
+                    nodes[leaf].plan_tail.remove(0);
+                }
                 if let Some(term_v) = terminal {
                     nodes[leaf].terminal = Some(term_v);
                     nodes[leaf].expanded = true;
@@ -795,19 +1011,39 @@ pub(super) fn choose(
             let leaf_out = &batch_outputs[idx * board_outputs..(idx + 1) * board_outputs];
             let answer = Answer::new(leaf_out);
             let v_nn = sigmoid(answer.win());
+            let planned_next = nodes[leaf].plan_tail.first().copied();
             let (v_leaf, children) = {
                 let (leaf_view, leaf_obs) =
                     nodes[leaf].state.as_ref().expect("leaf state materialized");
                 let v_static = static_board_eval(leaf_view, leaf_obs, &goal_pot);
                 let v_leaf =
                     (1.0 - config.static_eval_weight) * v_nn + config.static_eval_weight * v_static;
-                let children = top_policy_children(leaf_obs, answer, config.child_width);
+                let children = top_policy_children(
+                    leaf_view,
+                    leaf_obs,
+                    &context,
+                    &goal_pot,
+                    answer,
+                    planned_next,
+                    config.child_width,
+                );
                 (v_leaf, children)
             };
             if !nodes[leaf].expanded && !children.is_empty() {
                 let start = nodes.len();
+                let child_depth = nodes[leaf].depth.saturating_add(1);
+                let rest_tail: Vec<Attack> = if nodes[leaf].plan_tail.len() > 1 {
+                    nodes[leaf].plan_tail[1..].to_vec()
+                } else {
+                    Vec::new()
+                };
                 for (act, prior) in children {
-                    nodes.push(TreeNode::new_child(act, leaf, prior));
+                    let tail = if planned_next.is_some() && act == planned_next {
+                        rest_tail.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    nodes.push(TreeNode::new_child(act, leaf, child_depth, prior, tail));
                 }
                 nodes[leaf].children_start = start;
                 nodes[leaf].children_len = nodes.len() - start;
@@ -818,16 +1054,26 @@ pub(super) fn choose(
         }
     }
 
-    // 4. Select best root child by visit count, breaking ties by mean Q, prior, then move order.
+    // 4. Select best root child using Lower Confidence Bound (Q - c / sqrt(N)) among visited
+    // children so high-prior blunders lose to genuinely better verified moves even at low sims.
     let start = nodes[0].children_start;
     let end = start + nodes[0].children_len;
+    let lcb = |node: &TreeNode| -> f32 {
+        if node.visits == 0 {
+            f32::NEG_INFINITY
+        } else {
+            #[expect(clippy::cast_precision_loss, reason = "visit counts are small")]
+            let n = node.visits as f32;
+            node.mean_q(0.0) - 0.10 / n.sqrt()
+        }
+    };
     let best_idx = (start..end)
         .max_by(|&a, &b| {
             let na = &nodes[a];
             let nb = &nodes[b];
-            na.visits
-                .cmp(&nb.visits)
-                .then_with(|| na.mean_q(0.0).total_cmp(&nb.mean_q(0.0)))
+            lcb(na)
+                .total_cmp(&lcb(nb))
+                .then_with(|| na.visits.cmp(&nb.visits))
                 .then_with(|| na.prior.total_cmp(&nb.prior))
                 .then_with(|| option_attack_key(nb.action).cmp(&option_attack_key(na.action)))
         })
@@ -889,6 +1135,10 @@ fn backup(nodes: &mut [TreeNode], mut idx: usize, value: f32, release_virtual_lo
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "merges NN priors, guaranteed macro gather/city/defense plans, and top beam raids"
+)]
 fn build_root_candidates(
     view: &View,
     context: &Context,
@@ -896,6 +1146,7 @@ fn build_root_candidates(
     home_path_cost: &[i32],
     thoughts: &Thoughts,
     beam_nodes: &[BeamNode],
+    macro_options: &[BeamNode],
     root_width: usize,
 ) -> Vec<(Option<Attack>, f32)> {
     let mut candidates: Vec<(Option<Attack>, f32)> = Vec::with_capacity(root_width);
@@ -906,8 +1157,9 @@ fn build_root_candidates(
         _ => true,
     };
 
-    // Reserve up to 4 slots for unique top structural beam/gather moves.
-    let nn_slots = root_width.saturating_sub(4).max(1);
+    // Reserve slots for guaranteed strategic macros (home defense, city take, front gather)
+    // plus top beam raids alongside top NN moves so PUCT always compares macro vs micro.
+    let nn_slots = root_width.saturating_sub(5).max(1);
     for &(attack, prob) in &thoughts.moves {
         if candidates.len() >= nn_slots {
             break;
@@ -917,7 +1169,7 @@ fn build_root_candidates(
         }
     }
 
-    for node in beam_nodes {
+    for node in macro_options {
         if candidates.len() >= root_width {
             break;
         }
@@ -925,13 +1177,37 @@ fn build_root_candidates(
         if (node.home_unsafe && !node.saved_home) || !is_safe(attack) {
             continue;
         }
-        if !candidates.iter().any(|&(c, _)| c == attack) {
+        let floor = 0.08;
+        if let Some(existing) = candidates.iter_mut().find(|(c, _)| *c == attack) {
+            existing.1 = existing.1.max(floor);
+        } else {
             let nn_prob = thoughts
                 .moves
                 .iter()
                 .find(|&&(m, _)| m == attack)
                 .map_or(0.0, |&(_, p)| p);
-            candidates.push((attack, nn_prob.max(0.04)));
+            candidates.push((attack, nn_prob.max(floor)));
+        }
+    }
+
+    for (rank, node) in beam_nodes.iter().enumerate() {
+        if candidates.len() >= root_width {
+            break;
+        }
+        let attack = Some(node.first_move);
+        if (node.home_unsafe && !node.saved_home) || !is_safe(attack) {
+            continue;
+        }
+        let floor = if rank == 0 { 0.12 } else { 0.06 };
+        if let Some(existing) = candidates.iter_mut().find(|(c, _)| *c == attack) {
+            existing.1 = existing.1.max(floor);
+        } else {
+            let nn_prob = thoughts
+                .moves
+                .iter()
+                .find(|&&(m, _)| m == attack)
+                .map_or(0.0, |&(_, p)| p);
+            candidates.push((attack, nn_prob.max(floor)));
         }
     }
 
@@ -962,8 +1238,12 @@ fn build_root_candidates(
 }
 
 fn top_policy_children(
+    view: &View,
     observer: &Observer,
+    context: &Context,
+    goal_pot: &[f32],
     answer: Answer<'_>,
+    planned_next: Option<Attack>,
     limit: usize,
 ) -> Vec<(Option<Attack>, f32)> {
     let frame = observer.frame();
@@ -980,8 +1260,75 @@ fn top_policy_children(
         b.1.total_cmp(&a.1)
             .then_with(|| option_attack_key(a.0).cmp(&option_attack_key(b.0)))
     });
-    scored.truncate(limit);
     let max_logit = scored[0].1;
+
+    // Ensure coherent multi-turn continuation of a carried macro plan or active moving stack.
+    let preferred = planned_next
+        .filter(|&a| {
+            view.terrain[a.start] == context.me
+                && view.armies[a.start] >= 2
+                && !matches!(
+                    view.terrain[a.end],
+                    Terrain::Mountain | Terrain::FogObstacle
+                )
+        })
+        .or_else(|| {
+            observer.last_move().and_then(|last| {
+                let stack = last.end;
+                if view.terrain[stack] != context.me || view.armies[stack] < 4 {
+                    return None;
+                }
+                let mobile = view.armies[stack] - 1;
+                view.grid
+                    .neighbors(stack)
+                    .filter(|&n| {
+                        n != last.start
+                            && !matches!(view.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
+                            && (view.terrain[n] == context.me || mobile > view.armies[n])
+                    })
+                    .max_by(|&a, &b| {
+                        let score = |t: usize| {
+                            let kill = if context.enemy_home == Some(t) {
+                                100.0
+                            } else if view.terrain[t] == context.enemy {
+                                4.0 + if observer.is_known_city(t) { 8.0 } else { 0.0 }
+                            } else if view.terrain[t] == Terrain::Empty
+                                && !observer.is_known_city(t)
+                            {
+                                1.5
+                            } else {
+                                0.5
+                            };
+                            kill + 3.0 * goal_pot.get(t).copied().unwrap_or(0.0)
+                        };
+                        score(a).total_cmp(&score(b))
+                    })
+                    .map(|end| Attack {
+                        start: stack,
+                        end,
+                        half: false,
+                    })
+            })
+        });
+
+    scored.truncate(limit);
+    if let Some(cont) = preferred {
+        let floor_logit = if planned_next == Some(cont) {
+            max_logit - 0.5
+        } else {
+            max_logit - 1.5
+        };
+        if let Some(existing) = scored.iter_mut().find(|(act, _)| *act == Some(cont)) {
+            existing.1 = existing.1.max(floor_logit);
+        } else if scored.len() >= 2 {
+            let last_slot = scored.len() - 1;
+            let cont_logit = frame
+                .action(cont)
+                .map_or(floor_logit, |c| answer.action(c).max(floor_logit));
+            scored[last_slot] = (Some(cont), cont_logit);
+        }
+    }
+
     let mut sum = 0.0_f32;
     for (_, val) in &mut scored {
         *val = (*val - max_logit).exp();
@@ -995,29 +1342,32 @@ fn top_policy_children(
     scored
 }
 
-fn simulate_rollout(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "simulates a candidate plan padded to a fixed turn horizon"
+)]
+fn simulate_horizon(
     view: &View,
     observer: &Observer,
     context: &Context,
     is_city: &[bool],
     p_enemy: &[f32],
     p_enemy_army: &[f32],
+    goal_pot: &[f32],
     plan: &[Attack],
+    horizon: usize,
 ) -> (View, Observer, Option<f32>) {
-    if plan.is_empty() {
-        return step_belief_state(
-            view,
-            observer,
-            context,
-            is_city,
-            p_enemy,
-            p_enemy_army,
-            None,
-        );
-    }
+    let steps = horizon.max(1);
     let mut cur_view = view.clone();
     let mut cur_obs = observer.clone();
-    for &attack in plan {
+    for step_idx in 0..steps {
+        let attack = if step_idx < plan.len() {
+            Some(plan[step_idx])
+        } else if plan.is_empty() && step_idx == 0 {
+            None
+        } else {
+            greedy_continuation(&cur_view, &cur_obs, context, is_city, goal_pot)
+        };
         let (next_view, next_obs, terminal) = step_belief_state(
             &cur_view,
             &cur_obs,
@@ -1025,7 +1375,7 @@ fn simulate_rollout(
             is_city,
             p_enemy,
             p_enemy_army,
-            Some(attack),
+            attack,
         );
         cur_view = next_view;
         cur_obs = next_obs;
@@ -1034,6 +1384,61 @@ fn simulate_rollout(
         }
     }
     (cur_view, cur_obs, None)
+}
+
+/// Fast legal continuation used to pad shorter candidate plans to the common macro horizon.
+fn greedy_continuation(
+    view: &View,
+    observer: &Observer,
+    context: &Context,
+    is_city: &[bool],
+    goal_pot: &[f32],
+) -> Option<Attack> {
+    let stack = observer
+        .last_move()
+        .map(|m| m.end)
+        .filter(|&t| view.terrain[t] == context.me && view.armies[t] >= 3)
+        .or_else(|| {
+            (0..context.size)
+                .filter(|&t| {
+                    t != context.home && view.terrain[t] == context.me && view.armies[t] >= 2
+                })
+                .max_by_key(|&t| view.armies[t])
+        })?;
+    let mobile = view.armies[stack] - 1;
+    let prev_start = observer.last_move().map(|m| m.start);
+    view.grid
+        .neighbors(stack)
+        .filter(|&n| {
+            !matches!(view.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
+                && (view.terrain[n] == context.me || mobile > view.armies[n])
+                && !(is_city[n]
+                    && view.terrain[n] == Terrain::Empty
+                    && mobile <= view.armies[n] + 4)
+        })
+        .max_by(|&a, &b| {
+            let score = |t: usize| {
+                let mut s = 2.5 * goal_pot.get(t).copied().unwrap_or(0.0);
+                if context.enemy_home == Some(t) {
+                    s += 100.0;
+                } else if view.terrain[t] == context.enemy {
+                    s += 5.0 + if is_city[t] { 10.0 } else { 0.0 };
+                } else if view.terrain[t] == Terrain::Empty {
+                    s += if is_city[t] { 4.0 } else { 1.8 };
+                } else if view.terrain[t] == Terrain::Fog {
+                    s += 1.4;
+                } else if prev_start == Some(t) {
+                    s -= 3.0;
+                }
+                s
+            };
+            score(a).total_cmp(&score(b))
+        })
+        .map(|end| Attack {
+            start: stack,
+            end,
+            half: false,
+        })
 }
 
 fn step_belief_state(
@@ -1191,7 +1596,8 @@ fn apply_visible_enemy_reply(
         return EnemyReply::KilledHome;
     }
 
-    // Priority 2: Counter-capture our newly moved stack, or take an adjacent city / big tile.
+    // Priority 2: Counter-capture our newly moved stack, take an adjacent city/tile, OR
+    // advance the largest visible enemy stack 1 step closer to our general.
     let mut best_reply: Option<(i32, usize, usize)> = None;
     let moved_end = candidate.map(|a| a.end);
     for tile in 0..context.size {
@@ -1199,27 +1605,47 @@ fn apply_visible_enemy_reply(
             continue;
         }
         let moving = view.armies[tile] - 1;
+        let d_cur = view.grid.distance(tile, context.home);
         for next in view.grid.neighbors(tile) {
-            if view.terrain[next] != context.me || moving <= view.armies[next] {
+            if matches!(view.terrain[next], Terrain::Mountain | Terrain::FogObstacle) {
                 continue;
             }
-            let val = if moved_end == Some(next) {
-                200 + view.armies[next] * 4
-            } else if is_city[next] {
-                500 + view.armies[next] * 4
-            } else {
-                10 + view.armies[next] * 3
-            };
-            if best_reply.is_none_or(|(best_v, _, _)| val > best_v) {
-                best_reply = Some((val, tile, next));
+            if view.terrain[next] == context.me && moving > view.armies[next] {
+                let val = if moved_end == Some(next) {
+                    300 + view.armies[next] * 4
+                } else if is_city[next] {
+                    600 + view.armies[next] * 4
+                } else {
+                    40 + view.armies[next] * 3
+                        + if view.grid.distance(next, context.home) < d_cur {
+                            60
+                        } else {
+                            0
+                        }
+                };
+                if best_reply.is_none_or(|(best_v, _, _)| val > best_v) {
+                    best_reply = Some((val, tile, next));
+                }
+            } else if moving >= 6
+                && view.terrain[next] == context.enemy
+                && view.grid.distance(next, context.home) < d_cur
+            {
+                let val = 15 + moving.min(80);
+                if best_reply.is_none_or(|(best_v, _, _)| val > best_v) {
+                    best_reply = Some((val, tile, next));
+                }
             }
         }
     }
 
     if let Some((_, from, to)) = best_reply {
         let moving = view.armies[from] - 1;
-        let def = view.armies[to];
         view.armies[from] = 1;
+        if view.terrain[to] == context.enemy {
+            view.armies[to] += moving;
+            return EnemyReply::None;
+        }
+        let def = view.armies[to];
         view.terrain[to] = context.enemy;
         view.armies[to] = moving - def;
         for score in &mut view.scores {
@@ -1311,6 +1737,9 @@ fn gather_all_candidates(
     context: &Context,
     scratch: &mut SearchScratch,
 ) {
+    scratch.front_gather = None;
+    scratch.city_gather = None;
+    scratch.home_gather = None;
     beam_search(view, observer, context, scratch);
     add_front_gather_candidate(view, context, scratch);
     add_city_gather_candidate(view, observer, context, scratch);
@@ -1337,7 +1766,7 @@ fn upsert_candidate(ranked: &mut Vec<BeamNode>, candidate: BeamNode) {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "runs BFS, greedy branch selection, and leaf extraction over reusable scratch buffers"
+    reason = "runs BFS, greedy branch selection, and multi-branch leaf execution over scratch buffers"
 )]
 fn bounded_gather_tree(
     view: &View,
@@ -1345,7 +1774,8 @@ fn bounded_gather_tree(
     scratch: &mut SearchScratch,
     root: usize,
     budget: usize,
-) -> Option<(Attack, i32)> {
+    final_target: Option<usize>,
+) -> Option<(Attack, i32, Vec<Attack>)> {
     let size = context.size;
     let reserve = home_soft_reserve(view, context);
     let avail = |tile: usize| {
@@ -1437,41 +1867,76 @@ fn bounded_gather_tree(
         }
     }
 
-    let mut best_leaf: Option<(usize, i32, usize)> = None;
-    for &tile in &scratch.gt_reachable {
-        if scratch.gt_selected[tile] && scratch.gt_children[tile] == 0 {
-            let a = avail(tile);
-            if a > 0 {
-                let key = (scratch.gt_depth[tile], a, tile);
-                if best_leaf.is_none_or(|best| key > best) {
-                    best_leaf = Some(key);
+    // Build full multi-branch deepest-first execution plan (up to MACRO_HORIZON steps)
+    // so rollouts evaluate the ACTUAL consolidated stack / city capture!
+    let mut children_left = scratch.gt_children.clone();
+    let mut done = vec![false; size];
+    let mut sim_avail: Vec<i32> = (0..size).map(avail).collect();
+    let mut plan: Vec<Attack> = Vec::with_capacity(MACRO_HORIZON);
+    let target_cost = final_target.map(|t| view.armies[t]);
+
+    while plan.len() < MACRO_HORIZON {
+        if let (Some(target), Some(cost)) = (final_target, target_cost)
+            && sim_avail[root] > cost
+        {
+            plan.push(Attack {
+                start: root,
+                end: target,
+                half: false,
+            });
+            break;
+        }
+        let mut best_leaf: Option<(usize, i32, usize)> = None;
+        for &tile in &scratch.gt_reachable {
+            if scratch.gt_selected[tile] && !done[tile] && children_left[tile] == 0 {
+                let a = sim_avail[tile];
+                if a > 0 {
+                    let key = (scratch.gt_depth[tile], a, tile);
+                    if best_leaf.is_none_or(|best| key > best) {
+                        best_leaf = Some(key);
+                    }
                 }
             }
         }
+        let Some((_, _, leaf)) = best_leaf else {
+            break;
+        };
+        let next = scratch.gt_parent[leaf];
+        if next == INF {
+            break;
+        }
+        let half = leaf == context.home && reserve > 1 && view.armies[leaf] >= 4;
+        let attack = Attack {
+            start: leaf,
+            end: next,
+            half,
+        };
+        if plan.is_empty()
+            && leaf == context.home
+            && leaves_home_lethal(
+                view,
+                context,
+                &scratch.home_dist,
+                &scratch.home_path_cost,
+                attack,
+            )
+        {
+            return None;
+        }
+        let moved = if half {
+            (sim_avail[leaf] / 2).max(1)
+        } else {
+            sim_avail[leaf]
+        };
+        sim_avail[leaf] = (sim_avail[leaf] - moved).max(0);
+        sim_avail[next] += moved;
+        done[leaf] = true;
+        children_left[next] = children_left[next].saturating_sub(1);
+        plan.push(attack);
     }
-    let (_, _, leaf) = best_leaf?;
-    let next = scratch.gt_parent[leaf];
-    if next == INF {
-        return None;
-    }
-    let half = leaf == context.home && reserve > 1 && view.armies[leaf] >= 4;
-    let attack = Attack {
-        start: leaf,
-        end: next,
-        half,
-    };
-    if leaf == context.home
-        && leaves_home_lethal(
-            view,
-            context,
-            &scratch.home_dist,
-            &scratch.home_path_cost,
-            attack,
-        )
-    {
-        return None;
-    }
-    Some((attack, total_gain))
+
+    let first_move = *plan.first()?;
+    Some((first_move, total_gain, plan))
 }
 
 #[expect(
@@ -1521,7 +1986,8 @@ fn add_front_gather_candidate(view: &View, context: &Context, scratch: &mut Sear
     let budget = usize::try_from(context.rem_to_farm.saturating_sub(8))
         .unwrap_or(10)
         .clamp(6, 14);
-    let Some((attack, total_gain)) = bounded_gather_tree(view, context, scratch, root, budget)
+    let Some((attack, total_gain, plan)) =
+        bounded_gather_tree(view, context, scratch, root, budget, None)
     else {
         return;
     };
@@ -1539,7 +2005,9 @@ fn add_front_gather_candidate(view: &View, context: &Context, scratch: &mut Sear
         + w[20] * scatter
         + w[1] * 0.5 * progress
         + w[2] * scratch.goal_pot[root];
-    let node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+    let mut node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+    node.macro_plan = Some(plan);
+    scratch.front_gather = Some(node.clone());
     upsert_candidate(&mut scratch.best_nodes, node);
 }
 
@@ -1603,7 +2071,8 @@ fn add_city_gather_candidate(
     };
 
     if let Some(anchor) = anchor {
-        let Some((attack, total_gain)) = bounded_gather_tree(view, context, scratch, anchor, 10)
+        let Some((attack, total_gain, plan)) =
+            bounded_gather_tree(view, context, scratch, anchor, 10, Some(city))
         else {
             return;
         };
@@ -1612,7 +2081,9 @@ fn add_city_gather_candidate(
         }
         let lp = scratch.log_prob(context.width, context.size, attack);
         let score = w[0] * (lp / 3.0) + w[21] * urgency + 0.3 * ((total_gain - cost) as f32).sqrt();
-        let node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+        let mut node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+        node.macro_plan = Some(plan);
+        scratch.city_gather = Some(node.clone());
         upsert_candidate(&mut scratch.best_nodes, node);
     } else {
         bfs_walkable(
@@ -1634,21 +2105,29 @@ fn add_city_gather_candidate(
         let Some(stack) = stack else {
             return;
         };
-        let next = view
-            .grid
-            .neighbors(stack)
-            .filter(|&n| {
-                !matches!(view.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
-                    && scratch.bfs_dist[n] < scratch.bfs_dist[stack]
-            })
-            .min_by_key(|&n| scratch.bfs_dist[n]);
-        let Some(next) = next else {
+        let mut plan = Vec::with_capacity(MACRO_HORIZON);
+        let mut cur = stack;
+        while cur != city && plan.len() < MACRO_HORIZON {
+            let Some(next) = view
+                .grid
+                .neighbors(cur)
+                .filter(|&n| {
+                    !matches!(view.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
+                        && scratch.bfs_dist[n] < scratch.bfs_dist[cur]
+                })
+                .min_by_key(|&n| scratch.bfs_dist[n])
+            else {
+                break;
+            };
+            plan.push(Attack {
+                start: cur,
+                end: next,
+                half: false,
+            });
+            cur = next;
+        }
+        let Some(&attack) = plan.first() else {
             return;
-        };
-        let attack = Attack {
-            start: stack,
-            end: next,
-            half: false,
         };
         if stack == context.home
             && leaves_home_lethal(
@@ -1663,7 +2142,7 @@ fn add_city_gather_candidate(
         }
         let lp = scratch.log_prob(context.width, context.size, attack);
         let score = w[0] * (lp / 3.0) + w[21] * urgency * 0.9;
-        let node = make_synthetic_node(
+        let mut node = make_synthetic_node(
             view,
             &scratch.goal_pot,
             attack,
@@ -1671,6 +2150,8 @@ fn add_city_gather_candidate(
             view.armies[stack],
             score,
         );
+        node.macro_plan = Some(plan);
+        scratch.city_gather = Some(node.clone());
         upsert_candidate(&mut scratch.best_nodes, node);
     }
 }
@@ -1684,7 +2165,8 @@ fn add_home_defense_gather_candidate(view: &View, context: &Context, scratch: &m
     if view.armies[context.home] >= desired {
         return;
     }
-    let Some((attack, total_gain)) = bounded_gather_tree(view, context, scratch, context.home, 6)
+    let Some((attack, total_gain, plan)) =
+        bounded_gather_tree(view, context, scratch, context.home, 6, None)
     else {
         return;
     };
@@ -1693,7 +2175,9 @@ fn add_home_defense_gather_candidate(view: &View, context: &Context, scratch: &m
     let deficit = (desired - view.armies[context.home]) as f32;
     let urgency = (deficit / desired.max(1) as f32).clamp(0.2, 1.2);
     let score = w[0] * (lp / 3.0) + w[22] * urgency + 0.4 * (total_gain as f32).sqrt();
-    let node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+    let mut node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+    node.macro_plan = Some(plan);
+    scratch.home_gather = Some(node.clone());
     upsert_candidate(&mut scratch.best_nodes, node);
 }
 
@@ -1721,6 +2205,7 @@ fn make_synthetic_node(
         start_army: moving,
         visited,
         len: 2,
+        macro_plan: None,
         first_log_p,
         killed_general: false,
         saved_home: false,
@@ -1827,6 +2312,7 @@ fn beam_search(view: &View, observer: &Observer, context: &Context, scratch: &mu
                     start_army: moving,
                     visited,
                     len: 1,
+                    macro_plan: None,
                     first_log_p,
                     killed_general: false,
                     saved_home: false,
@@ -1863,7 +2349,7 @@ fn beam_search(view: &View, observer: &Observer, context: &Context, scratch: &mu
                 ) {
                     let slot = u16::try_from(scratch.best_nodes.len()).unwrap_or(u16::MAX);
                     next_node.first_slot = slot;
-                    scratch.best_nodes.push(next_node);
+                    scratch.best_nodes.push(next_node.clone());
                     scratch.current.push(next_node);
                 }
             }
@@ -1887,7 +2373,7 @@ fn beam_search(view: &View, observer: &Observer, context: &Context, scratch: &mu
         }
         scratch.next_layer.clear();
         for index in 0..scratch.current.len() {
-            let node = scratch.current[index];
+            let node = scratch.current[index].clone();
             if node.killed_general || node.army <= 1 || usize::from(node.len) > DEPTH {
                 continue;
             }
@@ -1908,13 +2394,13 @@ fn beam_search(view: &View, observer: &Observer, context: &Context, scratch: &mu
                     &scratch.goal_pot,
                     &scratch.threat_path,
                     &mut scratch.fog_reveal_cache,
-                    node,
+                    node.clone(),
                     next,
                     moving,
                 ) {
                     let slot = usize::from(child.first_slot);
                     if child.score > scratch.best_nodes[slot].score {
-                        scratch.best_nodes[slot] = child;
+                        scratch.best_nodes[slot] = child.clone();
                     }
                     scratch.next_layer.push(child);
                 }
@@ -1948,7 +2434,7 @@ fn prune_layer(
     per_tile.resize(size, 0);
     per_first.clear();
     per_first.resize(num_first, 0);
-    for &node in layer.iter() {
+    for node in layer.iter() {
         let tile_count = &mut per_tile[node.tile];
         let first_count = &mut per_first[usize::from(node.first_slot)];
         if *tile_count >= 2 || *first_count >= 4 {
@@ -1956,7 +2442,7 @@ fn prune_layer(
         }
         *tile_count += 1;
         *first_count += 1;
-        kept.push(node);
+        kept.push(node.clone());
         if kept.len() >= width {
             break;
         }

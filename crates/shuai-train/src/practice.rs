@@ -40,27 +40,29 @@ const READERS: usize = 2 * BOARDS;
 /// Default number of candidates evaluated on N300d per non-trivial self-play decision.
 const DEFAULT_SP_CANDIDATES: usize = 4;
 /// Multi-step belief rollout horizon for each self-play candidate.
-const ROLLOUT_STEPS: usize = 2;
-/// Scale converting search Q-value advantage into Gumbel-Zero improved policy logits.
+const ROLLOUT_STEPS: usize = 6;
+/// Scale converting search Q-value advantage into Gumbel-Zero completed-Q policy logits.
 const Q_SCALE: f32 = 8.0;
 /// Per-turn discount for terminal win targets so faster wins rank higher.
 const GAMMA: f32 = 0.998;
 /// Peak learning rate for Gumbel-Zero search-guided self-play.
 const PEAK_RATE: f32 = 4e-4;
 const WARMUP_STEPS: f32 = 32.0;
-const ENTROPY_WEIGHT: f32 = 0.003;
-const WIN_WEIGHT: f32 = 0.75;
-const LOSER_POLICY_WEIGHT: f32 = 0.35;
+const ENTROPY_WEIGHT: f32 = 0.008;
+const LOGIT_L2_WEIGHT: f32 = 0.0005;
+const WIN_WEIGHT: f32 = 1.0;
+const LOSER_POLICY_WEIGHT: f32 = 0.40;
 const MOST_GRADIENT: f32 = 0.5;
 const AVERAGE_KEEP: f32 = 0.995;
 const EXAM: Duration = Duration::from_mins(20);
 const SAVE: usize = 10;
 
-/// Compact search-improved soft policy target stored in map coordinates so episode replay
-/// can apply fresh dihedral/translation frame augmentations cleanly.
+/// Compact completed-Q search advantages stored in map coordinates (`dq in [-127, 127]`
+/// representing `q(a) - v_mix` in `[-1.0, 1.0]`). Unvisited actions implicitly get `dq = 0`,
+/// preventing entropy collapse while preserving full dihedral/translation augmentation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PolicyTarget {
-    entries: Vec<(Option<Attack>, u8)>,
+    entries: Vec<(Option<Attack>, i8)>,
 }
 
 struct Episode {
@@ -137,7 +139,8 @@ impl Table {
 struct Sample {
     actions: Vec<u16>,
     choice: usize,
-    soft_targets: Vec<(usize, f32)>,
+    /// `(action_index, q_advantage)` pairs for Gumbel completed-Q policy improvement.
+    q_advs: Vec<(usize, f32)>,
     won: bool,
     target_win: f32,
     truth: Truth,
@@ -187,29 +190,17 @@ impl EpisodeReader {
             .iter()
             .position(|&code| usize::from(code) == action_code);
 
-        // Map stored soft search policy targets through this reader's augmented frame.
-        let mut soft_targets = Vec::new();
-        if let Some(policy) = self.episode.policies[self.seat.player].get(self.step)
-            && !policy.entries.is_empty()
-        {
-            let mut sum = 0.0_f32;
-            for &(attack, weight_q) in &policy.entries {
-                if weight_q == 0 {
+        // Map stored completed-Q advantages through this reader's augmented frame.
+        let mut q_advs = Vec::new();
+        if let Some(policy) = self.episode.policies[self.seat.player].get(self.step) {
+            for &(attack, dq_i8) in &policy.entries {
+                if dq_i8 == 0 {
                     continue;
                 }
                 let code = attack.map_or(PASS, |a| frame.action(a).unwrap_or(PASS));
                 if let Some(pos) = actions.iter().position(|&c| usize::from(c) == code) {
-                    let w = f32::from(weight_q);
-                    soft_targets.push((pos, w));
-                    sum += w;
+                    q_advs.push((pos, f32::from(dq_i8) / 127.0));
                 }
-            }
-            if sum > 0.0 {
-                for (_, w) in &mut soft_targets {
-                    *w /= sum;
-                }
-            } else {
-                soft_targets.clear();
             }
         }
 
@@ -245,7 +236,7 @@ impl EpisodeReader {
         choice.map(|choice| Sample {
             actions,
             choice,
-            soft_targets,
+            q_advs,
             won,
             target_win,
             truth,
@@ -899,8 +890,7 @@ fn propose_seat_plan(
 
 #[expect(
     clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "quantized policy probabilities are in 0..=255"
+    reason = "quantized Q-advantages fit in -127..=127"
 )]
 fn select_from_plan(
     plan: &SeatPlan,
@@ -925,16 +915,19 @@ fn select_from_plan(
                 })
                 .collect();
             let q_mean = q_vals.iter().sum::<f32>() / q_vals.len() as f32;
+            let entries: Vec<(Option<Attack>, i8)> = cands
+                .iter()
+                .zip(&q_vals)
+                .map(|(c, &q)| {
+                    let dq = (q - q_mean).clamp(-1.0, 1.0);
+                    (c.attack, (dq * 127.0).round().clamp(-127.0, 127.0) as i8)
+                })
+                .collect();
+
             let improved_logits: Vec<f32> = cands
                 .iter()
                 .zip(&q_vals)
                 .map(|(c, &q)| c.root_logit + Q_SCALE * (q - q_mean))
-                .collect();
-            let pi_improved = softmax(&improved_logits);
-            let entries: Vec<(Option<Attack>, u8)> = cands
-                .iter()
-                .zip(&pi_improved)
-                .map(|(c, &p)| (c.attack, (p * 255.0).round().clamp(0.0, 255.0) as u8))
                 .collect();
 
             // Anneal within-game sampling temperature so late games ruthlessly convert wins.
@@ -979,45 +972,49 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
                 return BatchMetrics::default();
             };
             let weight = if sample.won { 1.0 } else { LOSER_POLICY_WEIGHT };
-            let chances = softmax(&logits(lesson.answer(), &sample.actions));
+            let raw_logits = logits(lesson.answer(), &sample.actions);
+            let chances = softmax(&raw_logits);
             let logs: Vec<f32> = chances.iter().map(|p| p.max(1e-9).ln()).collect();
             let entropy = -(chances.iter().zip(&logs))
                 .map(|(p, log)| p * log)
                 .sum::<f32>();
 
-            let mut policy_loss = 0.0_f32;
-            if sample.soft_targets.is_empty() {
-                for (index, (&action, (&chance, &log))) in sample
-                    .actions
-                    .iter()
-                    .zip(chances.iter().zip(&logs))
-                    .enumerate()
-                {
-                    let chosen = f32::from(u8::from(index == sample.choice));
-                    let slope =
-                        weight * (chance - chosen) + ENTROPY_WEIGHT * chance * (log + entropy);
-                    lesson.push_action(action.into(), slope);
-                }
-                policy_loss = -logs[sample.choice];
+            // Build true Gumbel AlphaZero completed-Q target distribution over ALL legal actions:
+            // unvisited actions keep their current logit (dq = 0), preventing entropy collapse.
+            let target_probs = if sample.q_advs.is_empty() {
+                None
             } else {
-                // Soft cross-entropy against Gumbel-Zero search-improved distribution.
-                for (index, (&action, (&chance, &log))) in sample
-                    .actions
-                    .iter()
-                    .zip(chances.iter().zip(&logs))
-                    .enumerate()
-                {
-                    let target_p = sample
-                        .soft_targets
-                        .iter()
-                        .find(|&&(pos, _)| pos == index)
-                        .map_or(0.0, |&(_, p)| p);
-                    let slope =
-                        weight * (chance - target_p) + ENTROPY_WEIGHT * chance * (log + entropy);
-                    lesson.push_action(action.into(), slope);
-                    if target_p > 0.0 {
-                        policy_loss -= target_p * log;
-                    }
+                let mut completed = raw_logits.clone();
+                for &(pos, dq) in &sample.q_advs {
+                    completed[pos] += Q_SCALE * dq;
+                }
+                let mut probs = softmax(&completed);
+                // Blend a gentle outcome-anchored played-move term so decisive trajectories anchor the policy.
+                let anchor = if sample.won { 0.30 } else { 0.15 };
+                for p in &mut probs {
+                    *p *= 1.0 - anchor;
+                }
+                probs[sample.choice] += anchor;
+                Some(probs)
+            };
+
+            let mut policy_loss = 0.0_f32;
+            for (index, (&action, ((&chance, &log), &logit))) in sample
+                .actions
+                .iter()
+                .zip(chances.iter().zip(&logs).zip(&raw_logits))
+                .enumerate()
+            {
+                let target_p = match &target_probs {
+                    Some(probs) => probs[index],
+                    None => f32::from(u8::from(index == sample.choice)),
+                };
+                let slope = weight * (chance - target_p)
+                    + ENTROPY_WEIGHT * chance * (log + entropy)
+                    + LOGIT_L2_WEIGHT * logit;
+                lesson.push_action(action.into(), slope);
+                if target_p > 0.0 {
+                    policy_loss -= target_p * log;
                 }
             }
 
