@@ -8,6 +8,13 @@ A generals.io bot, unaffiliated with generals.io.
 
 Use the root `justfile`. Run `just fmt` before committing, `just check` for a quick check and `just ci` for full validation. Run `just prove` after changing the rules in `crates/shuai-sim/src/opening`, which needs [Pixi](https://pixi.sh), and `just cross-check`, which compares the plans of 1,000 maps with CP-SAT. Investigate intermittent failures with `just test-targets --stress-count 10`. Keep retries off so you can see each failure.
 
+## Game rules and bot experiments
+
+- Check [game rules](docs/game.md) for turn behavior and [game data](docs/game-spec.md) for wire fields. When a rule changes, add a failing example first, update the spec and run `just oracle`. If the simulator disagrees with a capture, isolate the first difference before using its results.
+- Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `just train self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
+- Select changes on paired development maps with `just arena`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
+- Freeze the candidate before `just duel`. Both clients play over Socket.IO. Report audited wins, losses and draws per opponent. Keep invalid runs and smoke tests separate from formal results. Never substitute a different model for an unavailable opponent.
+
 ## Running
 
 ```bash
@@ -24,9 +31,9 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try a bot there over Socket.IO instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM=shuai` (or a shared room name for two external bots).
 
-`just arena <bot> <bot> [games]` compares two simulated bots and prints lab addresses for the games that the first did not win. `SHUAI_NETWORK` adds the bot `shuai`. `just results <folder> <player>` counts the wins in a folder of replays.
+`just arena <first weights> <second weights> [games]` accepts `raw:` and `search:` before either path. An unprefixed path uses the standard policy. For the `shuai` executable, set `SHUAI_POLICY` to `raw`, `search` or `standard`. `just results <folder> <player>` counts the wins in a folder of replays.
 
-`just train` runs [the trainer](docs/design.md#network). Never commit weights or replays. After changing `device/model.py`, run `device/check.py` with the same Python.
+`just train` runs [the trainer](docs/design.md#network). Never commit weights or replays. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
 
 `just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 

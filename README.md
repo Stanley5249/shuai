@@ -80,16 +80,15 @@ cargo add --git https://github.com/Stanley5249/shuai shuai-client
 
 ## Train a network
 
-`shuai-train` teaches the network of the bot `shuai`, first from recorded games and then from games against itself. The games, the losses and the optimizer are in Rust. The network runs on a [Tenstorrent](https://tenstorrent.com) card with two chips, through a Python worker that needs TTNN.
+Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Set `SHUAI_PYTHON` to a Python executable with TTNN. This example runs 12 rounds and compares two policies using the resulting weights.
 
 ```sh
-export SHUAI_PYTHON="python"  # a command with TTNN
-just train imitate <folder of .gior files> imitation.safetensors 25
-just train practice imitation.safetensors shuai.safetensors 480
-just train compare shuai.safetensors imitation.safetensors
+out=$(mktemp -d)
+just train self-play 731 "$out/model.safetensors" 12
+REPLAYS="$out/dev" just arena "search:$out/model.safetensors" "raw:$out/model.safetensors" 20
 ```
 
-The last argument of the first two is the time in minutes.
+Use [paired Socket.IO games](docs/evaluation.md#test-a-frozen-candidate) for external evaluation. The [trainer](docs/design.md#network) also supports imitation and continued training for separate experiments.
 
 ## Resources
 

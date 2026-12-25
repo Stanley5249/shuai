@@ -23,6 +23,8 @@ Run `just dev` and open `http://localhost:5173`. It reloads the page and restart
 
 Read the [design](docs/design.md) for session and gameplay ownership. After changing the rules of the opening planner, run `just prove`. It needs [Pixi](https://pixi.sh/latest/installation/), which installs the prover into `spec/.pixi`. Run `just cross-check` too. It takes a few minutes to [look for better openings](docs/formulation/opening.md) with CP-SAT. The [decisions](docs/decisions.md) explain the trade-offs.
 
+For simulator changes, check the [game rules](docs/game.md) and run `just oracle`. It needs curl and public replay access. Use the [evaluation protocol](docs/evaluation.md) to compare bot changes.
+
 For protocol changes, check the [event index](docs/protocol/README.md) and preserve wire names.
 
 `just ci` needs no live account. Run `just live-match` only when you intend to play on the production server. It runs Shuai against an idle bot in a private room. Remove user IDs from logs before sharing them.

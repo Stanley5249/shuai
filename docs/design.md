@@ -86,7 +86,7 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 
 ## Bots
 
-A `Bot` decides one move from each `View`, so it plays the same in the arena, in the lab and through `play_whole_match`. A `Roster` starts empty and lets each program register bots by name; Shuai itself only registers `shuai`. External bots (such as Human.exe or Average Joe) connect over Socket.IO to the local server or implement `Bot` outside this repository. `Bot::watch` observes a skipped turn. `Bot::replay` rebuilds the bot's decisions before play resumes from a recording.
+A `Bot` chooses at most one attack from each `View`. The arena and lab call it directly. Socket.IO clients can miss turns while waiting for updates. A `Roster` starts empty and lets each program register bots by name; Shuai itself only registers `shuai`. In a [duel](evaluation.md#test-a-frozen-candidate), both players run in separate processes and the server loads no bot weights. `Bot::watch` observes a skipped turn. `Bot::replay` rebuilds the bot's decisions before play resumes from a recording.
 
 `play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
 
@@ -100,11 +100,11 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Observer` remembers a player's game: the last known terrain and armies, and how the scores changed. It only reads that player's own views, so it cannot see through the fog. `Frame` turns the map and places it on a board of 24x24 tiles. Each token holds 3x3 tiles and the numbers that describe the whole game.
 
-`Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The answers about the general and the land only help training, because the simulator knows the truth. The lab shows them as thoughts.
+`Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The trainer uses hidden state to grade predictions. The standard policy can use the predicted general location. It never receives the hidden location as input.
 
 `shuai-train` splits the work so that only matrices go to the card. `Device` starts `worker.py` and shares memory with it. The worker replays traces of the forward and the backward pass. Rust computes the gradient of the loss for each answer and runs `AdamW`. `check.py` compares the gradients with PyTorch's.
 
-`imitate` learns the moves of recorded games. It leaves out passes after turn 30 and games that someone did not play. People stop when they give up, and a network that learned this never moved. `practice` plays 512 games against itself with PPO. Only winning counts, and only the quarter of the positions with the most surprising results is used.
+`imitate` learns the moves of recorded games. It leaves out passes after turn 30 and games that someone did not play. People stop when they give up, and a network that learned this never moved. `practice` continues from a checkpoint for a time budget. `self-play` starts from a random network and runs a fixed number of rounds. Both use PPO and keep the quarter of positions with the most surprising results. An unfinished game at the turn limit uses its last value estimate. Report these truncations separately from decisive games.
 
 ## Lab
 

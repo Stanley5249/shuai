@@ -58,7 +58,9 @@ Verus has its own compiler and takes about a minute, so `just prove` is not part
 
 ## Simulate for experiments
 
-generals.io is built for strangers who play online. Shuai's simulator is built for one developer who tests bots, so it shares the rules and not the service. Turns, fog, move order, captures and updates follow the site exactly, because a bot tested against other rules learns the wrong lesson.
+Shuai models the [1v1 rules](game.md) that affect bot decisions. Live updates check what each player saw. Public replays check executed moves and results. Neither establishes agreement on every possible board.
+
+Training and development games call the simulator directly for throughput. In [external evaluation](evaluation.md), both clients use Socket.IO because an in-process player could block the clock while deciding. Keep those games out of training and selection so repeated tuning cannot turn the test opponent into a training target.
 
 The lab leaves out matchmaking, chat, rematches, accounts and idle kicks. It adds what an online game cannot have: pausing, rewinding, branching, changing who plays, and maps as text. Terrain and modifiers that ladder games do not use stay out until a bot needs them.
 
