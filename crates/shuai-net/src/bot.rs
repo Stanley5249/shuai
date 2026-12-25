@@ -83,10 +83,10 @@ impl Shuai {
     /// move that the player made, unless the game ends here.
     pub fn think(&mut self, view: &View) -> Option<Thoughts> {
         self.observe(view);
-        self.prediction(view)
+        self.evaluate(view).map(|(_, thoughts)| thoughts)
     }
 
-    fn prediction(&self, view: &View) -> Option<Thoughts> {
+    fn evaluate(&self, view: &View) -> Option<(Vec<f32>, Thoughts)> {
         let observer = self.observer.as_ref()?;
         let mut inputs = vec![0.0; TOKENS * INPUTS];
         observer.encode(&mut inputs);
@@ -112,11 +112,12 @@ impl Shuai {
                 f32::NEG_INFINITY
             }
         });
-        Some(Thoughts {
+        let thoughts = Thoughts {
             win: 1.0 / (1.0 + (-answer.win()).exp()),
             general: softmax(logits.collect()),
             moves,
-        })
+        };
+        Some((outputs, thoughts))
     }
 
     fn observe(&mut self, view: &View) {
@@ -159,9 +160,9 @@ impl Shuai {
                 }
             }
         }
-        let thoughts = self.prediction(view)?;
+        let (outputs, thoughts) = self.evaluate(view)?;
         if self.mode == Mode::Search {
-            return crate::search::choose(view, &thoughts);
+            return crate::search::choose(view, observer, &self.network, &outputs, &thoughts);
         }
         if self.mode == Mode::Standard {
             self.strategy
