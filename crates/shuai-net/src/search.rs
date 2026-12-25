@@ -4,8 +4,9 @@
 //! policy, hidden-general belief, hidden-enemy-land belief, win-value predictions, and
 //! optional self-play-trained [`SearchWeights`].
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::BinaryHeap;
 
 use shuai_sim::prelude::{Attack, Terrain, View};
 
@@ -64,8 +65,80 @@ fn attack_key(attack: Attack) -> MoveKey {
     (attack.start, attack.end, attack.half)
 }
 
-fn option_key(attack: Option<Attack>) -> Option<MoveKey> {
-    attack.map(attack_key)
+fn move_index(width: usize, size: usize, attack: Attack) -> Option<usize> {
+    if attack.start >= size || attack.end >= size {
+        return None;
+    }
+    let dir = if attack.end + width == attack.start {
+        0
+    } else if attack.end == attack.start + width {
+        1
+    } else if attack.end + 1 == attack.start {
+        2
+    } else if attack.end == attack.start + 1 {
+        3
+    } else {
+        return None;
+    };
+    Some(attack.start * 8 + dir * 2 + usize::from(attack.half))
+}
+
+#[derive(Default)]
+struct SearchScratch {
+    is_city: Vec<bool>,
+    p_gen: Vec<f32>,
+    p_enemy: Vec<f32>,
+    goal_pot: Vec<f32>,
+    walkable: Vec<bool>,
+    bfs_dist: Vec<usize>,
+    bfs_queue: Vec<usize>,
+    home_dist: Vec<usize>,
+    toward_home: Vec<usize>,
+    home_path_cost: Vec<i32>,
+    heap: BinaryHeap<(Reverse<i32>, usize)>,
+    threat_path: Vec<bool>,
+    log_probs: Vec<f32>,
+    pass_log_prob: f32,
+    fog_reveal_cache: Vec<f32>,
+    best_nodes: Vec<BeamNode>,
+    current: Vec<BeamNode>,
+    next_layer: Vec<BeamNode>,
+    kept: Vec<BeamNode>,
+    per_tile: Vec<u8>,
+    per_first: Vec<u8>,
+    gt_depth: Vec<usize>,
+    gt_parent: Vec<usize>,
+    gt_selected: Vec<bool>,
+    gt_children: Vec<usize>,
+    gt_queue: Vec<usize>,
+    gt_reachable: Vec<usize>,
+}
+
+impl SearchScratch {
+    fn populate_log_probs(&mut self, width: usize, size: usize, thoughts: &Thoughts) {
+        self.log_probs.clear();
+        self.log_probs.resize(size * 8, -6.0);
+        self.pass_log_prob = -6.0;
+        for &(attack, chance) in &thoughts.moves {
+            let lp = chance.max(1e-6).ln();
+            match attack {
+                None => self.pass_log_prob = lp,
+                Some(attack) => {
+                    if let Some(index) = move_index(width, size, attack) {
+                        self.log_probs[index] = lp;
+                    }
+                }
+            }
+        }
+    }
+
+    fn log_prob(&self, width: usize, size: usize, attack: Attack) -> f32 {
+        move_index(width, size, attack).map_or(-6.0, |index| self.log_probs[index])
+    }
+}
+
+thread_local! {
+    static SCRATCH: RefCell<SearchScratch> = RefCell::new(SearchScratch::default());
 }
 
 #[derive(Clone, Copy)]
@@ -75,7 +148,10 @@ struct Threat {
     surplus: i32,
 }
 
+#[derive(Clone)]
 struct Context {
+    width: usize,
+    size: usize,
     me: Terrain,
     enemy: Terrain,
     home: usize,
@@ -84,15 +160,9 @@ struct Context {
     opp_army: i32,
     my_land: i32,
     opp_land: i32,
-    is_city: Vec<bool>,
-    p_gen: Vec<f32>,
-    p_enemy: Vec<f32>,
-    goal_pot: Vec<f32>,
-    home_dist: Vec<usize>,
-    home_path_cost: Vec<i32>,
     nearest_enemy_home_dist: usize,
+    has_nearby_enemy: bool,
     threat: Option<Threat>,
-    threat_path: Vec<bool>,
     rem_to_farm: u32,
     last_move: Option<Attack>,
     weights: SearchWeights,
@@ -105,6 +175,7 @@ struct Context {
 )]
 struct BeamNode {
     first_move: Attack,
+    first_slot: u16,
     tile: usize,
     army: i32,
     start_army: i32,
@@ -170,23 +241,39 @@ pub fn rank_candidates(
         return Vec::new();
     }
     let search_weights = weights.cloned().unwrap_or_default();
-    let Some(context) = build_context(view, observer, outputs, thoughts, search_weights) else {
-        return Vec::new();
-    };
-    let mut log_probs: HashMap<Option<MoveKey>, f32> = HashMap::with_capacity(thoughts.moves.len());
-    for &(attack, chance) in &thoughts.moves {
-        log_probs.insert(option_key(attack), chance.max(1e-6).ln());
-    }
-    let ranked = gather_all_candidates(view, observer, &context, &log_probs);
-    ranked
-        .into_iter()
-        .map(|node| (node.first_move, node.score))
-        .collect()
+    SCRATCH.with_borrow_mut(|scratch| {
+        let Some(context) =
+            build_context(view, observer, outputs, thoughts, search_weights, scratch)
+        else {
+            return Vec::new();
+        };
+        scratch.populate_log_probs(context.width, context.size, thoughts);
+        gather_all_candidates(view, observer, &context, scratch);
+        scratch
+            .best_nodes
+            .iter()
+            .map(|node| (node.first_move, node.score))
+            .collect()
+    })
+}
+
+enum ChoiceStage {
+    Immediate(Option<Attack>),
+    Rerank {
+        top_beam_score: f32,
+        value_weight: f32,
+        shortlist: Vec<(Option<Attack>, f32, f32)>,
+        batch_inputs: Vec<f32>,
+    },
 }
 
 /// Chooses a move by running multi-step belief beam search steered before pruning by the
 /// network's policy, general belief, enemy-land belief, and optional learned `SearchWeights`,
 /// then reranking competitive candidates with multi-step simulated post-state neural value.
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds rerank shortlist before releasing scratch borrow for evaluator forward_batch"
+)]
 pub(super) fn choose(
     view: &View,
     observer: &Observer,
@@ -199,113 +286,143 @@ pub(super) fn choose(
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     }
     let search_weights = network.search_weights().cloned().unwrap_or_default();
-    let Some(context) = build_context(view, observer, outputs, thoughts, search_weights) else {
-        return thoughts.moves.first().and_then(|&(attack, _)| attack);
-    };
 
-    let mut log_probs: HashMap<Option<MoveKey>, f32> = HashMap::with_capacity(thoughts.moves.len());
-    for &(attack, chance) in &thoughts.moves {
-        log_probs.insert(option_key(attack), chance.max(1e-6).ln());
-    }
-
-    let best_by_first = gather_all_candidates(view, observer, &context, &log_probs);
-    if best_by_first.is_empty() {
-        return thoughts.moves.first().and_then(|&(attack, _)| attack);
-    }
-
-    if best_by_first[0].killed_general || (best_by_first[0].saved_home && context.threat.is_some())
-    {
-        return Some(best_by_first[0].first_move);
-    }
-
-    let value_weight = context.weights.0[23];
-    if value_weight.abs() < 0.25 {
-        return Some(best_by_first[0].first_move);
-    }
-
-    let top_beam_score = best_by_first[0].score;
-    let mut shortlist: Vec<(Option<Attack>, Vec<Attack>, f32)> =
-        Vec::with_capacity(VALUE_RERANK_TOP_K + 1);
-    for node in &best_by_first {
-        if shortlist.len() >= VALUE_RERANK_TOP_K {
-            break;
-        }
-        if shortlist.is_empty() || top_beam_score - node.score <= VALUE_RERANK_MARGIN {
-            shortlist.push((
-                Some(node.first_move),
-                node.plan_steps(VALUE_ROLLOUT_STEPS),
-                node.score,
-            ));
-        }
-    }
-    if let Some(&(raw_best, raw_prob)) = thoughts.moves.first()
-        && raw_prob >= 0.15
-        && !shortlist.iter().any(|(cand, _, _)| *cand == raw_best)
-    {
-        let (steps, fallback_score) = if let Some(attack) = raw_best {
-            if let Some(node) = best_by_first.iter().find(|node| node.first_move == attack) {
-                (node.plan_steps(VALUE_ROLLOUT_STEPS), node.score)
-            } else {
-                (vec![attack], top_beam_score - VALUE_RERANK_MARGIN)
-            }
-        } else {
-            let pass_lp = log_probs.get(&None).copied().unwrap_or(-6.0);
-            let score = if context.threat.is_some() {
-                -200.0
-            } else {
-                context.weights.0[0] * (pass_lp / 3.0)
-            };
-            (Vec::new(), score)
+    let stage = SCRATCH.with_borrow_mut(|scratch| {
+        let Some(context) =
+            build_context(view, observer, outputs, thoughts, search_weights, scratch)
+        else {
+            return ChoiceStage::Immediate(thoughts.moves.first().and_then(|&(attack, _)| attack));
         };
-        if top_beam_score - fallback_score <= VALUE_RERANK_MARGIN {
-            shortlist.push((raw_best, steps, fallback_score));
+        scratch.populate_log_probs(context.width, context.size, thoughts);
+        gather_all_candidates(view, observer, &context, scratch);
+        if scratch.best_nodes.is_empty() {
+            return ChoiceStage::Immediate(thoughts.moves.first().and_then(|&(attack, _)| attack));
+        }
+        let best0 = scratch.best_nodes[0];
+        if best0.killed_general || (best0.saved_home && context.threat.is_some()) {
+            return ChoiceStage::Immediate(Some(best0.first_move));
+        }
+
+        let value_weight = context.weights.0[23];
+        if value_weight.abs() < 0.25 {
+            return ChoiceStage::Immediate(Some(best0.first_move));
+        }
+
+        let top_beam_score = best0.score;
+        let mut plans: Vec<(Option<Attack>, Vec<Attack>, f32, f32)> =
+            Vec::with_capacity(VALUE_RERANK_TOP_K + 1);
+        for node in &scratch.best_nodes {
+            if plans.len() >= VALUE_RERANK_TOP_K {
+                break;
+            }
+            if plans.is_empty() || top_beam_score - node.score <= VALUE_RERANK_MARGIN {
+                let lp = scratch.log_prob(context.width, context.size, node.first_move);
+                plans.push((
+                    Some(node.first_move),
+                    node.plan_steps(VALUE_ROLLOUT_STEPS),
+                    node.score,
+                    lp,
+                ));
+            }
+        }
+        if let Some(&(raw_best, raw_prob)) = thoughts.moves.first()
+            && raw_prob >= 0.15
+            && !plans.iter().any(|(cand, _, _, _)| *cand == raw_best)
+        {
+            let (steps, fallback_score, lp) = if let Some(attack) = raw_best {
+                let lp = scratch.log_prob(context.width, context.size, attack);
+                if let Some(node) = scratch
+                    .best_nodes
+                    .iter()
+                    .find(|node| node.first_move == attack)
+                {
+                    (node.plan_steps(VALUE_ROLLOUT_STEPS), node.score, lp)
+                } else {
+                    (vec![attack], top_beam_score - VALUE_RERANK_MARGIN, lp)
+                }
+            } else {
+                let pass_lp = scratch.pass_log_prob;
+                let score = if context.threat.is_some() {
+                    -200.0
+                } else {
+                    context.weights.0[0] * (pass_lp / 3.0)
+                };
+                (Vec::new(), score, pass_lp)
+            };
+            if top_beam_score - fallback_score <= VALUE_RERANK_MARGIN {
+                plans.push((raw_best, steps, fallback_score, lp));
+            }
+        }
+
+        if plans.len() == 1 {
+            return ChoiceStage::Immediate(plans[0].0);
+        }
+
+        let mut batch_inputs = Vec::with_capacity(plans.len() * TOKENS * INPUTS);
+        let mut shortlist = Vec::with_capacity(plans.len());
+        for (candidate, plan, beam_score, lp) in plans {
+            simulate_plan_inputs(
+                view,
+                observer,
+                &context,
+                &scratch.is_city,
+                &plan,
+                &mut batch_inputs,
+            );
+            shortlist.push((candidate, beam_score, lp));
+        }
+        ChoiceStage::Rerank {
+            top_beam_score,
+            value_weight,
+            shortlist,
+            batch_inputs,
+        }
+    });
+
+    match stage {
+        ChoiceStage::Immediate(choice) => choice,
+        ChoiceStage::Rerank {
+            top_beam_score,
+            value_weight,
+            shortlist,
+            batch_inputs,
+        } => {
+            let batch_outputs = evaluator.forward_batch(&batch_inputs, shortlist.len());
+            let mut chosen = shortlist[0].0;
+            let mut best_total = f32::NEG_INFINITY;
+            for (&(candidate, beam_score, lp), post_outputs) in shortlist
+                .iter()
+                .zip(batch_outputs.as_chunks::<{ TOKENS * OUTPUTS }>().0)
+            {
+                let win_logit = Answer::new(post_outputs).win();
+                let post_win = 1.0 / (1.0 + (-win_logit).exp());
+                let delta_v = post_win - thoughts.win;
+                let total = (beam_score - top_beam_score) + value_weight * delta_v + 0.35 * lp;
+                if total > best_total {
+                    best_total = total;
+                    chosen = candidate;
+                }
+            }
+            chosen
         }
     }
-
-    if shortlist.len() == 1 {
-        return shortlist[0].0;
-    }
-
-    let mut batch_inputs = Vec::with_capacity(shortlist.len() * TOKENS * INPUTS);
-    for (_, plan, _) in &shortlist {
-        simulate_plan_inputs(view, observer, &context, plan, &mut batch_inputs);
-    }
-    let batch_outputs = evaluator.forward_batch(&batch_inputs, shortlist.len());
-
-    let mut chosen = shortlist[0].0;
-    let mut best_total = f32::NEG_INFINITY;
-    for ((candidate, _, beam_score), post_outputs) in shortlist
-        .iter()
-        .zip(batch_outputs.as_chunks::<{ TOKENS * OUTPUTS }>().0)
-    {
-        let win_logit = Answer::new(post_outputs).win();
-        let post_win = 1.0 / (1.0 + (-win_logit).exp());
-        let delta_v = post_win - thoughts.win;
-        let lp = log_probs
-            .get(&option_key(*candidate))
-            .copied()
-            .unwrap_or(-6.0);
-        let total = (*beam_score - top_beam_score) + value_weight * delta_v + 0.35 * lp;
-        if total > best_total {
-            best_total = total;
-            chosen = *candidate;
-        }
-    }
-    chosen
 }
 
 fn gather_all_candidates(
     view: &View,
     observer: &Observer,
     context: &Context,
-    log_probs: &HashMap<Option<MoveKey>, f32>,
-) -> Vec<BeamNode> {
-    let mut ranked = beam_search(view, observer, context, log_probs);
-    add_front_gather_candidate(view, context, log_probs, &mut ranked);
-    add_city_gather_candidate(view, observer, context, log_probs, &mut ranked);
-    add_home_defense_gather_candidate(view, context, log_probs, &mut ranked);
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
-    ranked
+    scratch: &mut SearchScratch,
+) {
+    beam_search(view, observer, context, scratch);
+    add_front_gather_candidate(view, context, scratch);
+    add_city_gather_candidate(view, observer, context, scratch);
+    add_home_defense_gather_candidate(view, context, scratch);
+    scratch.best_nodes.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| attack_key(a.first_move).cmp(&attack_key(b.first_move)))
+    });
 }
 
 fn upsert_candidate(ranked: &mut Vec<BeamNode>, candidate: BeamNode) {
@@ -321,56 +438,75 @@ fn upsert_candidate(ranked: &mut Vec<BeamNode>, candidate: BeamNode) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "runs BFS, greedy branch selection, and leaf extraction over reusable scratch buffers"
+)]
 fn bounded_gather_tree(
     view: &View,
     context: &Context,
+    scratch: &mut SearchScratch,
     root: usize,
     budget: usize,
 ) -> Option<(Attack, i32)> {
-    let size = view.grid.size();
+    let size = context.size;
     let reserve = home_soft_reserve(view, context);
     let avail = |tile: usize| {
         let keep = if tile == context.home { reserve } else { 1 };
         (view.armies[tile] - keep).max(0)
     };
 
-    let mut depth = vec![INF; size];
-    let mut parent = vec![INF; size];
-    let mut queue = VecDeque::new();
-    depth[root] = 0;
-    queue.push_back(root);
-    while let Some(tile) = queue.pop_front() {
-        let d = depth[tile];
+    scratch.gt_depth.clear();
+    scratch.gt_depth.resize(size, INF);
+    scratch.gt_parent.clear();
+    scratch.gt_parent.resize(size, INF);
+    scratch.gt_queue.clear();
+    scratch.gt_reachable.clear();
+
+    scratch.gt_depth[root] = 0;
+    scratch.gt_queue.push(root);
+    let mut head = 0;
+    while head < scratch.gt_queue.len() {
+        let tile = scratch.gt_queue[head];
+        head += 1;
+        let d = scratch.gt_depth[tile];
         if d >= budget {
             continue;
         }
         for next in view.grid.neighbors(tile) {
-            if depth[next] == INF && view.terrain[next] == context.me {
-                depth[next] = d + 1;
-                parent[next] = tile;
-                queue.push_back(next);
+            if scratch.gt_depth[next] == INF && view.terrain[next] == context.me {
+                scratch.gt_depth[next] = d + 1;
+                scratch.gt_parent[next] = tile;
+                scratch.gt_queue.push(next);
+                scratch.gt_reachable.push(next);
             }
         }
     }
+    if scratch.gt_reachable.is_empty() {
+        return None;
+    }
+    // Ascending tile order preserves exact tie-breaking against a full 0..size scan.
+    scratch.gt_reachable.sort_unstable();
 
-    let mut selected = vec![false; size];
-    selected[root] = true;
+    scratch.gt_selected.clear();
+    scratch.gt_selected.resize(size, false);
+    scratch.gt_selected[root] = true;
     let mut edges_used = 0_usize;
     let mut total_gain = avail(root);
 
     while edges_used < budget {
         let mut best_branch: Option<(f32, usize, usize, i32)> = None;
-        for tile in 0..size {
-            if selected[tile] || depth[tile] > budget {
+        for &tile in &scratch.gt_reachable {
+            if scratch.gt_selected[tile] {
                 continue;
             }
             let mut cursor = tile;
             let mut needed = 0_usize;
             let mut gain = 0_i32;
-            while !selected[cursor] {
+            while !scratch.gt_selected[cursor] {
                 gain += avail(cursor);
                 needed += 1;
-                cursor = parent[cursor];
+                cursor = scratch.gt_parent[cursor];
                 if cursor == INF {
                     needed = INF;
                     break;
@@ -389,27 +525,28 @@ fn bounded_gather_tree(
             break;
         };
         let mut cursor = tile;
-        while !selected[cursor] {
-            selected[cursor] = true;
-            cursor = parent[cursor];
+        while !scratch.gt_selected[cursor] {
+            scratch.gt_selected[cursor] = true;
+            cursor = scratch.gt_parent[cursor];
         }
         edges_used += needed;
         total_gain += gain;
     }
 
-    let mut children = vec![0_usize; size];
-    for tile in 0..size {
-        if selected[tile] && tile != root && parent[tile] != INF {
-            children[parent[tile]] += 1;
+    scratch.gt_children.clear();
+    scratch.gt_children.resize(size, 0);
+    for &tile in &scratch.gt_reachable {
+        if scratch.gt_selected[tile] && scratch.gt_parent[tile] != INF {
+            scratch.gt_children[scratch.gt_parent[tile]] += 1;
         }
     }
 
     let mut best_leaf: Option<(usize, i32, usize)> = None;
-    for tile in 0..size {
-        if selected[tile] && tile != root && children[tile] == 0 {
+    for &tile in &scratch.gt_reachable {
+        if scratch.gt_selected[tile] && scratch.gt_children[tile] == 0 {
             let a = avail(tile);
             if a > 0 {
-                let key = (depth[tile], a, tile);
+                let key = (scratch.gt_depth[tile], a, tile);
                 if best_leaf.is_none_or(|best| key > best) {
                     best_leaf = Some(key);
                 }
@@ -417,7 +554,7 @@ fn bounded_gather_tree(
         }
     }
     let (_, _, leaf) = best_leaf?;
-    let next = parent[leaf];
+    let next = scratch.gt_parent[leaf];
     if next == INF {
         return None;
     }
@@ -427,7 +564,15 @@ fn bounded_gather_tree(
         end: next,
         half,
     };
-    if leaf == context.home && leaves_home_lethal(view, context, attack) {
+    if leaf == context.home
+        && leaves_home_lethal(
+            view,
+            context,
+            &scratch.home_dist,
+            &scratch.home_path_cost,
+            attack,
+        )
+    {
         return None;
     }
     Some((attack, total_gain))
@@ -437,14 +582,9 @@ fn bounded_gather_tree(
     clippy::cast_precision_loss,
     reason = "armies and turn counts fit cleanly in f32"
 )]
-fn add_front_gather_candidate(
-    view: &View,
-    context: &Context,
-    log_probs: &HashMap<Option<MoveKey>, f32>,
-    ranked: &mut Vec<BeamNode>,
-) {
+fn add_front_gather_candidate(view: &View, context: &Context, scratch: &mut SearchScratch) {
     let w = &context.weights.0;
-    let size = view.grid.size();
+    let size = context.size;
     let reserve = home_soft_reserve(view, context);
     let max_stack = (0..size)
         .filter(|&t| view.terrain[t] == context.me)
@@ -474,7 +614,7 @@ fn add_front_gather_candidate(
                 } else {
                     0.0
                 };
-                context.goal_pot[tile] * 2.8 + front + army + keep_rally
+                scratch.goal_pot[tile] * 2.8 + front + army + keep_rally
             };
             score(a).total_cmp(&score(b))
         });
@@ -485,7 +625,8 @@ fn add_front_gather_candidate(
     let budget = usize::try_from(context.rem_to_farm.saturating_sub(8))
         .unwrap_or(10)
         .clamp(6, 14);
-    let Some((attack, total_gain)) = bounded_gather_tree(view, context, root, budget) else {
+    let Some((attack, total_gain)) = bounded_gather_tree(view, context, scratch, root, budget)
+    else {
         return;
     };
 
@@ -495,20 +636,15 @@ fn add_front_gather_candidate(
     } else {
         0.0
     };
-    let lp = log_probs
-        .get(&Some(attack_key(attack)))
-        .copied()
-        .unwrap_or(-6.0);
-    let progress = (context.goal_pot[attack.end] - context.goal_pot[attack.start]).max(0.0);
+    let lp = scratch.log_prob(context.width, context.size, attack);
+    let progress = (scratch.goal_pot[attack.end] - scratch.goal_pot[attack.start]).max(0.0);
     let score = w[0] * (lp / 3.0)
         + w[19] * ((total_gain as f32).sqrt() / 4.0)
         + w[20] * scatter
         + w[1] * 0.5 * progress
-        + w[2] * context.goal_pot[root];
-    upsert_candidate(
-        ranked,
-        make_synthetic_node(view, context, attack, lp, total_gain, score),
-    );
+        + w[2] * scratch.goal_pot[root];
+    let node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+    upsert_candidate(&mut scratch.best_nodes, node);
 }
 
 #[expect(
@@ -520,8 +656,7 @@ fn add_city_gather_candidate(
     view: &View,
     observer: &Observer,
     context: &Context,
-    log_probs: &HashMap<Option<MoveKey>, f32>,
-    ranked: &mut Vec<BeamNode>,
+    scratch: &mut SearchScratch,
 ) {
     if view.turn < 65 || context.nearest_enemy_home_dist <= 6 {
         return;
@@ -540,7 +675,7 @@ fn add_city_gather_candidate(
         if remain * 100 < context.opp_army * 56 {
             continue;
         }
-        let d_home = context.home_dist[city];
+        let d_home = scratch.home_dist[city];
         if d_home > 9 {
             continue;
         }
@@ -571,33 +706,35 @@ fn add_city_gather_candidate(
     };
 
     if let Some(anchor) = anchor {
-        let Some((attack, total_gain)) = bounded_gather_tree(view, context, anchor, 10) else {
+        let Some((attack, total_gain)) = bounded_gather_tree(view, context, scratch, anchor, 10)
+        else {
             return;
         };
         if total_gain <= cost + 2 {
             return;
         }
-        let lp = log_probs
-            .get(&Some(attack_key(attack)))
-            .copied()
-            .unwrap_or(-6.0);
+        let lp = scratch.log_prob(context.width, context.size, attack);
         let score = w[0] * (lp / 3.0) + w[21] * urgency + 0.3 * ((total_gain - cost) as f32).sqrt();
-        upsert_candidate(
-            ranked,
-            make_synthetic_node(view, context, attack, lp, total_gain, score),
-        );
+        let node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+        upsert_candidate(&mut scratch.best_nodes, node);
     } else {
         // Approach an unadjacent affordable city if a stack within 6 steps can capture it.
-        let dist_city = bfs_walkable(view, observer, &context.is_city, city);
+        bfs_walkable(
+            view,
+            &scratch.walkable,
+            city,
+            &mut scratch.bfs_dist,
+            &mut scratch.bfs_queue,
+        );
         let reserve = home_soft_reserve(view, context);
-        let stack = (0..view.grid.size())
+        let stack = (0..context.size)
             .filter(|&t| {
                 let keep = if t == context.home { reserve } else { 1 };
                 view.terrain[t] == context.me
                     && view.armies[t] - keep > cost + 2
-                    && dist_city[t] <= 6
+                    && scratch.bfs_dist[t] <= 6
             })
-            .min_by_key(|&t| dist_city[t]);
+            .min_by_key(|&t| scratch.bfs_dist[t]);
         let Some(stack) = stack else {
             return;
         };
@@ -606,9 +743,9 @@ fn add_city_gather_candidate(
             .neighbors(stack)
             .filter(|&n| {
                 !matches!(view.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
-                    && dist_city[n] < dist_city[stack]
+                    && scratch.bfs_dist[n] < scratch.bfs_dist[stack]
             })
-            .min_by_key(|&n| dist_city[n]);
+            .min_by_key(|&n| scratch.bfs_dist[n]);
         let Some(next) = next else {
             return;
         };
@@ -617,28 +754,33 @@ fn add_city_gather_candidate(
             end: next,
             half: false,
         };
-        if stack == context.home && leaves_home_lethal(view, context, attack) {
+        if stack == context.home
+            && leaves_home_lethal(
+                view,
+                context,
+                &scratch.home_dist,
+                &scratch.home_path_cost,
+                attack,
+            )
+        {
             return;
         }
-        let lp = log_probs
-            .get(&Some(attack_key(attack)))
-            .copied()
-            .unwrap_or(-6.0);
+        let lp = scratch.log_prob(context.width, context.size, attack);
         let score = w[0] * (lp / 3.0) + w[21] * urgency * 0.9;
-        upsert_candidate(
-            ranked,
-            make_synthetic_node(view, context, attack, lp, view.armies[stack], score),
+        let node = make_synthetic_node(
+            view,
+            &scratch.goal_pot,
+            attack,
+            lp,
+            view.armies[stack],
+            score,
         );
+        upsert_candidate(&mut scratch.best_nodes, node);
     }
 }
 
 #[expect(clippy::cast_precision_loss, reason = "armies fit cleanly in f32")]
-fn add_home_defense_gather_candidate(
-    view: &View,
-    context: &Context,
-    log_probs: &HashMap<Option<MoveKey>, f32>,
-    ranked: &mut Vec<BeamNode>,
-) {
+fn add_home_defense_gather_candidate(view: &View, context: &Context, scratch: &mut SearchScratch) {
     if context.nearest_enemy_home_dist > 6 {
         return;
     }
@@ -646,26 +788,22 @@ fn add_home_defense_gather_candidate(
     if view.armies[context.home] >= desired {
         return;
     }
-    let Some((attack, total_gain)) = bounded_gather_tree(view, context, context.home, 6) else {
+    let Some((attack, total_gain)) = bounded_gather_tree(view, context, scratch, context.home, 6)
+    else {
         return;
     };
     let w = &context.weights.0;
-    let lp = log_probs
-        .get(&Some(attack_key(attack)))
-        .copied()
-        .unwrap_or(-6.0);
+    let lp = scratch.log_prob(context.width, context.size, attack);
     let deficit = (desired - view.armies[context.home]) as f32;
     let urgency = (deficit / desired.max(1) as f32).clamp(0.2, 1.2);
     let score = w[0] * (lp / 3.0) + w[22] * urgency + 0.4 * (total_gain as f32).sqrt();
-    upsert_candidate(
-        ranked,
-        make_synthetic_node(view, context, attack, lp, total_gain, score),
-    );
+    let node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
+    upsert_candidate(&mut scratch.best_nodes, node);
 }
 
 fn make_synthetic_node(
     view: &View,
-    context: &Context,
+    goal_pot: &[f32],
     attack: Attack,
     first_log_p: f32,
     gathered_army: i32,
@@ -681,6 +819,7 @@ fn make_synthetic_node(
     visited[1] = u16::try_from(attack.end).unwrap_or(0);
     BeamNode {
         first_move: attack,
+        first_slot: u16::MAX,
         tile: attack.end,
         army: moving + view.armies[attack.end],
         start_army: moving,
@@ -700,8 +839,8 @@ fn make_synthetic_node(
         net_army_spent: 0,
         gathered_army,
         exposure_penalty: 0.0,
-        start_goal_pot: context.goal_pot[attack.start],
-        max_goal_pot: context.goal_pot[attack.end],
+        start_goal_pot: goal_pot[attack.start],
+        max_goal_pot: goal_pot[attack.end],
         continues_stack: false,
         backtrack: false,
         score,
@@ -739,15 +878,16 @@ fn home_soft_reserve(view: &View, context: &Context) -> i32 {
     }
 }
 
-fn beam_search(
-    view: &View,
-    observer: &Observer,
-    context: &Context,
-    log_probs: &HashMap<Option<MoveKey>, f32>,
-) -> Vec<BeamNode> {
-    let size = view.grid.size();
-    let mut current: Vec<BeamNode> = Vec::new();
-    let mut best_for_first: HashMap<MoveKey, BeamNode> = HashMap::new();
+#[expect(
+    clippy::too_many_lines,
+    reason = "beam search reuses scratch buffers in one tight loop"
+)]
+fn beam_search(view: &View, observer: &Observer, context: &Context, scratch: &mut SearchScratch) {
+    let size = context.size;
+    scratch.current.clear();
+    scratch.best_nodes.clear();
+    scratch.fog_reveal_cache.clear();
+    scratch.fog_reveal_cache.resize(size, -1.0);
 
     for start in 0..size {
         if view.terrain[start] != context.me || view.armies[start] < 2 {
@@ -766,12 +906,15 @@ fn beam_search(
                 if moving < 1 {
                     continue;
                 }
-                let home_unsafe =
-                    start == context.home && leaves_home_lethal(view, context, first_move);
-                let first_log_p = log_probs
-                    .get(&Some(attack_key(first_move)))
-                    .copied()
-                    .unwrap_or(-6.0);
+                let home_unsafe = start == context.home
+                    && leaves_home_lethal(
+                        view,
+                        context,
+                        &scratch.home_dist,
+                        &scratch.home_path_cost,
+                        first_move,
+                    );
+                let first_log_p = scratch.log_prob(context.width, size, first_move);
                 let backtrack = context
                     .last_move
                     .is_some_and(|last| last.end == start && last.start == end);
@@ -782,6 +925,7 @@ fn beam_search(
                 visited[0] = u16::try_from(start).unwrap_or(0);
                 let seed = BeamNode {
                     first_move,
+                    first_slot: 0,
                     tile: start,
                     army: moving + 1,
                     start_army: moving,
@@ -801,28 +945,53 @@ fn beam_search(
                     net_army_spent: 0,
                     gathered_army: 0,
                     exposure_penalty: 0.0,
-                    start_goal_pot: context.goal_pot[start],
-                    max_goal_pot: context.goal_pot[start],
+                    start_goal_pot: scratch.goal_pot[start],
+                    max_goal_pot: scratch.goal_pot[start],
                     continues_stack,
                     backtrack,
                     score: f32::NEG_INFINITY,
                 };
-                if let Some(next_node) = step_node(view, observer, context, seed, end, moving) {
-                    record_best(&mut best_for_first, next_node);
-                    current.push(next_node);
+                if let Some(mut next_node) = step_node(
+                    view,
+                    observer,
+                    context,
+                    &scratch.is_city,
+                    &scratch.p_gen,
+                    &scratch.p_enemy,
+                    &scratch.goal_pot,
+                    &scratch.threat_path,
+                    &mut scratch.fog_reveal_cache,
+                    seed,
+                    end,
+                    moving,
+                ) {
+                    let slot = u16::try_from(scratch.best_nodes.len()).unwrap_or(u16::MAX);
+                    next_node.first_slot = slot;
+                    scratch.best_nodes.push(next_node);
+                    scratch.current.push(next_node);
                 }
             }
         }
     }
 
-    prune_layer(&mut current, BEAM_WIDTH);
+    let num_first = scratch.best_nodes.len();
+    prune_layer(
+        &mut scratch.current,
+        &mut scratch.kept,
+        &mut scratch.per_tile,
+        &mut scratch.per_first,
+        size,
+        num_first,
+        BEAM_WIDTH,
+    );
 
     for _depth in 1..DEPTH {
-        if current.is_empty() {
+        if scratch.current.is_empty() {
             break;
         }
-        let mut next_layer: Vec<BeamNode> = Vec::with_capacity(current.len() * 3);
-        for node in &current {
+        scratch.next_layer.clear();
+        for index in 0..scratch.current.len() {
+            let node = scratch.current[index];
             if node.killed_general || node.army <= 1 || usize::from(node.len) > DEPTH {
                 continue;
             }
@@ -833,37 +1002,59 @@ fn beam_search(
                 {
                     continue;
                 }
-                if let Some(child) = step_node(view, observer, context, *node, next, moving) {
-                    record_best(&mut best_for_first, child);
-                    next_layer.push(child);
+                if let Some(child) = step_node(
+                    view,
+                    observer,
+                    context,
+                    &scratch.is_city,
+                    &scratch.p_gen,
+                    &scratch.p_enemy,
+                    &scratch.goal_pot,
+                    &scratch.threat_path,
+                    &mut scratch.fog_reveal_cache,
+                    node,
+                    next,
+                    moving,
+                ) {
+                    let slot = usize::from(child.first_slot);
+                    if child.score > scratch.best_nodes[slot].score {
+                        scratch.best_nodes[slot] = child;
+                    }
+                    scratch.next_layer.push(child);
                 }
             }
         }
-        prune_layer(&mut next_layer, BEAM_WIDTH);
-        current = next_layer;
+        prune_layer(
+            &mut scratch.next_layer,
+            &mut scratch.kept,
+            &mut scratch.per_tile,
+            &mut scratch.per_first,
+            size,
+            num_first,
+            BEAM_WIDTH,
+        );
+        std::mem::swap(&mut scratch.current, &mut scratch.next_layer);
     }
-
-    best_for_first.into_values().collect()
 }
 
-fn record_best(map: &mut HashMap<MoveKey, BeamNode>, node: BeamNode) {
-    map.entry(attack_key(node.first_move))
-        .and_modify(|existing| {
-            if node.score > existing.score {
-                *existing = node;
-            }
-        })
-        .or_insert(node);
-}
-
-fn prune_layer(layer: &mut Vec<BeamNode>, width: usize) {
+fn prune_layer(
+    layer: &mut Vec<BeamNode>,
+    kept: &mut Vec<BeamNode>,
+    per_tile: &mut Vec<u8>,
+    per_first: &mut Vec<u8>,
+    size: usize,
+    num_first: usize,
+    width: usize,
+) {
     layer.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut kept: Vec<BeamNode> = Vec::with_capacity(width);
-    let mut per_tile: HashMap<usize, usize> = HashMap::new();
-    let mut per_first: HashMap<MoveKey, usize> = HashMap::new();
-    for node in layer.drain(..) {
-        let tile_count = per_tile.entry(node.tile).or_insert(0);
-        let first_count = per_first.entry(attack_key(node.first_move)).or_insert(0);
+    kept.clear();
+    per_tile.clear();
+    per_tile.resize(size, 0);
+    per_first.clear();
+    per_first.resize(num_first, 0);
+    for &node in layer.iter() {
+        let tile_count = &mut per_tile[node.tile];
+        let first_count = &mut per_first[usize::from(node.first_slot)];
         if *tile_count >= 2 || *first_count >= 4 {
             continue;
         }
@@ -874,11 +1065,12 @@ fn prune_layer(layer: &mut Vec<BeamNode>, width: usize) {
             break;
         }
     }
-    *layer = kept;
+    std::mem::swap(layer, kept);
 }
 
 #[expect(
     clippy::cast_precision_loss,
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "army counts fit cleanly in f32; handles every terrain transition in one pass"
 )]
@@ -886,6 +1078,12 @@ fn step_node(
     view: &View,
     observer: &Observer,
     context: &Context,
+    is_city: &[bool],
+    p_gen: &[f32],
+    p_enemy: &[f32],
+    goal_pot: &[f32],
+    threat_path: &[bool],
+    fog_reveal_cache: &mut [f32],
     mut node: BeamNode,
     next: usize,
     moving: i32,
@@ -907,14 +1105,14 @@ fn step_node(
         node.army = moving + view.armies[next];
         node.gathered_army += bonus;
         if let Some(threat) = context.threat
-            && (next == context.home || context.threat_path[next])
+            && (next == context.home || threat_path[next])
             && step_idx <= threat.dist
             && moving >= threat.surplus
         {
             node.saved_home = true;
         }
     } else if terrain == context.enemy {
-        let extra = if context.is_city[next] {
+        let extra = if is_city[next] {
             growth(view.turn, step_idx)
         } else {
             0
@@ -923,7 +1121,7 @@ fn step_node(
         if moving > def {
             node.army = moving - def;
             node.enemy_tiles += 1;
-            if context.is_city[next] {
+            if is_city[next] {
                 node.enemy_cities += 1;
             }
             node.enemy_army_wiped += def;
@@ -952,7 +1150,7 @@ fn step_node(
             return None;
         }
         node.army = moving - def;
-        if context.is_city[next] {
+        if is_city[next] {
             node.neutral_cities += 1;
         } else {
             node.empty_tiles += 1;
@@ -961,7 +1159,7 @@ fn step_node(
     } else {
         let est_def = if observer.remembered_terrain(next) == context.enemy {
             observer.remembered_army(next).max(1)
-        } else if context.p_enemy[next] > 0.35 {
+        } else if p_enemy[next] > 0.35 {
             2
         } else {
             0
@@ -970,18 +1168,26 @@ fn step_node(
             return None;
         }
         node.army = moving - est_def;
-        node.fog_enemy_exp += context.p_enemy[next];
-        if context.p_enemy[next] < 0.5 {
+        node.fog_enemy_exp += p_enemy[next];
+        if p_enemy[next] < 0.5 {
             node.empty_tiles += 1;
         }
         node.net_army_spent += est_def + 1;
-        let reveal: f32 = view
-            .grid
-            .surroundings(next)
-            .filter(|&tile| !observer.is_seen(tile))
-            .map(|tile| 0.15 + 6.0 * context.p_gen[tile])
-            .sum();
-        node.fog_reveal += reveal.min(2.5);
+        let cached = fog_reveal_cache[next];
+        let reveal = if cached >= 0.0 {
+            cached
+        } else {
+            let sum: f32 = view
+                .grid
+                .surroundings(next)
+                .filter(|&tile| !observer.is_seen(tile))
+                .map(|tile| 0.15 + 6.0 * p_gen[tile])
+                .sum();
+            let capped = sum.min(2.5);
+            fog_reveal_cache[next] = capped;
+            capped
+        };
+        node.fog_reveal += reveal;
     }
 
     if step_idx == 1 && !node.killed_general && !node.saved_home && node.army >= 4 {
@@ -999,8 +1205,8 @@ fn step_node(
     node.tile = next;
     node.visited[usize::from(node.len)] = u16::try_from(next).unwrap_or(0);
     node.len += 1;
-    node.max_goal_pot = node.max_goal_pot.max(context.goal_pot[next]);
-    node.score = score_node(&node, context);
+    node.max_goal_pot = node.max_goal_pot.max(goal_pot[next]);
+    node.score = score_node(&node, context, goal_pot);
     Some(node)
 }
 
@@ -1008,7 +1214,7 @@ fn step_node(
     clippy::cast_precision_loss,
     reason = "counts and armies are small enough for f32"
 )]
-fn score_node(node: &BeamNode, context: &Context) -> f32 {
+fn score_node(node: &BeamNode, context: &Context, goal_pot: &[f32]) -> f32 {
     let depth = node.depth() as f32;
     if node.killed_general {
         return 1000.0 - 2.0 * depth;
@@ -1063,7 +1269,7 @@ fn score_node(node: &BeamNode, context: &Context) -> f32 {
     };
 
     let path_gain = w[1] * (node.max_goal_pot - node.start_goal_pot)
-        + w[2] * context.goal_pot[node.tile]
+        + w[2] * goal_pot[node.tile]
         + w[3] * f32::from(node.enemy_cities)
         + w[4] * neutral_city_term
         + w[5] * (f32::from(node.enemy_tiles) / 3.0)
@@ -1092,6 +1298,7 @@ fn simulate_plan_inputs(
     view: &View,
     observer: &Observer,
     context: &Context,
+    is_city: &[bool],
     plan: &[Attack],
     target: &mut Vec<f32>,
 ) {
@@ -1100,7 +1307,7 @@ fn simulate_plan_inputs(
 
     if plan.is_empty() {
         apply_visible_enemy_reply(&mut sim_view, context, None);
-        advance_visible_turn(&mut sim_view, context);
+        advance_visible_turn(&mut sim_view, is_city);
         sim_obs.moved(None);
         sim_obs.update(&sim_view);
     } else {
@@ -1109,7 +1316,7 @@ fn simulate_plan_inputs(
             if step == 0 {
                 apply_visible_enemy_reply(&mut sim_view, context, Some(attack));
             }
-            advance_visible_turn(&mut sim_view, context);
+            advance_visible_turn(&mut sim_view, is_city);
             sim_obs.moved(Some(attack));
             sim_obs.update(&sim_view);
         }
@@ -1195,7 +1402,7 @@ fn apply_visible_enemy_reply(view: &mut View, context: &Context, candidate: Opti
     }
 }
 
-fn advance_visible_turn(view: &mut View, context: &Context) {
+fn advance_visible_turn(view: &mut View, is_city: &[bool]) {
     view.turn += 1;
     let recruit = view.turn.is_multiple_of(2);
     let farm = view.turn.is_multiple_of(50);
@@ -1209,7 +1416,7 @@ fn advance_visible_turn(view: &mut View, context: &Context) {
         }
         let is_gen = view.generals.contains(&Some(tile));
         let mut add = 0;
-        if recruit && (is_gen || context.is_city[tile]) {
+        if recruit && (is_gen || is_city[tile]) {
             add += 1;
         }
         if farm {
@@ -1219,16 +1426,22 @@ fn advance_visible_turn(view: &mut View, context: &Context) {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "populates reusable context scratch buffers in one sequential pass"
+)]
 fn build_context(
     view: &View,
     observer: &Observer,
     outputs: &[f32],
     thoughts: &Thoughts,
     weights: SearchWeights,
+    scratch: &mut SearchScratch,
 ) -> Option<Context> {
     let me = Terrain::Player(u8::try_from(view.player).ok()?);
     let enemy = Terrain::Player(u8::from(view.player == 0));
     let home = view.generals.get(view.player).copied().flatten()?;
+    let width = view.grid.width;
     let size = view.grid.size();
 
     let (mut my_army, mut opp_army, mut my_land, mut opp_land) = (1_i32, 1_i32, 1_i32, 1_i32);
@@ -1244,28 +1457,33 @@ fn build_context(
         }
     }
 
-    let mut is_city: Vec<bool> = (0..size).map(|tile| observer.is_known_city(tile)).collect();
+    scratch.is_city.clear();
+    scratch
+        .is_city
+        .extend((0..size).map(|tile| observer.is_known_city(tile)));
     for &city in &view.cities {
-        is_city[city] = true;
+        scratch.is_city[city] = true;
     }
 
     let answer = Answer::new(outputs);
     let enemy_home = observer.enemy_home();
-    let mut p_gen = vec![0.0_f32; size];
+    scratch.p_gen.clear();
+    scratch.p_gen.resize(size, 0.0);
     if let Some(target) = enemy_home {
-        p_gen[target] = 1.0;
+        scratch.p_gen[target] = 1.0;
     } else if thoughts.general.len() == size {
-        p_gen.copy_from_slice(&thoughts.general);
+        scratch.p_gen.copy_from_slice(&thoughts.general);
     }
 
-    let mut p_enemy = vec![0.0_f32; size];
+    scratch.p_enemy.clear();
+    scratch.p_enemy.resize(size, 0.0);
     for tile in 0..size {
         if view.terrain[tile] == enemy {
-            p_enemy[tile] = 1.0;
-        } else if matches!(view.terrain[tile], Terrain::Fog | Terrain::FogObstacle) {
+            scratch.p_enemy[tile] = 1.0;
+        } else if view.terrain[tile] == Terrain::Fog {
             let slot = observer.frame().slot(tile);
             let prob = 1.0 / (1.0 + (-answer.enemy_land(slot)).exp());
-            p_enemy[tile] = if observer.remembered_terrain(tile) == enemy {
+            scratch.p_enemy[tile] = if observer.remembered_terrain(tile) == enemy {
                 prob.max(0.75)
             } else {
                 prob
@@ -1273,26 +1491,47 @@ fn build_context(
         }
     }
 
-    let goal_pot = build_goal_potential(view, observer, &is_city, &p_gen, enemy_home);
-    let (home_dist, toward_home, home_path_cost) = build_home_map(view, observer, home, enemy);
-    let nearest_enemy_home_dist = (0..size)
-        .filter(|&tile| view.terrain[tile] == enemy || observer.remembered_terrain(tile) == enemy)
-        .map(|tile| home_dist[tile])
-        .min()
-        .unwrap_or(INF);
-    let threat = detect_threat(view, home, enemy, &home_dist, &home_path_cost);
-    let mut threat_path = vec![false; size];
+    scratch.walkable.clear();
+    scratch.walkable.extend((0..size).map(|tile| {
+        let terrain = view.terrain[tile];
+        if matches!(terrain, Terrain::Mountain | Terrain::FogObstacle) {
+            return false;
+        }
+        let neutral_city = scratch.is_city[tile]
+            && !matches!(terrain, Terrain::Player(_))
+            && !matches!(observer.remembered_terrain(tile), Terrain::Player(_));
+        !neutral_city
+    }));
+
+    build_goal_potential(view, enemy_home, scratch);
+    let (nearest_enemy_home_dist, has_nearby_enemy) =
+        build_home_map(view, observer, home, enemy, scratch);
+    let threat = if has_nearby_enemy {
+        detect_threat(
+            view,
+            home,
+            enemy,
+            &scratch.home_dist,
+            &scratch.home_path_cost,
+        )
+    } else {
+        None
+    };
+    scratch.threat_path.clear();
     if let Some(threat) = threat {
+        scratch.threat_path.resize(size, false);
         let mut cursor = threat.tile;
         while cursor != home && cursor < size {
-            threat_path[cursor] = true;
-            cursor = toward_home[cursor];
+            scratch.threat_path[cursor] = true;
+            cursor = scratch.toward_home[cursor];
         }
     }
 
     let rem_to_farm = 50 - (view.turn % 50);
 
     Some(Context {
+        width,
+        size,
         me,
         enemy,
         home,
@@ -1301,15 +1540,9 @@ fn build_context(
         opp_army,
         my_land,
         opp_land,
-        is_city,
-        p_gen,
-        p_enemy,
-        goal_pot,
-        home_dist,
-        home_path_cost,
         nearest_enemy_home_dist,
+        has_nearby_enemy,
         threat,
-        threat_path,
         rem_to_farm,
         last_move: observer.last_move(),
         weights,
@@ -1320,75 +1553,88 @@ fn build_context(
     clippy::cast_precision_loss,
     reason = "board distances fit cleanly in f32"
 )]
-fn build_goal_potential(
-    view: &View,
-    observer: &Observer,
-    is_city: &[bool],
-    p_gen: &[f32],
-    enemy_home: Option<usize>,
-) -> Vec<f32> {
+fn build_goal_potential(view: &View, enemy_home: Option<usize>, scratch: &mut SearchScratch) {
     let size = view.grid.size();
-    let peaks: Vec<(usize, f32)> = if let Some(home) = enemy_home {
-        vec![(home, 1.0)]
+    let mut peaks = [(0_usize, 0.0_f32); 3];
+    let mut peak_len = 0_usize;
+    if let Some(home) = enemy_home {
+        peaks[0] = (home, 1.0);
+        peak_len = 1;
     } else {
-        let mut ranked: Vec<(usize, f32)> = p_gen
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|&(_, prob)| prob > 0.005)
-            .collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        ranked.truncate(3);
-        let sum: f32 = ranked.iter().map(|&(_, p)| p).sum();
-        if sum > 0.0 {
-            ranked
-                .into_iter()
-                .map(|(tile, p)| (tile, p / sum))
-                .collect()
-        } else {
-            Vec::new()
+        for (tile, &prob) in scratch.p_gen.iter().enumerate() {
+            if prob <= 0.005 {
+                continue;
+            }
+            // Insert into sorted top-3 preserving stable descending order (smaller tile wins ties).
+            let mut pos = peak_len;
+            while pos > 0 && prob > peaks[pos - 1].1 {
+                if pos < 3 {
+                    peaks[pos] = peaks[pos - 1];
+                }
+                pos -= 1;
+            }
+            if pos < 3 {
+                peaks[pos] = (tile, prob);
+                if peak_len < 3 {
+                    peak_len += 1;
+                }
+            }
         }
-    };
+        let sum: f32 = peaks[..peak_len].iter().map(|&(_, p)| p).sum();
+        if sum > 0.0 {
+            for peak in &mut peaks[..peak_len] {
+                peak.1 /= sum;
+            }
+        } else {
+            peak_len = 0;
+        }
+    }
 
-    let mut potential = vec![0.0_f32; size];
-    for (peak, weight) in peaks {
-        let dist = bfs_walkable(view, observer, is_city, peak);
+    scratch.goal_pot.clear();
+    scratch.goal_pot.resize(size, 0.0);
+    for &(peak, weight) in &peaks[..peak_len] {
+        bfs_walkable(
+            view,
+            &scratch.walkable,
+            peak,
+            &mut scratch.bfs_dist,
+            &mut scratch.bfs_queue,
+        );
         for tile in 0..size {
-            if dist[tile] < INF {
-                potential[tile] += weight / (1.0 + dist[tile] as f32 / 5.0);
+            let d = scratch.bfs_dist[tile];
+            if d < INF {
+                scratch.goal_pot[tile] += weight / (1.0 + d as f32 / 5.0);
             }
         }
     }
-    potential
 }
 
-fn bfs_walkable(view: &View, observer: &Observer, is_city: &[bool], start: usize) -> Vec<usize> {
+fn bfs_walkable(
+    view: &View,
+    walkable: &[bool],
+    start: usize,
+    dist: &mut Vec<usize>,
+    queue: &mut Vec<usize>,
+) {
     let size = view.grid.size();
-    let mut dist = vec![INF; size];
-    let mut queue = VecDeque::new();
+    dist.clear();
+    dist.resize(size, INF);
+    queue.clear();
     dist[start] = 0;
-    queue.push_back(start);
-    while let Some(tile) = queue.pop_front() {
+    queue.push(start);
+    let mut head = 0;
+    while head < queue.len() {
+        let tile = queue[head];
+        head += 1;
         let next_d = dist[tile] + 1;
         for next in view.grid.neighbors(tile) {
-            if dist[next] != INF {
-                continue;
-            }
-            let terrain = view.terrain[next];
-            if matches!(terrain, Terrain::Mountain | Terrain::FogObstacle) {
-                continue;
-            }
-            let neutral_city = is_city[next]
-                && !matches!(terrain, Terrain::Player(_))
-                && !matches!(observer.remembered_terrain(next), Terrain::Player(_));
-            if neutral_city {
+            if dist[next] != INF || !walkable[next] {
                 continue;
             }
             dist[next] = next_d;
-            queue.push_back(next);
+            queue.push(next);
         }
     }
-    dist
 }
 
 fn is_remembered_passable(view: &View, observer: &Observer, tile: usize) -> bool {
@@ -1407,34 +1653,64 @@ fn build_home_map(
     observer: &Observer,
     home: usize,
     enemy: Terrain,
-) -> (Vec<usize>, Vec<usize>, Vec<i32>) {
+    scratch: &mut SearchScratch,
+) -> (usize, bool) {
     let size = view.grid.size();
-    let mut dist = vec![INF; size];
-    let mut toward_home = vec![INF; size];
-    let mut queue = VecDeque::new();
-    dist[home] = 0;
-    queue.push_back(home);
-    while let Some(tile) = queue.pop_front() {
-        let d = dist[tile];
+    scratch.home_dist.clear();
+    scratch.home_dist.resize(size, INF);
+    scratch.toward_home.clear();
+    scratch.toward_home.resize(size, INF);
+    scratch.bfs_queue.clear();
+    scratch.home_dist[home] = 0;
+    scratch.bfs_queue.push(home);
+    let mut head = 0;
+    while head < scratch.bfs_queue.len() {
+        let tile = scratch.bfs_queue[head];
+        head += 1;
+        let d = scratch.home_dist[tile];
         if d >= MAX_DEFEND_DIST {
             continue;
         }
         for next in view.grid.neighbors(tile) {
-            if dist[next] != INF || !is_remembered_passable(view, observer, next) {
+            if scratch.home_dist[next] != INF || !is_remembered_passable(view, observer, next) {
                 continue;
             }
-            dist[next] = d + 1;
-            toward_home[next] = tile;
-            queue.push_back(next);
+            scratch.home_dist[next] = d + 1;
+            scratch.toward_home[next] = tile;
+            scratch.bfs_queue.push(next);
         }
     }
 
-    let mut path_cost = vec![i32::MAX; size];
-    let mut heap: BinaryHeap<(Reverse<i32>, usize)> = BinaryHeap::new();
-    path_cost[home] = 0;
-    heap.push((Reverse(0), home));
-    while let Some((Reverse(cost), tile)) = heap.pop() {
-        if cost > path_cost[tile] || dist[tile] >= MAX_DEFEND_DIST {
+    let mut nearest_enemy_home_dist = INF;
+    let mut has_nearby_enemy = false;
+    for tile in 0..size {
+        let d = scratch.home_dist[tile];
+        if d == INF {
+            continue;
+        }
+        if view.terrain[tile] == enemy {
+            if d < nearest_enemy_home_dist {
+                nearest_enemy_home_dist = d;
+            }
+            if d <= MAX_DEFEND_DIST && view.armies[tile] >= 2 {
+                has_nearby_enemy = true;
+            }
+        } else if observer.remembered_terrain(tile) == enemy && d < nearest_enemy_home_dist {
+            nearest_enemy_home_dist = d;
+        }
+    }
+
+    if !has_nearby_enemy {
+        return (nearest_enemy_home_dist, false);
+    }
+
+    scratch.home_path_cost.clear();
+    scratch.home_path_cost.resize(size, i32::MAX);
+    scratch.heap.clear();
+    scratch.home_path_cost[home] = 0;
+    scratch.heap.push((Reverse(0), home));
+    while let Some((Reverse(cost), tile)) = scratch.heap.pop() {
+        if cost > scratch.home_path_cost[tile] || scratch.home_dist[tile] >= MAX_DEFEND_DIST {
             continue;
         }
         let step_cost = if tile == home || view.terrain[tile] == enemy {
@@ -1444,16 +1720,18 @@ fn build_home_map(
         };
         let next_cost = cost.saturating_add(step_cost);
         for next in view.grid.neighbors(tile) {
-            if dist[next] > MAX_DEFEND_DIST || !is_remembered_passable(view, observer, next) {
+            if scratch.home_dist[next] > MAX_DEFEND_DIST
+                || !is_remembered_passable(view, observer, next)
+            {
                 continue;
             }
-            if next_cost < path_cost[next] {
-                path_cost[next] = next_cost;
-                heap.push((Reverse(next_cost), next));
+            if next_cost < scratch.home_path_cost[next] {
+                scratch.home_path_cost[next] = next_cost;
+                scratch.heap.push((Reverse(next_cost), next));
             }
         }
     }
-    (dist, toward_home, path_cost)
+    (nearest_enemy_home_dist, true)
 }
 
 fn detect_threat(
@@ -1487,7 +1765,16 @@ fn detect_threat(
     worst
 }
 
-fn leaves_home_lethal(view: &View, context: &Context, attack: Attack) -> bool {
+fn leaves_home_lethal(
+    view: &View,
+    context: &Context,
+    home_dist: &[usize],
+    home_path_cost: &[i32],
+    attack: Attack,
+) -> bool {
+    if !context.has_nearby_enemy {
+        return false;
+    }
     if view.terrain[attack.end] == context.enemy && view.armies[attack.end] >= 2 {
         return false;
     }
@@ -1496,16 +1783,16 @@ fn leaves_home_lethal(view: &View, context: &Context, attack: Attack) -> bool {
     } else {
         1
     };
-    for tile in 0..view.grid.size() {
+    for tile in 0..context.size {
         if view.terrain[tile] != context.enemy
-            || context.home_dist[tile] > MAX_DEFEND_DIST
+            || home_dist[tile] > MAX_DEFEND_DIST
             || view.armies[tile] < 2
         {
             continue;
         }
-        let d = context.home_dist[tile];
+        let d = home_dist[tile];
         let defense = remaining + growth(view.turn, d);
-        if (view.armies[tile] - 1) - context.home_path_cost[tile] > defense {
+        if (view.armies[tile] - 1) - home_path_cost[tile] > defense {
             return true;
         }
     }
@@ -1729,5 +2016,37 @@ mod tests {
         let r_policy = rank_candidates(&view, &observer, &outputs, &thoughts, Some(&policy_heavy));
         assert_eq!(r_belief[0].0, up);
         assert_eq!(r_policy[0].0, down);
+    }
+
+    #[test]
+    fn rank_candidates_breaks_exact_score_ties_deterministically() {
+        let setup: Setup = ". . . . .\n. . . . .\n. . A . .\n. . . . .\n. . . . B"
+            .parse()
+            .unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..10 {
+            game.tick();
+        }
+        let view = game.view(0, false);
+        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
+        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let thoughts = Thoughts {
+            win: 0.5,
+            general: vec![0.0; view.grid.size()],
+            moves: Vec::new(),
+        };
+        let first = rank_candidates(&view, &observer, &outputs, &thoughts, None);
+        assert!(first.len() >= 4);
+        for _ in 0..8 {
+            assert_eq!(
+                rank_candidates(&view, &observer, &outputs, &thoughts, None),
+                first
+            );
+        }
+        for pair in first.windows(2) {
+            if pair[0].1.to_bits() == pair[1].1.to_bits() {
+                assert!(attack_key(pair[0].0) <= attack_key(pair[1].0));
+            }
+        }
     }
 }
