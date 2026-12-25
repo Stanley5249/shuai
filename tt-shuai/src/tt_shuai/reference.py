@@ -1,0 +1,186 @@
+"""Pure PyTorch FP32 CPU reference matching `shuai-net` forward and `shuai-train` AdamW+EMA."""
+
+import dataclasses
+import math
+from pathlib import Path
+
+from safetensors import safe_open
+from safetensors.torch import save_file
+import torch
+
+from tt_shuai.shape import EPSILON, Shape, unflatten_weights
+
+MOMENTUM = 0.9
+VARIANCE_MOMENTUM = 0.999
+OPTIMIZER_EPSILON = 1e-6
+WEIGHT_DECAY = 0.01
+
+
+def rms_norm_ref(x: torch.Tensor, epsilon: float = EPSILON) -> torch.Tensor:
+    """FP32 RMS normalization without affine weights, matching `shuai-net`."""
+    return x * (x.square().mean(dim=-1, keepdim=True) + epsilon).rsqrt()
+
+
+def forward_reference(
+    shape: Shape, weights: torch.Tensor, inputs: torch.Tensor
+) -> torch.Tensor:
+    """FP32 forward pass for `[boards, TOKENS, INPUTS]` matching `shuai_net::Network::forward`."""
+    matrices = unflatten_weights(shape, weights.float())
+    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    head_dim = shape.width // shape.heads
+    scale = 1.0 / math.sqrt(head_dim)
+    for layer in range(shape.layers):
+        norm1 = rms_norm_ref(x)
+        qkv = norm1 @ matrices[f"{layer}.attend"]
+        q, k, v = (
+            part.view(*part.shape[:2], shape.heads, head_dim).transpose(1, 2)
+            for part in qkv.chunk(3, dim=-1)
+        )
+        shares = (q @ k.mT * scale).softmax(dim=-1)
+        attended = (shares @ v).transpose(1, 2).flatten(2)
+        x = x + attended @ matrices[f"{layer}.join"]
+        norm2 = rms_norm_ref(x)
+        active = torch.relu(norm2 @ matrices[f"{layer}.widen"])
+        x = x + active @ matrices[f"{layer}.narrow"]
+    return rms_norm_ref(x) @ matrices["answer"]
+
+
+def forward_backward_reference(
+    shape: Shape,
+    weights: torch.Tensor,
+    inputs: torch.Tensor,
+    slopes: torch.Tensor,
+) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    """FP32 forward and backward pass, returning `(outputs, grads_by_name)`."""
+    matrices = {
+        name: tensor.float().clone().detach().requires_grad_(True)
+        for name, tensor in unflatten_weights(shape, weights).items()
+    }
+    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    head_dim = shape.width // shape.heads
+    scale = 1.0 / math.sqrt(head_dim)
+    for layer in range(shape.layers):
+        norm1 = rms_norm_ref(x)
+        qkv = norm1 @ matrices[f"{layer}.attend"]
+        q, k, v = (
+            part.view(*part.shape[:2], shape.heads, head_dim).transpose(1, 2)
+            for part in qkv.chunk(3, dim=-1)
+        )
+        shares = (q @ k.mT * scale).softmax(dim=-1)
+        attended = (shares @ v).transpose(1, 2).flatten(2)
+        x = x + attended @ matrices[f"{layer}.join"]
+        norm2 = rms_norm_ref(x)
+        active = torch.relu(norm2 @ matrices[f"{layer}.widen"])
+        x = x + active @ matrices[f"{layer}.narrow"]
+    outputs = rms_norm_ref(x) @ matrices["answer"]
+    outputs.backward(slopes.float())
+    grads: dict[str, torch.Tensor] = {}
+    for name, param in matrices.items():
+        assert param.grad is not None
+        grads[name] = param.grad.detach().clone()
+    return outputs.detach(), grads
+
+
+@dataclasses.dataclass
+class OptimizerConfig:
+    """Hyperparameters matching `crates/shuai-train/src/optimizer.rs`."""
+
+    beta1: float = MOMENTUM
+    beta2: float = VARIANCE_MOMENTUM
+    epsilon: float = OPTIMIZER_EPSILON
+    weight_decay: float = WEIGHT_DECAY
+
+
+class ReferenceOptimizer:
+    """CPU FP32 AdamW + EMA reference matching `crates/shuai-train/src/optimizer.rs`."""
+
+    def __init__(
+        self,
+        shape: Shape,
+        weights: torch.Tensor,
+        keep: float = 0.995,
+        config: OptimizerConfig | None = None,
+    ) -> None:
+        assert weights.numel() == shape.size()
+        self.shape = shape
+        self.config = config or OptimizerConfig()
+        self.keep = keep
+        self.weights = weights.float().clone().contiguous()
+        self.average = weights.float().clone().contiguous()
+        self.first = torch.zeros_like(self.weights)
+        self.second = torch.zeros_like(self.weights)
+        self.steps = 0
+
+    def step(self, gradient: torch.Tensor, rate: float, max_norm: float) -> float:
+        """Applies one clipped AdamW + EMA update; returns pre-clip gradient L2 norm."""
+        grad = gradient.float().reshape(-1)
+        assert grad.numel() == self.weights.numel()
+        norm_sq = float(grad.double().square().sum().item())
+        norm = math.sqrt(norm_sq) if norm_sq >= 0.0 else float("nan")
+        if not math.isfinite(norm):
+            return norm
+        cut = min(1.0, max_norm / max(norm, 1e-12))
+        self.steps += 1
+        b1, b2 = self.config.beta1, self.config.beta2
+        first_scale = 1.0 / (1.0 - b1**self.steps)
+        second_scale = 1.0 / (1.0 - b2**self.steps)
+        keep = min(self.keep, self.steps / (self.steps + 10.0))
+
+        g = grad * cut
+        self.first.add_(g - self.first, alpha=1.0 - b1)
+        self.second.add_(g.square() - self.second, alpha=1.0 - b2)
+        denom = (self.second * second_scale).sqrt().add_(self.config.epsilon)
+        update = (
+            self.first * first_scale
+        ) / denom + self.config.weight_decay * self.weights
+        self.weights.add_(update, alpha=-rate)
+        self.average.add_(self.weights - self.average, alpha=1.0 - keep)
+        return norm
+
+    def save_checkpoint(self, path: str | Path) -> None:
+        """Saves full optimizer state (weights, average, moments, step) atomically."""
+        target = Path(path)
+        partial = target.with_suffix(target.suffix + ".partial")
+        tensors = {
+            "weights": self.weights.contiguous(),
+            "average": self.average.contiguous(),
+            "first": self.first.contiguous(),
+            "second": self.second.contiguous(),
+        }
+        metadata = {
+            "width": str(self.shape.width),
+            "layers": str(self.shape.layers),
+            "heads": str(self.shape.heads),
+            "hidden": str(self.shape.hidden),
+            "steps": str(self.steps),
+            "keep": repr(self.keep),
+        }
+        save_file(tensors, str(partial), metadata=metadata)
+        partial.replace(target)
+
+    @classmethod
+    def load_checkpoint(
+        cls,
+        path: str | Path,
+        config: OptimizerConfig | None = None,
+    ) -> "ReferenceOptimizer":
+        """Restores a checkpoint saved by `save_checkpoint`."""
+        with safe_open(str(path), framework="pt", device="cpu") as handle:
+            meta = handle.metadata() or {}
+            shape = Shape(
+                width=int(meta["width"]),
+                layers=int(meta["layers"]),
+                heads=int(meta["heads"]),
+                hidden=int(meta["hidden"]),
+            )
+            opt = cls(
+                shape,
+                handle.get_tensor("weights"),
+                keep=float(meta["keep"]),
+                config=config,
+            )
+            opt.average = handle.get_tensor("average").float().clone().contiguous()
+            opt.first = handle.get_tensor("first").float().clone().contiguous()
+            opt.second = handle.get_tensor("second").float().clone().contiguous()
+            opt.steps = int(meta["steps"])
+        return opt

@@ -1,0 +1,38 @@
+// Reads tile rows of `x` (and optional residual `dx`) for fused RMSNorm forward.
+
+#include "dataflow.hpp"
+
+void kernel_main() {
+    constexpr uint32_t cb_x = 0, cb_dx = 1, cb_ones = 2;
+    constexpr uint32_t width = get_compile_time_arg_val(0);
+    constexpr bool has_residual = get_compile_time_arg_val(1);
+    constexpr auto x_args = TensorAccessorArgs<2>();
+    constexpr auto dx_args = TensorAccessorArgs<x_args.next_compile_time_args_offset()>();
+
+    const uint32_t start = get_arg_val<uint32_t>(0);
+    const uint32_t count = get_arg_val<uint32_t>(1);
+    if (count == 0) {
+        return;
+    }
+
+    const auto x_acc = TensorAccessor(x_args, get_common_arg_val<uint32_t>(0), get_tile_size(cb_x));
+    const auto dx_acc = TensorAccessor(dx_args, get_common_arg_val<uint32_t>(1), get_tile_size(cb_dx));
+
+    push_ones(cb_ones);
+
+    for (uint32_t row = start; row < start + count; ++row) {
+        const uint32_t base = row * width;
+        cb_reserve_back(cb_x, width);
+        read_tiles(x_acc, cb_x, base, width);
+        if constexpr (has_residual) {
+            cb_reserve_back(cb_dx, width);
+            read_tiles(dx_acc, cb_dx, base, width);
+            noc_async_read_barrier();
+            cb_push_back(cb_x, width);
+            cb_push_back(cb_dx, width);
+        } else {
+            noc_async_read_barrier();
+            cb_push_back(cb_x, width);
+        }
+    }
+}
