@@ -80,13 +80,15 @@ cargo add --git https://github.com/Stanley5249/shuai shuai-client
 
 ## Train a network
 
-Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Set `SHUAI_PYTHON` to a Python executable with TTNN. This example runs 12 rounds and compares two policies using the resulting weights.
+Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment in `tt-shuai` with `pixi install` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
 
 ```sh
 out=$(mktemp -d)
 just train self-play 731 "$out/model.safetensors" 12
 REPLAYS="$out/dev" just arena "search:$out/model.safetensors" "raw:$out/model.safetensors" 20
 ```
+
+Set `SHUAI_CHECKPOINT=<path>` to save full FP32 optimizer state and `SHUAI_RESUME=<path>` to resume a run. For live matches on one Wormhole chip instead of CPU inference, set `SHUAI_BACKEND=tt`.
 
 Use [paired Socket.IO games](docs/evaluation.md#test-a-frozen-candidate) for external evaluation. The [trainer](docs/design.md#network) also supports imitation and continued training for separate experiments.
 

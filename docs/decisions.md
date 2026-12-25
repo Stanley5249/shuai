@@ -73,3 +73,11 @@ The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and th
 ## Run the simulator in the browser
 
 A server that owned the games would need a protocol for every tool of the lab, and state for every open page. The module runs a turn in well under a millisecond, so the page calls it directly. The local server remains only for programs that speak Socket.IO.
+
+## Keep optimizer state on the Tenstorrent card
+
+The first trainer read 27 gradient matrices from both chips every step, ran `AdamW` and EMA on the host, and uploaded 27 BF16 weight matrices back over PCIe (32.4 MB per step across 54 transfers). `tt-shuai` stacks gradients into three width groups, sums them across chips with `all_gather_async` on one Ethernet link, computes the global L2 norm on device, and updates flat tile-aligned FP32 weights, EMA weights and moments while writing the 27 BF16 working matrices in a single Metalium C++ kernel. Custom Metalium C++ kernels also fuse residual RMS normalization, 64-token attention forward and backward, and L1-resident K-split outer products. That cuts a 1,024-board traced training step on N300d from 96.0 ms (without reduction or optimizer) to 57.8 ms (with reduction and optimizer) and cuts the self-play learning phase from 4.3 s to 2.3 s per 32-batch round.
+
+## Evaluate live games through an I/O-free trait
+
+`shuai-net` compiles to WebAssembly for the lab, so it cannot spawn processes or map shared memory. It exposes an `Evaluator` trait implemented by the CPU `Network` and used by `Shuai` for both root evaluation and batched search value reranking. The native `shuai` executable provides `TtEvaluator` when `SHUAI_BACKEND=tt`, running single-chip traced inference for batch sizes 1 and 4 in under 4 ms at p99 against a 500 ms live tick budget.

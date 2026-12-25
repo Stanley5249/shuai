@@ -7,8 +7,9 @@ Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-of
 | `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
 | `shuai-cpsat` | [The rules of openings](formulation/opening.md) as a CP-SAT model, which checks the planner. The bot does not use it |
 | `shuai-sim` | The game rules offline: turns, fog, server updates, replay files, the sandbox, the opening planner and bots |
-| `shuai-net` | The network of the bot `shuai`: what it reads, what its answers mean, and a forward pass for the CPU |
+| `shuai-net` | The network of the bot `shuai`: what it reads, what its answers mean, the `Evaluator` trait and a forward pass for the CPU |
 | `shuai-train` | Training from recorded games and from self-play, on a Tenstorrent card |
+| `tt-shuai` | Tenstorrent-native Python package and Metalium C++ kernels for on-device training, reduction, `AdamW` + EMA and single-chip inference |
 | `shuai-sim-wasm` | One sandbox as a WebAssembly module that takes and returns JSON |
 | `web` | The lab, a page that runs that module, and a local server for bots that speak the protocol |
 | `shuai` | [Game state](game-spec.md), session policy, gameplay and the executable |
@@ -102,7 +103,7 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The trainer uses hidden state to grade predictions. The standard policy can use the predicted general location. It never receives the hidden location as input.
 
-`shuai-train` splits the work so that only matrices go to the card. `Device` starts `worker.py` and shares memory with it. The worker replays traces of the forward and the backward pass. Rust computes the gradient of the loss for each answer and runs `AdamW`. `check.py` compares the gradients with PyTorch's.
+`shuai-train` runs the Rust simulator, encoding and loss grading on the host and delegates neural forward, backward, multi-chip reduction, gradient clipping, `AdamW` and EMA updates to `tt_shuai.worker` over shared memory. FP32 master weights, EMA weights and optimizer moments stay on the Tenstorrent device in a flat tile-aligned layout, so training steps transfer no weights or gradients over PCIe. Custom Metalium C++ kernels fuse residual RMS normalization, 64-token multi-head attention, L1-resident K-split outer products and the `AdamW` + EMA + BF16 weight refresh step. Full FP32 optimizer state can be saved and restored via `SHUAI_CHECKPOINT` and `SHUAI_RESUME`. For live matches, `shuai` keeps the CPU `Network` as reference and accepts `SHUAI_BACKEND=tt` to run single-chip traced inference (`tt_shuai.infer`) through the `Evaluator` trait while keeping `shuai-net` free of I/O for WebAssembly.
 
 `imitate` learns the moves of recorded games. It leaves out passes after turn 30 and games that someone did not play. People stop when they give up, and a network that learned this never moved. `practice` continues from a checkpoint for a time budget. `self-play` starts from a random network and runs a fixed number of rounds. Both use PPO and keep the quarter of positions with the most surprising results. An unfinished game at the turn limit uses its last value estimate. Report these truncations separately from decisive games.
 

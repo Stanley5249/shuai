@@ -27,13 +27,13 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `GENERALS_IO_QUEUE=1v1` queues for the ladder of the bot server instead. The [official FAQ](https://dev.generals.io/faq) allows bots only there, under a username that starts with `[Bot]`.
 
-`SHUAI_NETWORK=<path>` sets the weights file for `Shuai` (defaults to `networks/shuai.safetensors`).
+`SHUAI_NETWORK=<path>` sets the weights file for `Shuai` (defaults to `networks/shuai.safetensors`). `SHUAI_BACKEND=tt` runs live inference on one Wormhole chip via `tt-shuai` (`cpu` is the default reference).
 
 `just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try a bot there over Socket.IO instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM=shuai` (or a shared room name for two external bots).
 
-`just arena <first weights> <second weights> [games]` accepts `raw:` and `search:` before either path. An unprefixed path uses the standard policy. For the `shuai` executable, set `SHUAI_POLICY` to `raw`, `search` or `standard`. `just results <folder> <player>` counts the wins in a folder of replays.
+`just arena <first weights> <second weights> [games]` accepts `raw:` and `search:` before either path. An unprefixed path uses the standard policy. For the `shuai` executable, set `SHUAI_POLICY` to `raw`, `search`, `hybrid` or `standard`. `just results <folder> <player>` counts the wins in a folder of replays.
 
-`just train` runs [the trainer](docs/design.md#network). Never commit weights or replays. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
+`just train` runs [the trainer](docs/design.md#network). Never commit weights or replays. By default it starts `tt-shuai`'s worker (`tt_shuai.worker`), which keeps FP32 master weights, EMA weights and `AdamW` moments on the Tenstorrent device with zero per-step weight or gradient transfers over PCIe. Set `SHUAI_CHECKPOINT=<path>` to save full FP32 optimizer state and `SHUAI_RESUME=<path>` to resume from it. Set `SHUAI_CPU_OPTIMIZER=1` to run the Rust CPU optimizer instead, or `SHUAI_WORKER=legacy` to use `crates/shuai-train/device/worker.py`. Run `just tt-check` for Python lint, type and CPU reference checks, and `just tt-test-device` for N300d kernel, optimizer and inference tests.
 
 `just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 
