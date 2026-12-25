@@ -11,6 +11,9 @@ use shuai_sim::prelude::*;
 use crate::loss::Truth;
 use crate::seat::Seat;
 
+/// The turn by which every player who takes part has moved.
+const STARTED: u32 = 30;
+
 /// A recorded game for two that ends with a taken general.
 pub struct Record {
     replay: Replay,
@@ -56,6 +59,12 @@ pub fn read(folder: &Path) -> Result<Vec<Arc<Record>>, Box<dyn Error>> {
 fn check(replay: Replay) -> Option<Record> {
     let grid = replay.setup.grid;
     if replay.setup.generals.len() != 2 || grid.width.max(grid.height) > SIDE {
+        return None;
+    }
+    // Someone who never came would teach the network to wait as well.
+    let has_come =
+        |player| (replay.moves.iter()).any(|step| step.player == player && step.turn <= STARTED);
+    if !has_come(0) || !has_come(1) {
         return None;
     }
     let game = replay.finish();
@@ -114,11 +123,14 @@ impl Reader {
         &self.seat
     }
 
-    /// Returns what the player did on this turn, or `None` for a move against the rules.
+    /// Returns what the player did on this turn, or `None` if it is no example.
+    ///
+    /// People stop when they give up or think, so only the first passes are deliberate.
     pub fn example(&mut self) -> Option<Example> {
         let action = match self.attack() {
             Some(attack) => self.seat.observer.frame().action(attack)?,
-            None => PASS,
+            None if self.playback.game().turn() <= STARTED => PASS,
+            None => return None,
         };
         let actions = self.seat.actions();
         let choice = actions

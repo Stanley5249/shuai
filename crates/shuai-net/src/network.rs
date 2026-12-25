@@ -222,7 +222,7 @@ impl Network {
             let mut wide = multiply(&normalize(&x, width), next(), TOKENS);
             debug_assert_eq!(wide.len(), TOKENS * hidden);
             for number in &mut wide {
-                *number /= 1.0 + (-*number).exp();
+                *number = number.max(0.0);
             }
             add(&mut x, &multiply(&wide, next(), TOKENS));
         }

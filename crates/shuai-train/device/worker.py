@@ -77,13 +77,14 @@ def main():
         ttnn.end_trace_capture(mesh, trace, cq_id=0)
         return trace, results
 
-    def forward(tape=None):
+    def answer():
         x = ttnn.tilize(device_inputs, use_multicore=True)
-        return ttnn.untilize(model.forward(x, tape), use_multicore=True)
+        return ttnn.untilize(model.answer(x), use_multicore=True)
 
     def learn():
         tape = []
-        return forward(tape), tape
+        x = ttnn.tilize(device_inputs, use_multicore=True)
+        return ttnn.untilize(model.forward(x, tape), use_multicore=True), tape
 
     names = [name for name, _, _ in shape.matrices()]
     spans, end = {}, 0
@@ -95,7 +96,7 @@ def main():
         grads = model.backward(list(tape), ttnn.tilize(device_slopes, use_multicore=True))
         return [ttnn.untilize(grads[name], use_multicore=True) for name in names]
 
-    answer_trace, answers = record(forward)
+    answer_trace, answers = record(answer)
     learn_trace, (learned, tape) = record(learn)
     backward_trace, grads = record(backward)
 

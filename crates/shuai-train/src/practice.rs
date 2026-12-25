@@ -195,7 +195,8 @@ fn play_turn(
             }
             copy.copy_from_slice(target);
         });
-    let outputs = device.answer()?;
+    // The faster `answer` rounds differently, which would look like a change of the moves.
+    let outputs = device.learn()?.outputs;
     let turns: Vec<([Moment; 2], Option<u32>)> = (tables.par_iter_mut())
         .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
         .map(|(table, outputs)| {

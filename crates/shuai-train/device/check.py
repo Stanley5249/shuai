@@ -22,7 +22,7 @@ def reference(shape: Shape, weights: torch.Tensor, inputs: torch.Tensor):
         q, k, v = map(split, (normalize(x) @ matrices[f"{layer}.attend"]).chunk(3, -1))
         shares = (q @ k.mT / math.sqrt(q.shape[-1])).softmax(-1)
         x = x + (shares @ v).transpose(1, 2).flatten(2) @ matrices[f"{layer}.join"]
-        x = x + torch.nn.functional.silu(normalize(x) @ matrices[f"{layer}.widen"]) @ matrices[f"{layer}.narrow"]
+        x = x + torch.relu(normalize(x) @ matrices[f"{layer}.widen"]) @ matrices[f"{layer}.narrow"]
     return normalize(x) @ matrices["answer"], matrices
 
 
@@ -55,6 +55,8 @@ def main():
     expected.backward(target)
     got = gather(answers).reshape(expected.shape)
     print("answers", f"{(got - expected).norm() / expected.norm():.4f}")
+    got = gather(model.answer(x)).reshape(expected.shape)
+    print("fused answers", f"{(got - expected).norm() / expected.norm():.4f}")
     for name, matrix in matrices.items():
         got = gather(grads[name]).sum(0).view_as(matrix.grad)
         error = (got - matrix.grad).norm() / matrix.grad.norm()
@@ -63,7 +65,7 @@ def main():
     del tape, grads, answers
 
     for what, run in (
-        ("forward", lambda: model.forward(x)),
+        ("forward", lambda: model.answer(x)),
         ("both", lambda: (lambda t: (model.forward(x, t), model.backward(t, g)))([])),
     ):
         trace = ttnn.begin_trace_capture(mesh, cq_id=0)

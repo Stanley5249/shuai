@@ -5,7 +5,6 @@ optimizer stay on the host, so the device never needs more than BF16.
 """
 
 import dataclasses
-import math
 
 import torch
 import ttnn
@@ -36,6 +35,8 @@ SUM = ttnn.WormholeComputeKernelConfig(
     packer_l1_acc=True,
 )
 BF16, BFP8 = ttnn.bfloat16, ttnn.bfloat8_b
+RELU = ttnn.UnaryWithParam(ttnn.UnaryOpType.RELU)
+IS_POSITIVE = ttnn.UnaryWithParam(ttnn.UnaryOpType.GTZ)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -72,7 +73,8 @@ class Model:
     def __init__(self, mesh: ttnn.MeshDevice, shape: Shape):
         self.mesh, self.shape = mesh, shape
         self.grid = mesh.compute_with_storage_grid_size()
-        self.cores = ttnn.CoreGrid(y=self.grid.y, x=self.grid.x)
+        self.scale = (shape.width // shape.heads) ** -0.5
+        self.scaled = ttnn.UnaryWithParam(ttnn.UnaryOpType.MUL_UNARY_SFPU, self.scale)
         self.weights = {
             name: ttnn.allocate_tensor_on_device(
                 ttnn.Shape((1, 1, rows, columns)), BF16, ttnn.TILE_LAYOUT, mesh
@@ -93,55 +95,85 @@ class Model:
             )
             ttnn.copy_host_to_device_tensor(host, self.weights[name])
 
-    def multiply(self, x, weight, dtype=BFP8):
-        return ttnn.matmul(
-            x, weight, dtype=dtype, compute_kernel_config=KERNEL, core_grid=self.cores
+    def linear(self, x, name: str, dtype=BFP8, activation=None):
+        return ttnn.experimental.minimal_matmul(
+            x,
+            self.weights[name],
+            dtype=dtype,
+            compute_kernel_config=KERNEL,
+            fused_activation=activation,
         )
 
-    def linear(self, x, name: str, dtype=BFP8):
-        return self.multiply(x, self.weights[name], dtype)
+    def back(self, grad, name: str):
+        """Returns the gradient of a linear's input."""
+        return ttnn.experimental.minimal_matmul(
+            grad,
+            ttnn.transpose(self.weights[name], -2, -1),
+            dtype=BF16,
+            compute_kernel_config=BACK,
+        )
+
+    def answer(self, inputs):
+        """Answers [1, 1, boards * TOKENS, INPUTS] with the fused ops, which keep nothing."""
+        width = self.shape.width
+        rows = inputs.shape[2]
+        x = self.place(inputs)
+        for layer in range(self.shape.layers):
+            normal = ttnn.rms_norm(x, epsilon=EPSILON, compute_kernel_config=KERNEL)
+            read = ttnn.transformer.scaled_dot_product_attention(
+                *self.split(self.linear(normal, f"{layer}.attend")),
+                is_causal=False,
+                compute_kernel_config=KERNEL,
+            )
+            read = ttnn.reshape(ttnn.experimental.nlp_concat_heads(read), (1, 1, rows, width))
+            x = ttnn.add(x, self.linear(read, f"{layer}.join"), dtype=BF16)
+            normal = ttnn.rms_norm(x, epsilon=EPSILON, compute_kernel_config=KERNEL)
+            active = self.linear(normal, f"{layer}.widen", activation=RELU)
+            x = ttnn.add(x, self.linear(active, f"{layer}.narrow"), dtype=BF16)
+        normal = ttnn.rms_norm(x, epsilon=EPSILON, compute_kernel_config=KERNEL)
+        return self.linear(normal, "answer", BF16)
+
+    def place(self, inputs):
+        """Returns the tokens before the first layer."""
+        width, rows = self.shape.width, inputs.shape[2]
+        x = ttnn.reshape(self.linear(inputs, "embed", BF16), (rows // TOKENS, 1, TOKENS, width))
+        return ttnn.reshape(ttnn.add(x, self.weights["place"]), (1, 1, rows, width))
+
+    def split(self, mixed):
+        """Returns the heads of the queries, keys and values."""
+        boards = mixed.shape[2] // TOKENS
+        return ttnn.experimental.nlp_create_qkv_heads(
+            ttnn.reshape(mixed, (boards, 1, TOKENS, mixed.shape[3])),
+            num_heads=self.shape.heads,
+            transpose_k_heads=False,
+        )
 
     def normalize(self, x):
         """Returns x over its root mean square, and that scale."""
         square = ttnn.mean(ttnn.square(x), dim=-1, keepdim=True, compute_kernel_config=SUM)
         scale = ttnn.rsqrt(ttnn.add(square, EPSILON))
-        return ttnn.multiply(x, scale, dtype=BF16), scale
+        return ttnn.multiply(x, scale, dtype=BFP8), scale
 
-    def forward(self, inputs, tape: list | None = None):
-        """Answers [1, 1, boards * TOKENS, INPUTS]. A tape keeps what the backward pass needs."""
-        width, heads = self.shape.width, self.shape.heads
+    def forward(self, inputs, tape: list):
+        """Answers like `answer`, and puts what the backward pass needs on the tape."""
+        width = self.shape.width
         rows = inputs.shape[2]
-        boards = rows // TOKENS
-        depth = width // heads
-        x = self.linear(inputs, "embed", BF16)
-        x = ttnn.reshape(x, (boards, 1, TOKENS, width))
-        x = ttnn.add(x, self.weights["place"])
-        x = ttnn.reshape(x, (1, 1, rows, width))
+        x = self.place(inputs)
         for layer in range(self.shape.layers):
             normal, scale = self.normalize(x)
-            mixed = self.linear(normal, f"{layer}.attend")
-            q, k, v = ttnn.experimental.nlp_create_qkv_heads(
-                ttnn.reshape(mixed, (boards, 1, TOKENS, 3 * width)),
-                num_heads=heads,
-                transpose_k_heads=False,
-            )
-            scores = ttnn.matmul(q, k, transpose_b=True, dtype=BF16, compute_kernel_config=KERNEL)
-            shares = ttnn.softmax(
-                ttnn.multiply(scores, 1 / math.sqrt(depth)), dim=-1, compute_kernel_config=SUM
-            )
+            q, k, v = self.split(self.linear(normal, f"{layer}.attend"))
+            scores = ttnn.matmul(q, k, transpose_b=True, dtype=BFP8, compute_kernel_config=KERNEL)
+            scores = ttnn.multiply(scores, self.scale, dtype=BFP8)
+            shares = ttnn.softmax(scores, dim=-1, compute_kernel_config=KERNEL)
             read = ttnn.matmul(shares, v, dtype=BFP8, compute_kernel_config=KERNEL)
-            read = ttnn.experimental.nlp_concat_heads(read)
-            read = ttnn.reshape(read, (1, 1, rows, width))
+            read = ttnn.reshape(ttnn.experimental.nlp_concat_heads(read), (1, 1, rows, width))
             x = ttnn.add(x, self.linear(read, f"{layer}.join"), dtype=BF16)
             normal2, scale2 = self.normalize(x)
-            wide = self.linear(normal2, f"{layer}.widen", BF16)
-            active = ttnn.silu(wide)
+            active = self.linear(normal2, f"{layer}.widen", activation=RELU)
             x = ttnn.add(x, self.linear(active, f"{layer}.narrow"), dtype=BF16)
-            if tape is not None:
-                tape.append((normal, scale, q, k, v, shares, read, normal2, scale2, wide, active))
+            tape.append((normal, scale, q, k, v, shares, read, normal2, scale2, active))
         normal, scale = self.normalize(x)
-        if tape is not None:
-            tape.append((inputs, normal, scale))
+        tape.append((inputs, normal, scale))
         return self.linear(normal, "answer", BF16)
 
     def outer(self, x, grad):
@@ -177,37 +209,31 @@ class Model:
 
     def denormalize(self, normal, scale, grad):
         """Returns the gradient of a normalized tensor's input."""
-        along = ttnn.mean(ttnn.multiply(normal, grad, dtype=BF16), dim=-1, keepdim=True, compute_kernel_config=SUM)
-        return ttnn.multiply(ttnn.subtract(grad, ttnn.multiply(normal, along)), scale, dtype=BF16)
-
-    def back(self, grad, name: str):
-        """Returns the gradient of a linear's input."""
-        return ttnn.matmul(
-            grad,
-            self.weights[name],
-            transpose_b=True,
-            dtype=BF16,
-            compute_kernel_config=BACK,
-            core_grid=self.cores,
+        along = ttnn.mean(
+            ttnn.multiply(normal, grad, dtype=BF16),
+            dim=-1,
+            keepdim=True,
+            compute_kernel_config=SUM,
         )
+        away = ttnn.multiply(normal, along, dtype=BF16)
+        return ttnn.multiply(ttnn.subtract(grad, away), scale, dtype=BF16)
 
     def backward(self, tape: list, grad) -> dict:
         """Returns the gradient of every matrix from the gradient of the answers."""
         width, heads = self.shape.width, self.shape.heads
         rows = grad.shape[2]
         boards = rows // TOKENS
-        depth = width // heads
         grads = {}
         inputs, normal, scale = tape.pop()
         grads["answer"] = self.outer(normal, grad)
         g = self.denormalize(normal, scale, self.back(grad, "answer"))
         for layer in reversed(range(self.shape.layers)):
-            normal, scale, q, k, v, shares, read, normal2, scale2, wide, active = tape.pop()
+            normal, scale, q, k, v, shares, read, normal2, scale2, active = tape.pop()
             grads[f"{layer}.narrow"] = self.outer(active, g)
             g_active = self.back(g, f"{layer}.narrow")
-            slope = ttnn.sigmoid(wide)
-            slope = ttnn.add(slope, ttnn.multiply(active, ttnn.rsub(slope, 1.0)))
-            g_wide = ttnn.multiply(g_active, slope, dtype=BF16)
+            g_wide = ttnn.multiply(
+                g_active, active, dtype=BFP8, input_tensor_b_activations=[IS_POSITIVE]
+            )
             grads[f"{layer}.widen"] = self.outer(normal2, g_wide)
             g = ttnn.add(g, self.denormalize(normal2, scale2, self.back(g_wide, f"{layer}.widen")))
 
@@ -216,16 +242,24 @@ class Model:
             g_read = ttnn.experimental.nlp_create_qkv_heads(
                 g_read, num_heads=heads, num_kv_heads=0, transpose_k_heads=False
             )[0]
-            g_v = ttnn.matmul(shares, g_read, transpose_a=True, dtype=BF16, compute_kernel_config=KERNEL)
-            g_shares = ttnn.matmul(g_read, v, transpose_b=True, dtype=BF16, compute_kernel_config=KERNEL)
+            g_v = ttnn.matmul(
+                shares, g_read, transpose_a=True, dtype=BFP8, compute_kernel_config=KERNEL
+            )
+            g_shares = ttnn.matmul(
+                g_read, v, transpose_b=True, dtype=BF16, compute_kernel_config=KERNEL
+            )
             weighted = ttnn.multiply(g_shares, shares)
             total = ttnn.sum(weighted, dim=-1, keepdim=True, compute_kernel_config=SUM)
-            g_scores = ttnn.subtract(weighted, ttnn.multiply(shares, total))
-            g_scores = ttnn.multiply(g_scores, 1 / math.sqrt(depth))
-            g_q = ttnn.matmul(g_scores, k, dtype=BF16, compute_kernel_config=KERNEL)
-            g_k = ttnn.matmul(g_scores, q, transpose_a=True, dtype=BF16, compute_kernel_config=KERNEL)
-            parts = [ttnn.experimental.nlp_concat_heads(part) for part in (g_q, g_k, g_v)]
-            g_mixed = ttnn.reshape(ttnn.concat(parts, dim=-1), (1, 1, rows, 3 * width))
+            g_scores = ttnn.multiply(
+                ttnn.subtract(g_shares, total), shares, dtype=BFP8, activations=[self.scaled]
+            )
+            g_q = ttnn.matmul(g_scores, k, dtype=BFP8, compute_kernel_config=KERNEL)
+            g_k = ttnn.matmul(
+                g_scores, q, transpose_a=True, dtype=BFP8, compute_kernel_config=KERNEL
+            )
+            # The heads of queries, keys and values are in this order in the linear's output.
+            g_mixed = ttnn.experimental.nlp_concat_heads(ttnn.concat([g_q, g_k, g_v], dim=1))
+            g_mixed = ttnn.reshape(g_mixed, (1, 1, rows, 3 * width))
             grads[f"{layer}.attend"] = self.outer(normal, g_mixed)
             g = ttnn.add(g, self.denormalize(normal, scale, self.back(g_mixed, f"{layer}.attend")))
         grads["embed"] = self.outer(inputs, g)
