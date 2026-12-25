@@ -20,7 +20,7 @@ pub use bot::{Shuai, Thoughts};
 pub use frame::Frame;
 pub use network::{Network, NetworkError, Shape};
 pub use observer::Observer;
-pub use search::rank_candidates;
+pub use search::{SEARCH_WEIGHTS, SearchWeights, rank_candidates};
 use tactics::{OpeningPlan, OpeningStep, is_safe_move, tactical_move};
 
 /// The rows and columns of the board that the network reads. Maps are at most this large.

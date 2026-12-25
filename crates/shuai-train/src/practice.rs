@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use rayon::prelude::*;
-use shuai_net::{Answer, Network, PASS, Thoughts, rank_candidates};
+use shuai_net::{Answer, Network, PASS, SearchWeights, Thoughts, rank_candidates};
+use shuai_sim::opening::{Opening, ROUND};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
@@ -57,6 +58,7 @@ struct Table {
     game: Game,
     turn_limit: u32,
     seats: [Seat; 2],
+    openings: [Option<(Opening, usize)>; 2],
     moves: [Vec<Option<Attack>>; 2],
     temps: [f32; 2],
     rng: Rng,
@@ -67,6 +69,14 @@ impl Table {
         let tier = sample_tier(progress, &mut rng);
         let (setup, warmup, game, _, turn_limit) = build_game(tier, &mut rng);
         let seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
+        // Use the Verus-proved opening on half of Full games so the network trains on both
+        // post-optimal-opening mid-games and turn-0 openings.
+        let use_opening = tier == Tier::Full && rng.bool();
+        let openings = [0, 1].map(|player| {
+            use_opening
+                .then(|| Opening::for_view(&game.view(player, false)).map(|plan| (plan, 0)))
+                .flatten()
+        });
         // Vary search temperature across seats so games stay diverse without seat bias.
         let temps = match rng.u8(0..3) {
             0 => [0.35, 1.0],
@@ -80,6 +90,7 @@ impl Table {
             game,
             turn_limit,
             seats,
+            openings,
             moves: [Vec::with_capacity(256), Vec::with_capacity(256)],
             temps,
             rng,
@@ -277,6 +288,7 @@ pub fn practice(
     let mut last_exam = Instant::now();
     let mut opt_steps = 0_usize;
 
+    let search_weights = first.search_weights().cloned();
     for round in 1.. {
         let done = match budget {
             Budget::Rounds(rounds) => round as f32 / rounds.get() as f32,
@@ -293,6 +305,7 @@ pub fn practice(
                 &mut device,
                 &mut tables,
                 progress,
+                search_weights.as_ref(),
                 &mut buffer,
                 &mut finished,
             )?;
@@ -396,6 +409,7 @@ fn play_turn(
     device: &mut Device,
     tables: &mut [Table],
     progress: f32,
+    search_weights: Option<&SearchWeights>,
     buffer: &mut VecDeque<Arc<Episode>>,
     finished: &mut Vec<Finished>,
 ) -> Result<(), Box<dyn Error>> {
@@ -416,7 +430,7 @@ fn play_turn(
         .map(|(table, outputs)| {
             let attacks = [0, 1].map(|player| {
                 let slice = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
-                decide_search(table, player, slice)
+                decide_search(table, player, slice, search_weights)
             });
             for (player, attack) in attacks.into_iter().enumerate() {
                 table.moves[player].push(attack);
@@ -466,10 +480,41 @@ fn play_turn(
     Ok(())
 }
 
-fn decide_search(table: &mut Table, player: usize, raw_outputs: &[Bf16]) -> Option<Attack> {
+fn decide_search(
+    table: &mut Table,
+    player: usize,
+    raw_outputs: &[Bf16],
+    search_weights: Option<&SearchWeights>,
+) -> Option<Attack> {
+    let view = table.game.view(player, false);
+    if let Some((plan, next_idx)) = &mut table.openings[player] {
+        let turn = view.turn as usize;
+        let me = Terrain::Player(u8::try_from(player).unwrap_or(0));
+        let enemy_visible = view
+            .terrain
+            .iter()
+            .any(|&t| matches!(t, Terrain::Player(owner) if Terrain::Player(owner) != me));
+        if turn < ROUND
+            && !enemy_visible
+            && let Some(step) = plan.moves.get(*next_idx)
+        {
+            if step.turn == turn && view.terrain[step.start] == me && view.armies[step.start] >= 2 {
+                *next_idx += 1;
+                return Some(Attack {
+                    start: step.start,
+                    end: step.end,
+                    half: step.half,
+                });
+            }
+            if step.turn > turn {
+                return None;
+            }
+        }
+        table.openings[player] = None;
+    }
+
     let outputs: Vec<f32> = raw_outputs.iter().map(|&number| number.into()).collect();
     let answer = Answer::new(&outputs);
-    let view = table.game.view(player, false);
     let seat = &table.seats[player];
     let actions = seat.actions();
     let chances = softmax(&logits(answer, &actions));
@@ -496,7 +541,7 @@ fn decide_search(table: &mut Table, player: usize, raw_outputs: &[Bf16]) -> Opti
         moves,
     };
 
-    let ranked = rank_candidates(&view, &seat.observer, &outputs, &thoughts);
+    let ranked = rank_candidates(&view, &seat.observer, &outputs, &thoughts, search_weights);
     if ranked.is_empty() {
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     }

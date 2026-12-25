@@ -1,7 +1,8 @@
 //! Learned-belief and value-guided multi-step beam search over legal fog observations.
 //!
 //! Uses only what [`View`] and [`Observer`] legally know plus the [`Network`]'s learned
-//! policy, hidden-general belief, hidden-enemy-land belief, and win-value predictions.
+//! policy, hidden-general belief, hidden-enemy-land belief, win-value predictions, and
+//! optional self-play-trained [`SearchWeights`].
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -9,6 +10,45 @@ use std::collections::{BinaryHeap, HashMap, VecDeque};
 use shuai_sim::prelude::{Attack, Terrain, View};
 
 use crate::{Answer, INPUTS, Network, Observer, TOKENS, Thoughts};
+
+/// Number of trainable search heuristic parameters steering beam pruning and reranking.
+pub const SEARCH_WEIGHTS: usize = 24;
+
+/// Trainable heuristic weights that steer multi-step beam search before pruning and combine
+/// multi-branch gather candidates with post-state neural value `V(s')`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchWeights(pub [f32; SEARCH_WEIGHTS]);
+
+impl Default for SearchWeights {
+    fn default() -> Self {
+        Self([
+            1.8,  // 0: root policy log-prob (/3)
+            14.0, // 1: goal_pot progress (learned general belief)
+            3.5,  // 2: goal_pot at end tile
+            28.0, // 3: captured enemy cities
+            22.0, // 4: captured affordable neutral cities
+            13.5, // 5: captured visible enemy tiles (/3)
+            7.2,  // 6: expected fog enemy tiles (/3, learned enemy_land)
+            7.0,  // 7: wiped enemy army (/25)
+            4.5,  // 8: empty tiles early (/4)
+            7.5,  // 9: empty tiles farm-tick urgency (/4)
+            2.5,  // 10: empty tiles when behind in land (/4)
+            3.0,  // 11: in-path army consolidation (sqrt/4)
+            3.5,  // 12: stack strength ratio on offensive moves
+            2.8,  // 13: fog reveal weighted by general belief (/2)
+            -5.0, // 14: 1-ply visible enemy counter-capture exposure (/5)
+            -4.2, // 15: path depth discount (/12)
+            3.5,  // 16: active stack continuation momentum
+            -2.0, // 17: immediate move reversal penalty
+            -8.0, // 18: full-moving off home when enemy close
+            6.0,  // 19: frontline gather tree army gain (sqrt/4)
+            8.0,  // 20: frontline gather scatter urgency
+            13.5, // 21: neutral city gather / approach drive
+            14.0, // 22: home defense gather drive
+            10.0, // 23: simulated post-state neural value delta V(s') - V(s)
+        ])
+    }
+}
 
 const DEPTH: usize = 12;
 const BEAM_WIDTH: usize = 36;
@@ -53,8 +93,9 @@ struct Context {
     nearest_enemy_home_dist: usize,
     threat: Option<Threat>,
     threat_path: Vec<bool>,
-    empty_value: f32,
+    rem_to_farm: u32,
     last_move: Option<Attack>,
+    weights: SearchWeights,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +107,7 @@ struct BeamNode {
     first_move: Attack,
     tile: usize,
     army: i32,
+    start_army: i32,
     visited: [u16; DEPTH + 1],
     len: u8,
     first_log_p: f32,
@@ -84,6 +126,7 @@ struct BeamNode {
     exposure_penalty: f32,
     start_goal_pot: f32,
     max_goal_pot: f32,
+    continues_stack: bool,
     backtrack: bool,
     score: f32,
 }
@@ -100,8 +143,6 @@ impl BeamNode {
         self.visited[..usize::from(self.len)].contains(&tile)
     }
 
-    /// Extracts up to `max_steps` planned attacks along this beam trajectory for multi-step
-    /// neural value lookahead.
     fn plan_steps(&self, max_steps: usize) -> Vec<Attack> {
         let steps = self.depth().min(max_steps);
         let mut out = Vec::with_capacity(steps);
@@ -117,19 +158,19 @@ impl BeamNode {
 
 /// Ranks legal moves using only root neural outputs (`action`, `general`, `enemy_land`)
 /// and multi-step belief beam search, with zero extra network forward passes.
-///
-/// Used both by inference search and by fast search-guided self-play training.
 #[must_use]
 pub fn rank_candidates(
     view: &View,
     observer: &Observer,
     outputs: &[f32],
     thoughts: &Thoughts,
+    weights: Option<&SearchWeights>,
 ) -> Vec<(Attack, f32)> {
     if view.generals.len() != 2 {
         return Vec::new();
     }
-    let Some(context) = build_context(view, observer, outputs, thoughts) else {
+    let search_weights = weights.cloned().unwrap_or_default();
+    let Some(context) = build_context(view, observer, outputs, thoughts, search_weights) else {
         return Vec::new();
     };
     let mut log_probs: HashMap<Option<MoveKey>, f32> = HashMap::with_capacity(thoughts.moves.len());
@@ -144,8 +185,8 @@ pub fn rank_candidates(
 }
 
 /// Chooses a move by running multi-step belief beam search steered before pruning by the
-/// network's policy, general belief, and enemy-land belief, then reranking competitive
-/// candidates with multi-step simulated post-state neural value `V(s')`.
+/// network's policy, general belief, enemy-land belief, and optional learned `SearchWeights`,
+/// then reranking competitive candidates with multi-step simulated post-state neural value.
 pub(super) fn choose(
     view: &View,
     observer: &Observer,
@@ -156,7 +197,8 @@ pub(super) fn choose(
     if view.generals.len() != 2 {
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     }
-    let Some(context) = build_context(view, observer, outputs, thoughts) else {
+    let search_weights = network.search_weights().cloned().unwrap_or_default();
+    let Some(context) = build_context(view, observer, outputs, thoughts, search_weights) else {
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     };
 
@@ -170,9 +212,13 @@ pub(super) fn choose(
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     }
 
-    // Immediate forced general capture or emergency lethal save wins without extra forwards.
     if best_by_first[0].killed_general || (best_by_first[0].saved_home && context.threat.is_some())
     {
+        return Some(best_by_first[0].first_move);
+    }
+
+    let value_weight = context.weights.0[23];
+    if value_weight.abs() < 0.25 {
         return Some(best_by_first[0].first_move);
     }
 
@@ -206,7 +252,7 @@ pub(super) fn choose(
             let score = if context.threat.is_some() {
                 -200.0
             } else {
-                1.2 * pass_lp
+                context.weights.0[0] * (pass_lp / 3.0)
             };
             (Vec::new(), score)
         };
@@ -228,7 +274,7 @@ pub(super) fn choose(
             .get(&option_key(*candidate))
             .copied()
             .unwrap_or(-6.0);
-        let total = (*beam_score - top_beam_score) + 12.0 * delta_v + 0.35 * lp;
+        let total = (*beam_score - top_beam_score) + value_weight * delta_v + 0.35 * lp;
         if total > best_total {
             best_total = total;
             chosen = *candidate;
@@ -251,7 +297,6 @@ fn gather_all_candidates(
     ranked
 }
 
-/// Inserts or upgrades a candidate in `ranked` by its `first_move`.
 fn upsert_candidate(ranked: &mut Vec<BeamNode>, candidate: BeamNode) {
     if let Some(existing) = ranked
         .iter_mut()
@@ -265,8 +310,6 @@ fn upsert_candidate(ranked: &mut Vec<BeamNode>, candidate: BeamNode) {
     }
 }
 
-/// Computes a bounded-turn deepest-first gather tree rooted at `root`, returning the best
-/// outer leaf move and the total army gatherable within `budget` turns.
 fn bounded_gather_tree(
     view: &View,
     context: &Context,
@@ -389,6 +432,7 @@ fn add_front_gather_candidate(
     log_probs: &HashMap<Option<MoveKey>, f32>,
     ranked: &mut Vec<BeamNode>,
 ) {
+    let w = &context.weights.0;
     let size = view.grid.size();
     let reserve = home_soft_reserve(view, context);
     let max_stack = (0..size)
@@ -422,18 +466,16 @@ fn add_front_gather_candidate(
         return;
     };
 
-    let rem = 50 - (view.turn % 50);
-    let budget = usize::try_from(rem.saturating_sub(8))
+    let budget = usize::try_from(context.rem_to_farm.saturating_sub(8))
         .unwrap_or(10)
         .clamp(6, 14);
     let Some((attack, total_gain)) = bounded_gather_tree(view, context, root, budget) else {
         return;
     };
 
-    // Value concentration higher when our army is currently scattered across many small tiles.
     let concentration = max_stack as f32 / context.my_army.max(1) as f32;
-    let scatter_bonus = if concentration < 0.35 && rem > 12 {
-        6.5 * (0.35 - concentration) / 0.35
+    let scatter = if context.rem_to_farm > 12 {
+        (0.40 - concentration).max(0.0) / 0.40
     } else {
         0.0
     };
@@ -442,21 +484,21 @@ fn add_front_gather_candidate(
         .copied()
         .unwrap_or(-6.0);
     let progress = (context.goal_pot[attack.end] - context.goal_pot[attack.start]).max(0.0);
-    let score = 1.2 * lp
-        + 1.35 * (total_gain as f32).sqrt()
-        + scatter_bonus
-        + 8.0 * progress
-        + 2.5 * context.goal_pot[root];
+    let score = w[0] * (lp / 3.0)
+        + w[19] * ((total_gain as f32).sqrt() / 4.0)
+        + w[20] * scatter
+        + w[1] * 0.5 * progress
+        + w[2] * context.goal_pot[root];
     upsert_candidate(
         ranked,
         make_synthetic_node(view, context, attack, lp, total_gain, score),
     );
 }
 
-/// Evaluates gathering toward the best economically safe neutral city when reachable in <= 10 turns.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "armies and costs fit cleanly in f32"
+    clippy::too_many_lines,
+    reason = "armies and costs fit cleanly in f32; evaluates adjacent gather and approach together"
 )]
 fn add_city_gather_candidate(
     view: &View,
@@ -468,7 +510,8 @@ fn add_city_gather_candidate(
     if view.turn < 65 || context.nearest_enemy_home_dist <= 6 {
         return;
     }
-    let mut best_city: Option<(f32, usize, usize, i32)> = None;
+    let w = &context.weights.0;
+    let mut best_city: Option<(f32, usize, Option<usize>, i32)> = None;
     for &city in &view.cities {
         if matches!(view.terrain[city], Terrain::Player(_)) {
             continue;
@@ -478,7 +521,11 @@ fn add_city_gather_candidate(
             continue;
         }
         let remain = context.my_army - cost;
-        if remain * 100 < context.opp_army * 58 {
+        if remain * 100 < context.opp_army * 56 {
+            continue;
+        }
+        let d_home = context.home_dist[city];
+        if d_home > 9 {
             continue;
         }
         let anchor = view
@@ -486,14 +533,8 @@ fn add_city_gather_candidate(
             .neighbors(city)
             .filter(|&n| view.terrain[n] == context.me)
             .max_by_key(|&n| view.armies[n]);
-        let Some(anchor) = anchor else {
-            continue;
-        };
-        let d_home = context.home_dist[city];
-        if d_home > 9 {
-            continue;
-        }
-        let roi = 55.0 - cost as f32 - d_home as f32 * 2.5;
+        let roi =
+            55.0 - cost as f32 - d_home as f32 * 2.5 + if anchor.is_some() { 6.0 } else { 0.0 };
         if best_city.is_none_or(|(best, _, _, _)| roi > best) {
             best_city = Some((roi, city, anchor, cost));
         }
@@ -503,42 +544,78 @@ fn add_city_gather_candidate(
         return;
     };
     let (my_cities, opp_cities) = count_cities(view, observer, context.me, context.enemy);
-    let city_need = if my_cities < opp_cities {
-        4.5
+    let urgency = if my_cities < opp_cities {
+        1.25
     } else if context.my_army > context.opp_army + 15 {
-        3.0
-    } else if my_cities < 2 && view.turn >= 100 {
-        2.5
+        1.05
+    } else if my_cities < 3 && view.turn >= 100 {
+        0.95
     } else {
-        0.0
-    };
-    if city_need <= 0.0 {
         return;
-    }
+    };
 
-    let Some((attack, total_gain)) = bounded_gather_tree(view, context, anchor, 10) else {
-        return;
-    };
-    if total_gain <= cost + 2 {
-        return;
+    if let Some(anchor) = anchor {
+        let Some((attack, total_gain)) = bounded_gather_tree(view, context, anchor, 10) else {
+            return;
+        };
+        if total_gain <= cost + 2 {
+            return;
+        }
+        let lp = log_probs
+            .get(&Some(attack_key(attack)))
+            .copied()
+            .unwrap_or(-6.0);
+        let score = w[0] * (lp / 3.0) + w[21] * urgency + 0.3 * ((total_gain - cost) as f32).sqrt();
+        upsert_candidate(
+            ranked,
+            make_synthetic_node(view, context, attack, lp, total_gain, score),
+        );
+    } else {
+        // Approach an unadjacent affordable city if a stack within 6 steps can capture it.
+        let dist_city = bfs_walkable(view, observer, &context.is_city, city);
+        let reserve = home_soft_reserve(view, context);
+        let stack = (0..view.grid.size())
+            .filter(|&t| {
+                let keep = if t == context.home { reserve } else { 1 };
+                view.terrain[t] == context.me
+                    && view.armies[t] - keep > cost + 2
+                    && dist_city[t] <= 6
+            })
+            .min_by_key(|&t| dist_city[t]);
+        let Some(stack) = stack else {
+            return;
+        };
+        let next = view
+            .grid
+            .neighbors(stack)
+            .filter(|&n| {
+                !matches!(view.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
+                    && dist_city[n] < dist_city[stack]
+            })
+            .min_by_key(|&n| dist_city[n]);
+        let Some(next) = next else {
+            return;
+        };
+        let attack = Attack {
+            start: stack,
+            end: next,
+            half: false,
+        };
+        if stack == context.home && leaves_home_lethal(view, context, attack) {
+            return;
+        }
+        let lp = log_probs
+            .get(&Some(attack_key(attack)))
+            .copied()
+            .unwrap_or(-6.0);
+        let score = w[0] * (lp / 3.0) + w[21] * urgency * 0.9;
+        upsert_candidate(
+            ranked,
+            make_synthetic_node(view, context, attack, lp, view.armies[stack], score),
+        );
     }
-    let lp = log_probs
-        .get(&Some(attack_key(attack)))
-        .copied()
-        .unwrap_or(-6.0);
-    let score = 1.2 * lp
-        + 10.5
-        + city_need
-        + 0.4 * ((total_gain - cost) as f32).sqrt()
-        + 2.0 * context.goal_pot[city];
-    upsert_candidate(
-        ranked,
-        make_synthetic_node(view, context, attack, lp, total_gain, score),
-    );
 }
 
-/// Offers an inward reinforcement gather toward our general when an opponent is close in memory
-/// and our home garrison is below a safe threshold.
 #[expect(clippy::cast_precision_loss, reason = "armies fit cleanly in f32")]
 fn add_home_defense_gather_candidate(
     view: &View,
@@ -556,13 +633,14 @@ fn add_home_defense_gather_candidate(
     let Some((attack, total_gain)) = bounded_gather_tree(view, context, context.home, 6) else {
         return;
     };
+    let w = &context.weights.0;
     let lp = log_probs
         .get(&Some(attack_key(attack)))
         .copied()
         .unwrap_or(-6.0);
     let deficit = (desired - view.armies[context.home]) as f32;
-    let urgency = (deficit / desired.max(1) as f32).clamp(0.0, 1.0);
-    let score = 1.2 * lp + 9.0 + 10.0 * urgency + 0.5 * (total_gain as f32).sqrt();
+    let urgency = (deficit / desired.max(1) as f32).clamp(0.2, 1.2);
+    let score = w[0] * (lp / 3.0) + w[22] * urgency + 0.4 * (total_gain as f32).sqrt();
     upsert_candidate(
         ranked,
         make_synthetic_node(view, context, attack, lp, total_gain, score),
@@ -589,6 +667,7 @@ fn make_synthetic_node(
         first_move: attack,
         tile: attack.end,
         army: moving + view.armies[attack.end],
+        start_army: moving,
         visited,
         len: 2,
         first_log_p,
@@ -607,6 +686,7 @@ fn make_synthetic_node(
         exposure_penalty: 0.0,
         start_goal_pot: context.goal_pot[attack.start],
         max_goal_pot: context.goal_pot[attack.end],
+        continues_stack: false,
         backtrack: false,
         score,
     }
@@ -679,12 +759,16 @@ fn beam_search(
                 let backtrack = context
                     .last_move
                     .is_some_and(|last| last.end == start && last.start == end);
+                let continues_stack = !backtrack
+                    && moving >= 6
+                    && context.last_move.is_some_and(|last| last.end == start);
                 let mut visited = [0_u16; DEPTH + 1];
                 visited[0] = u16::try_from(start).unwrap_or(0);
                 let seed = BeamNode {
                     first_move,
                     tile: start,
                     army: moving + 1,
+                    start_army: moving,
                     visited,
                     len: 1,
                     first_log_p,
@@ -703,6 +787,7 @@ fn beam_search(
                     exposure_penalty: 0.0,
                     start_goal_pot: context.goal_pot[start],
                     max_goal_pot: context.goal_pot[start],
+                    continues_stack,
                     backtrack,
                     score: f32::NEG_INFINITY,
                 };
@@ -883,7 +968,6 @@ fn step_node(
         node.fog_reveal += reveal.min(2.5);
     }
 
-    // 1-ply visible adversary safety: penalize stepping right next to a larger visible enemy stack.
     if step_idx == 1 && !node.killed_general && !node.saved_home && node.army >= 4 {
         let bigger_adj = view
             .grid
@@ -928,53 +1012,62 @@ fn score_node(node: &BeamNode, context: &Context) -> f32 {
         score -= 350.0;
     }
 
-    if node.first_move.start == context.home
-        && !node.first_move.half
-        && !node.saved_home
-        && context.nearest_enemy_home_dist <= 7
-    {
-        score -= 8.0;
-    }
-
-    // Learned neural policy prior + learned hidden-general A* potential.
-    score += 1.2 * node.first_log_p;
-    score += 14.0 * (node.max_goal_pot - node.start_goal_pot);
-    score += 3.5 * context.goal_pot[node.tile];
-
-    // Economic and combat value along the simulated path.
-    score += 30.0 * f32::from(node.enemy_cities);
-    if node.neutral_cities > 0 {
+    let w = &context.weights.0;
+    let home_drain = f32::from(u8::from(
+        node.first_move.start == context.home
+            && !node.first_move.half
+            && !node.saved_home
+            && context.nearest_enemy_home_dist <= 7,
+    ));
+    let neutral_city_term = if node.neutral_cities > 0 {
         let remain_after = (context.my_army - node.net_army_spent).max(0);
         let safe_ratio = remain_after as f32 / context.opp_army.max(1) as f32;
-        let city_worth = if safe_ratio >= 0.58 && context.nearest_enemy_home_dist > 6 {
-            22.0
+        if safe_ratio >= 0.56 && context.nearest_enemy_home_dist > 6 {
+            f32::from(node.neutral_cities)
         } else {
-            -8.0
-        };
-        score += city_worth * f32::from(node.neutral_cities);
-    }
-    score += 4.5 * f32::from(node.enemy_tiles) + 2.4 * node.fog_enemy_exp;
-    score += 0.28 * node.enemy_army_wiped as f32;
-    let land_urgency = if context.my_land + 3 < context.opp_land {
-        1.25
+            -0.5 * f32::from(node.neutral_cities)
+        }
     } else {
-        1.0
+        0.0
     };
-    score += context.empty_value * land_urgency * f32::from(node.empty_tiles);
-    score += 0.70 * (node.gathered_army as f32).sqrt();
-    score += 1.4 * node.fog_reveal;
-    score -= node.exposure_penalty;
+    let empty = f32::from(node.empty_tiles) / 4.0;
+    let empty_early = if context.rem_to_farm > 16 { empty } else { 0.0 };
+    let farm_urgency = 1.0 - (context.rem_to_farm as f32 / 50.0);
+    let empty_late = empty * farm_urgency;
+    let empty_behind = if context.my_land + 3 < context.opp_land {
+        empty
+    } else {
+        0.0
+    };
+    let offensive = node.enemy_tiles > 0 || node.max_goal_pot > node.start_goal_pot;
+    let stack_ratio = if offensive {
+        (node.start_army as f32 / context.opp_army.max(10) as f32).min(2.0)
+    } else {
+        0.0
+    };
 
-    score -= 0.35 * depth;
-    if node.backtrack {
-        score -= 1.8;
-    }
+    score += w[0] * (node.first_log_p / 3.0);
+    score += w[1] * (node.max_goal_pot - node.start_goal_pot);
+    score += w[2] * context.goal_pot[node.tile];
+    score += w[3] * f32::from(node.enemy_cities);
+    score += w[4] * neutral_city_term;
+    score += w[5] * (f32::from(node.enemy_tiles) / 3.0);
+    score += w[6] * (node.fog_enemy_exp / 3.0);
+    score += w[7] * (node.enemy_army_wiped as f32 / 25.0);
+    score += w[8] * empty_early;
+    score += w[9] * empty_late;
+    score += w[10] * empty_behind;
+    score += w[11] * ((node.gathered_army as f32).sqrt() / 4.0);
+    score += w[12] * stack_ratio;
+    score += w[13] * (node.fog_reveal / 2.0);
+    score += w[14] * (node.exposure_penalty / 5.0);
+    score += w[15] * (depth / 12.0);
+    score += w[16] * f32::from(u8::from(node.continues_stack));
+    score += w[17] * f32::from(u8::from(node.backtrack));
+    score += w[18] * home_drain;
     score
 }
 
-/// Simulates up to `VALUE_ROLLOUT_STEPS` of a candidate plan on a legal belief view
-/// (including worst-case adjacent visible enemy counter-attack on turn 1) and queries the
-/// network's learned win-probability head `V(s')`.
 fn simulate_plan_value(
     view: &View,
     observer: &Observer,
@@ -1108,15 +1201,12 @@ fn advance_visible_turn(view: &mut View, context: &Context) {
     }
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "board sizes and turn numbers are small"
-)]
 fn build_context(
     view: &View,
     observer: &Observer,
     outputs: &[f32],
     thoughts: &Thoughts,
+    weights: SearchWeights,
 ) -> Option<Context> {
     let me = Terrain::Player(u8::try_from(view.player).ok()?);
     let enemy = Terrain::Player(u8::from(view.player == 0));
@@ -1182,8 +1272,7 @@ fn build_context(
         }
     }
 
-    let phase = (view.turn % 50) as f32 / 50.0;
-    let empty_value = 1.2 + 1.1 * phase;
+    let rem_to_farm = 50 - (view.turn % 50);
 
     Some(Context {
         me,
@@ -1203,8 +1292,9 @@ fn build_context(
         nearest_enemy_home_dist,
         threat,
         threat_path,
-        empty_value,
+        rem_to_farm,
         last_move: observer.last_move(),
+        weights,
     })
 }
 
@@ -1556,5 +1646,49 @@ mod tests {
             choose(&view, &observer, &network, &outputs, &thoughts_down),
             Some(down)
         );
+    }
+
+    #[test]
+    fn search_weights_steer_beam_ranking_before_pruning() {
+        let setup: Setup = ". . . . .\n. . . . .\n. . A . .\n. . . . .\n. . . . .\n. . . . B"
+            .parse()
+            .unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..12 {
+            game.tick();
+        }
+        let view = game.view(0, false);
+        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
+        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let up = Attack {
+            start: 12,
+            end: 7,
+            half: false,
+        };
+        let down = Attack {
+            start: 12,
+            end: 17,
+            half: false,
+        };
+        let mut gen_up = vec![0.0_f32; view.grid.size()];
+        gen_up[2] = 1.0;
+        let thoughts = Thoughts {
+            win: 0.5,
+            general: gen_up,
+            moves: vec![(Some(down), 0.90), (Some(up), 0.10)],
+        };
+
+        let mut belief_heavy = SearchWeights::default();
+        belief_heavy.0[0] = 0.2;
+        belief_heavy.0[1] = 25.0;
+        let mut policy_heavy = SearchWeights::default();
+        policy_heavy.0[0] = 30.0;
+        policy_heavy.0[1] = 0.0;
+        policy_heavy.0[2] = 0.0;
+
+        let r_belief = rank_candidates(&view, &observer, &outputs, &thoughts, Some(&belief_heavy));
+        let r_policy = rank_candidates(&view, &observer, &outputs, &thoughts, Some(&policy_heavy));
+        assert_eq!(r_belief[0].0, up);
+        assert_eq!(r_policy[0].0, down);
     }
 }

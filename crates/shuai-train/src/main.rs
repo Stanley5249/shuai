@@ -25,6 +25,7 @@ mod loss;
 mod optimizer;
 mod practice;
 mod seat;
+mod tune_search;
 
 use std::error::Error;
 use std::fs;
@@ -78,7 +79,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             Rng::new(),
         ),
         ["compare", first, second] => compare::compare(&python, first, second),
-        _ => Err("use imitate, self-play, practice or compare".into()),
+        ["tune-search", first, output, seed, generations] => tune_search::tune(
+            first,
+            Path::new(output),
+            seed.parse()?,
+            generations.parse()?,
+        ),
+        _ => Err("use imitate, self-play, practice, compare or tune-search".into()),
     }
 }
 
