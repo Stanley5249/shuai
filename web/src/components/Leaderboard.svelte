@@ -4,7 +4,7 @@
   import { colorOf } from "../theme.ts";
 
   let { lab }: { lab: Lab } = $props();
-  const { view, start } = $derived(lab);
+  const { view, start, thoughts } = $derived(lab);
   const hasTeams = $derived(new Set(view.teams).size < view.teams.length);
 </script>
 
@@ -18,6 +18,7 @@
         <th>Played By</th>
         <th class="number">Army</th>
         <th class="number">Land</th>
+        {#if thoughts}<th class="number">Win</th>{/if}
       </tr>
     </thead>
     <tbody>
@@ -48,6 +49,9 @@
           </td>
           <td>{total}</td>
           <td>{tiles}</td>
+          {#if thoughts}
+            <td>{Math.round(100 * (i === thoughts.player ? thoughts.win : 1 - thoughts.win))}%</td>
+          {/if}
         </tr>
       {/each}
     </tbody>

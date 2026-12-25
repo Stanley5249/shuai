@@ -45,6 +45,7 @@ The lab does things that the site does not, so a few controls have no original. 
 | Continue from an earlier turn | "Branch Here" in the bar, in teal on an earlier turn because it is the next step there |
 | Change who plays | A "Played By" column in the leaderboard |
 | Play long games of bots | A 25x tab after the site's 10x |
+| See how a bot reads a position | "Show Thoughts" puts teal over the tiles where Shuai expects the general, draws its best moves as teal arrows, and adds a "Win" column |
 | Start or open another game | "New Game", where the site has "Exit" |
 | Keep a game | "Save Replay" |
 | See who won | A block in place of "Surrender". A dialog would cover the map |

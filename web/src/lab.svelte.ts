@@ -2,7 +2,7 @@ import moduleUrl from "../../target/wasm32-unknown-unknown/release/shuai_sim_was
 import * as cursors from "./cursor.ts";
 import type { Action, Cursor } from "./cursor.ts";
 import { Sim } from "./sim.ts";
-import type { Start, View } from "./sim.ts";
+import type { Start, Thoughts, View } from "./sim.ts";
 import { readStart, withSeed } from "./start.ts";
 
 const compiled = WebAssembly.compileStreaming(fetch(moduleUrl));
@@ -26,7 +26,10 @@ export class Lab {
   viewer = $state<number>();
   cursor = $state.raw<Cursor>();
   playing = $state(false);
+  /** What Shuai thinks of the position of one player, while the user wants to know. */
+  thoughts = $state.raw<Thoughts & { player: number }>();
   readonly #sim: Sim;
+  #thinks = $state(false);
 
   private constructor(sim: Sim, start: Start) {
     this.#sim = sim;
@@ -123,6 +126,21 @@ export class Lab {
     this.#refresh();
   }
 
+  get thinks(): boolean {
+    return this.#thinks;
+  }
+
+  /** Whether there is a network to ask. */
+  get canThink(): boolean {
+    return this.bots.includes("shuai") && this.start.usernames.length === 2;
+  }
+
+  /** Shows or hides what Shuai would think in place of the player whose fog is shown. */
+  toggleThoughts() {
+    this.#thinks = !this.#thinks;
+    this.#refresh();
+  }
+
   click(tile: number) {
     this.#act((view) => cursors.click(view, this.cursor, tile));
   }
@@ -176,5 +194,8 @@ export class Lab {
 
   #refresh() {
     this.view = this.#sim.view(this.viewer);
+    const player = this.viewer ?? this.human ?? 0;
+    const thoughts = this.#thinks && !this.isOver ? this.#sim.think(player) : null;
+    this.thoughts = thoughts ? { ...thoughts, player } : undefined;
   }
 }

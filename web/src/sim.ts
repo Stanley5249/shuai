@@ -35,6 +35,16 @@ export type View = {
   queues: Attack[][];
 };
 
+/** What the network thinks of a player's position. */
+export type Thoughts = {
+  /** The chance to win. */
+  win: number;
+  /** The chance of each tile to hold the opponent's general. */
+  general: number[];
+  /** The best moves with their chances. `null` is to make no move. */
+  moves: { attack: Attack | null; chance: number }[];
+};
+
 export type NewGame = {
   id: string;
   map: { seed: number } | { text: string };
@@ -107,6 +117,10 @@ export class Sim {
 
   view(viewer?: number): View {
     return this.#ask({ type: "view", viewer: viewer ?? null }) as View;
+  }
+
+  think(player: number): Thoughts | null {
+    return this.#ask({ type: "think", player }) as Thoughts | null;
   }
 
   updates(): { updates: GameUpdate[]; winning_team: number | null } {

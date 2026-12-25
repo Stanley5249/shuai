@@ -7,6 +7,8 @@ export const BOARD = {
   fog: "#393939",
   line: "black",
   mark: "white",
+  /** The teal of the site, for what a bot thinks. */
+  thought: "#008080",
   outline: "rgb(0 0 0 / 60%)",
   /** The site shows the tiles next to the selection at 40% over its background. */
   reachable: "rgb(34 34 34 / 60%)",

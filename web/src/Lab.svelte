@@ -51,6 +51,9 @@
     Digit0: () => map?.zoom(1.2),
     Digit9: () => map?.zoom(1 / 1.2),
     KeyC: () => map?.fit(),
+    KeyT: () => {
+      if (lab.canThink) lab.toggleThoughts();
+    },
     Space: () => lab.togglePlaying(),
     Comma: () => lab.step(-1),
     Period: () => lab.step(1),
@@ -77,11 +80,17 @@
     board={view}
     colors={start.colors.map(colorOf)}
     cursor={lab.cursor}
+    thoughts={lab.thoughts}
     onpick={(tile) => lab.click(tile)}
   />
   <nav>
     <button onclick={onsetup}>New Game</button>
     <button onclick={save}>Save Replay</button>
+    {#if lab.canThink}
+      <button onclick={() => lab.toggleThoughts()}>
+        {lab.thinks ? "Hide Thoughts" : "Show Thoughts"}
+      </button>
+    {/if}
     <!-- The last one, so that nothing moves when it changes. -->
     {#if lab.isOver}
       <output class="block">{winners.join(", ")} won</output>

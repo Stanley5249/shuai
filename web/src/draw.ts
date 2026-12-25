@@ -1,6 +1,6 @@
 import { FOG, FOG_OBSTACLE, MOUNTAIN, neighbors } from "./board.ts";
 import type { Cursor } from "./cursor.ts";
-import type { View } from "./sim.ts";
+import type { Attack, Thoughts, View } from "./sim.ts";
 import { BOARD } from "./theme.ts";
 
 /** Where the map's top left corner is on the canvas, and how wide a tile is. */
@@ -25,6 +25,9 @@ const ARROWS = [
   { x: 0.5, y: 0.12, angle: -Math.PI / 2 },
 ];
 const ARROW = new Path2D("M-4 -3.5L3 0L-4 3.5Z");
+
+/** Less likely thoughts would only fill the board. */
+const SHOWN_CHANCE = 0.02;
 
 function background(board: View, tile: number, colors: string[]): string {
   const terrain = board.terrain[tile] ?? FOG;
@@ -83,31 +86,55 @@ function drawTile(
   if (army) drawText(context, String(army));
 }
 
+function drawArrow(
+  context: CanvasRenderingContext2D,
+  board: View,
+  { start, end }: Pick<Attack, "start" | "end">,
+  color: string,
+  scale = 1,
+) {
+  const arrow = ARROWS[[1, board.width, -1, -board.width].indexOf(end - start)];
+  if (!arrow) return;
+  context.translate(arrow.x * 32, arrow.y * 32);
+  context.rotate(arrow.angle);
+  context.scale(scale, scale);
+  context.lineWidth = 1.5;
+  context.strokeStyle = BOARD.outline;
+  context.stroke(ARROW);
+  context.fillStyle = color;
+  context.fill(ARROW);
+}
+
+/** Moves the origin to the corner of a tile while it draws there. */
+type At = (tile: number, draw: () => void) => void;
+
+/** Draws where the general may be, and the best moves as arrows that grow with their chance. */
+function drawThoughts(context: CanvasRenderingContext2D, board: View, thoughts: Thoughts, at: At) {
+  for (const [tile, chance] of thoughts.general.entries()) {
+    if (chance < SHOWN_CHANCE) continue;
+    at(tile, () => {
+      context.globalAlpha = 0.25 + 0.75 * chance;
+      context.fillStyle = BOARD.thought;
+      context.fillRect(0, 0, 32, 32);
+      context.globalAlpha = 1;
+      drawText(context, `${String(Math.round(100 * chance))}%`, 26);
+    });
+  }
+  for (const { attack, chance } of thoughts.moves) {
+    if (!attack || chance < SHOWN_CHANCE) continue;
+    at(attack.start, () => drawArrow(context, board, attack, BOARD.thought, 1 + 1.5 * chance));
+  }
+}
+
 function drawOrders(
   context: CanvasRenderingContext2D,
   board: View,
   cursor: Cursor | undefined,
   cell: number,
+  at: At,
 ) {
-  const at = (tile: number, draw: () => void) => {
-    context.save();
-    context.translate((tile % board.width) * 32, Math.floor(tile / board.width) * 32);
-    draw();
-    context.restore();
-  };
   for (const { start, end } of board.queues.flat()) {
-    const direction = [1, board.width, -1, -board.width].indexOf(end - start);
-    const arrow = ARROWS[direction];
-    if (!arrow) continue;
-    at(start, () => {
-      context.translate(arrow.x * 32, arrow.y * 32);
-      context.rotate(arrow.angle);
-      context.lineWidth = 1.5;
-      context.strokeStyle = BOARD.outline;
-      context.stroke(ARROW);
-      context.fillStyle = BOARD.mark;
-      context.fill(ARROW);
-    });
+    at(start, () => drawArrow(context, board, { start, end }, BOARD.mark));
   }
 
   if (!cursor) return;
@@ -126,12 +153,12 @@ function drawOrders(
   });
 }
 
-/** Draws the board with the queued moves and the selection on a canvas of device pixels. */
+/** Draws the board, and what lies over it, on a canvas of device pixels. */
 export function drawBoard(
   context: CanvasRenderingContext2D,
   board: View,
   colors: string[],
-  cursor: Cursor | undefined,
+  { cursor, thoughts }: { cursor: Cursor | undefined; thoughts: Thoughts | undefined },
   camera: Camera,
 ) {
   // Whole pixels leave no seams between tiles.
@@ -143,12 +170,16 @@ export function drawBoard(
   context.save();
   context.translate(x, y);
   context.scale(cell / 32, cell / 32);
-  for (const tile of board.terrain.keys()) {
+  const at: At = (tile, draw) => {
     context.save();
     context.translate((tile % board.width) * 32, Math.floor(tile / board.width) * 32);
-    drawTile(context, board, tile, colors, cell);
+    draw();
     context.restore();
+  };
+  for (const tile of board.terrain.keys()) {
+    at(tile, () => drawTile(context, board, tile, colors, cell));
   }
-  drawOrders(context, board, cursor, cell);
+  if (thoughts) drawThoughts(context, board, thoughts, at);
+  drawOrders(context, board, cursor, cell, at);
   context.restore();
 }

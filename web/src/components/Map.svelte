@@ -3,16 +3,17 @@
   import { devicePixelRatio, innerHeight, innerWidth } from "svelte/reactivity/window";
   import { drawBoard } from "../draw.ts";
   import type { Camera } from "../draw.ts";
-  import type { View } from "../sim.ts";
+  import type { Thoughts, View } from "../sim.ts";
 
   type Props = {
     board: View;
     /** Each player's color. */
     colors: string[];
     cursor: Cursor | undefined;
+    thoughts: Thoughts | undefined;
     onpick: (tile: number) => void;
   };
-  let { board, colors, cursor, onpick }: Props = $props();
+  let { board, colors, cursor, thoughts, onpick }: Props = $props();
 
   const ZOOM = { min: 10, max: 80 };
   /** How far the pointer moves, in pixels, before a click becomes a drag. */
@@ -71,7 +72,8 @@
     const context = canvas.getContext("2d");
     if (!context) return;
     const { x, y, cell } = camera;
-    drawBoard(context, board, colors, cursor, { x: x * ratio, y: y * ratio, cell: cell * ratio });
+    const scaled = { x: x * ratio, y: y * ratio, cell: cell * ratio };
+    drawBoard(context, board, colors, { cursor, thoughts }, scaled);
   });
 
   function pointerdown(event: PointerEvent) {
