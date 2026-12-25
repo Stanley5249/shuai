@@ -45,7 +45,15 @@ const SHAPE: Shape = Shape {
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| "python".to_owned());
+    let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tt-shuai/.pixi/envs/default/bin/python");
+        if bundled.is_file() {
+            bundled.display().to_string()
+        } else {
+            "python".to_owned()
+        }
+    });
     let minutes = |text: Option<&&str>| -> Result<Duration, Box<dyn Error>> {
         let minutes: f32 = text.map_or(Ok(60.0), |text| text.parse())?;
         Ok(Duration::from_secs_f32(60.0 * minutes))

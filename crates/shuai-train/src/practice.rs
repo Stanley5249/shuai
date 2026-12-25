@@ -276,7 +276,18 @@ pub fn practice(
 ) -> Result<(), Box<dyn Error>> {
     let shape = first.shape();
     let mut device = Device::start(python, shape, first.weights())?;
-    let mut optimizer = Optimizer::new(shape, first.weights().to_vec(), AVERAGE_KEEP);
+    let native_opt = device.uses_native_optimizer();
+    let mut optimizer =
+        (!native_opt).then(|| Optimizer::new(shape, first.weights().to_vec(), AVERAGE_KEEP));
+    let mut opt_steps = 0_usize;
+    let checkpoint = std::env::var_os("SHUAI_CHECKPOINT").map(PathBuf::from);
+    if native_opt {
+        if let Some(resume_path) = std::env::var_os("SHUAI_RESUME").map(PathBuf::from) {
+            opt_steps = device.load_checkpoint(&resume_path)?;
+        } else {
+            device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
+        }
+    }
     let mut tables: Vec<Table> = (0..TABLES).map(|_| Table::new(0.0, rng.fork())).collect();
     let mut buffer: VecDeque<Arc<Episode>> = VecDeque::with_capacity(BUFFER_CAPACITY);
     let mut readers: Vec<EpisodeReader> = Vec::new();
@@ -286,7 +297,6 @@ pub fn practice(
     }
     let started = Instant::now();
     let mut last_exam = Instant::now();
-    let mut opt_steps = 0_usize;
 
     let search_weights = first.search_weights().cloned();
     for round in 1.. {
@@ -330,13 +340,17 @@ pub fn practice(
                     .collect();
                 let batch = device.learn()?;
                 sum = sum.plus(grade(&samples, batch));
-                let gradient = device.backward()?;
                 opt_steps += 1;
                 let warmup = (opt_steps as f32 / WARMUP_STEPS).min(1.0);
                 let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * done.min(1.0)).cos());
                 let rate = PEAK_RATE * warmup * fall;
-                optimizer.step(gradient, rate, MOST_GRADIENT);
-                device.load(&optimizer.weights)?;
+                if let Some(optimizer) = &mut optimizer {
+                    let gradient = device.backward()?;
+                    optimizer.step(gradient, rate, MOST_GRADIENT);
+                    device.load(&optimizer.weights)?;
+                } else {
+                    device.step(rate, MOST_GRADIENT, AVERAGE_KEEP)?;
+                }
                 batches += 1;
             }
         }
@@ -358,14 +372,27 @@ pub fn practice(
             100.0 * sum.general / denom,
         );
         if round % SAVE == 0 || done >= 1.0 {
-            save(output, shape, &optimizer.average)?;
+            let average = if let Some(optimizer) = &optimizer {
+                optimizer.average.clone()
+            } else {
+                device.export_average()?.to_vec()
+            };
+            save(output, shape, &average)?;
             if let Some(dir) = &snapshots {
                 let path = dir.join(format!("round-{round:03}.safetensors"));
-                save(&path, shape, &optimizer.average)?;
+                save(&path, shape, &average)?;
+            }
+            if native_opt && let Some(ckpt_path) = &checkpoint {
+                device.save_checkpoint(ckpt_path)?;
             }
         }
         if matches!(budget, Budget::Time(_)) && (last_exam.elapsed() > EXAM || done >= 1.0) {
-            let sides = [optimizer.average.as_slice(), first.weights()];
+            let average = if let Some(optimizer) = &optimizer {
+                optimizer.average.clone()
+            } else {
+                device.export_average()?.to_vec()
+            };
+            let sides = [average.as_slice(), first.weights()];
             let exam_start = Instant::now();
             let tally = play_all(&mut device, sides, 1_000_000)?;
             println!(
@@ -375,7 +402,11 @@ pub fn practice(
                 tally.open,
                 exam_start.elapsed().as_secs_f32()
             );
-            device.load(&optimizer.weights)?;
+            if let Some(optimizer) = &optimizer {
+                device.load(&optimizer.weights)?;
+            } else {
+                device.use_weights()?;
+            }
             last_exam = Instant::now();
         }
         if done >= 1.0 {

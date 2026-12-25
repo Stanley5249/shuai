@@ -80,7 +80,11 @@ pub fn imitate(
     let mut checkers = open(&checks, BOARDS);
 
     let mut device = Device::start(python, shape, &weights)?;
-    let mut optimizer = Optimizer::new(shape, weights, AVERAGE_KEEP);
+    let native_opt = device.uses_native_optimizer();
+    let mut optimizer = (!native_opt).then(|| Optimizer::new(shape, weights.clone(), AVERAGE_KEEP));
+    if native_opt {
+        device.init_optimizer(&weights, AVERAGE_KEEP)?;
+    }
     let started = Instant::now();
     let mut score = Score::default();
     let mut last_report = Instant::now();
@@ -91,14 +95,23 @@ pub fn imitate(
         let examples = read(&mut device, batch, &library);
         let batch = device.learn()?;
         score = score.plus(grade(&examples, batch));
-        let gradient = device.backward()?;
         let warmup = (step as f32 / WARMUP).min(1.0);
         // Falls to a twentieth along a half cosine.
         let fall = 0.05 + 0.95 * (0.5 + 0.5 * (std::f32::consts::PI * done.min(1.0)).cos());
-        let norm = optimizer.step(gradient, RATE * warmup * fall, MOST_GRADIENT);
+        let rate = RATE * warmup * fall;
+        let norm = if let Some(optimizer) = &mut optimizer {
+            let gradient = device.backward()?;
+            optimizer.step(gradient, rate, MOST_GRADIENT)
+        } else {
+            device.step(rate, MOST_GRADIENT, AVERAGE_KEEP)?
+        };
 
         if step % REPORT == 0 || done >= 1.0 {
-            device.load(&optimizer.average)?;
+            if let Some(optimizer) = &optimizer {
+                device.load(&optimizer.average)?;
+            } else {
+                device.use_average()?;
+            }
             let mut check = Score::default();
             for _ in 0..4 {
                 let examples = read(&mut device, &mut checkers, &checks);
@@ -113,10 +126,20 @@ pub fn imitate(
                 check.show()
             );
             score = Score::default();
-            save(output, shape, &optimizer.average)?;
+            let average = if let Some(optimizer) = &optimizer {
+                optimizer.average.clone()
+            } else {
+                device.export_average()?.to_vec()
+            };
+            save(output, shape, &average)?;
             last_report = Instant::now();
+            if native_opt {
+                device.use_weights()?;
+            }
         }
-        device.load(&optimizer.weights)?;
+        if let Some(optimizer) = &optimizer {
+            device.load(&optimizer.weights)?;
+        }
         if done >= 1.0 {
             break;
         }
