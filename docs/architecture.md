@@ -81,7 +81,7 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 
 ## Bots
 
-The [standard policy](../crates/shuai-net/src/bot.rs) checks for an immediate kill or defense before following its opening plan. A tactical move cancels the current plan. Once the opening ends, the strategy uses the network predictions. If it offers no move, Shuai prefers the highest-ranked safe move and falls back to the top prediction. The [development policies](evaluation.md#select-on-development-games) bypass the opening and tactics to isolate the network and search.
+The [standard policy](../crates/shuai-net/src/bot.rs) checks for an immediate kill or defense before following its opening plan. A tactical move cancels the current plan. Once the opening ends, the strategy uses the network predictions. If it offers no move, Shuai prefers the highest-ranked safe move and falls back to the top prediction. The [hybrid policy](evaluation.md#select-on-development-games) keeps the tactical checks and opening, then uses beam search. Raw and search policies skip both checks and opening.
 
 A `Bot` chooses at most one attack from each `View`. The arena and lab call it directly. Socket.IO clients can miss turns while waiting for updates. A `Roster` starts empty and lets each program register bots by name; Shuai itself only registers `shuai`. In a [duel](evaluation.md#test-a-frozen-candidate), both players run in separate processes and the server loads no bot weights. `Bot::watch` observes a skipped turn. `Bot::replay` rebuilds the bot's decisions before play resumes from a recording.
 
@@ -99,11 +99,11 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The standard policy can use the predicted general location. It never receives the hidden location as input.
 
-The lab and arena run the forward pass on the CPU. See [training](evaluation.md#train) for the Tenstorrent path.
+The lab and arena run the forward pass on the CPU. The live client can use a single TT chip through `Evaluator`. Both implementations receive the same observations. See [training](evaluation.md#train) for the Tenstorrent path.
 
 ## Lab
 
-The simulator is for experiments on this computer, so it is a [chosen subset](decisions.md#simulate-for-experiments) of generals.io.
+Use one [set of game rules](game.md) in `shuai-sim`. The browser and local Socket.IO server call it through WebAssembly. Arena and self-play call it directly in Rust. Keep transport and timing in the adapters so training can batch games and external tests can measure real deadlines.
 
 ```text
 address -> readStart -> Lab -> Sim (JSON) -> Sandbox -> Game

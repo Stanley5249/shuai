@@ -3,8 +3,8 @@ use std::sync::Arc;
 use shuai_sim::prelude::{Attack, Bot, Roster, View};
 
 use crate::{
-    Answer, Frame, INPUTS, Network, Observer, OpeningPlan, OpeningStep, PASS, TOKENS, is_safe_move,
-    strategy, tactical_move,
+    Answer, Evaluator, Frame, INPUTS, Network, Observer, OpeningPlan, OpeningStep, PASS, TOKENS,
+    is_safe_move, strategy, tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by the proven opening planner and
@@ -14,6 +14,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct Shuai {
     network: Arc<Network>,
+    evaluator: Option<Arc<dyn Evaluator>>,
     observer: Option<Observer>,
     opening: Option<OpeningPlan>,
     planned_opening: bool,
@@ -26,6 +27,7 @@ enum Mode {
     Standard,
     Raw,
     Search,
+    Hybrid,
 }
 
 /// What a network thinks of a player's position.
@@ -46,12 +48,21 @@ impl Shuai {
     pub fn new(network: Arc<Network>) -> Self {
         Self {
             network,
+            evaluator: None,
             observer: None,
             opening: None,
             planned_opening: false,
             strategy: strategy::Strategy::default(),
             mode: Mode::Standard,
         }
+    }
+
+    /// Replaces the forward-pass evaluator (for example, a Tenstorrent inference backend)
+    /// while keeping the CPU [`Network`] as the reference weights and metadata source.
+    #[must_use]
+    pub fn with_evaluator(mut self, evaluator: Arc<dyn Evaluator>) -> Self {
+        self.evaluator = Some(evaluator);
+        self
     }
 
     /// Starts a pure-network instance without the opening planner or tactical overrides.
@@ -63,11 +74,20 @@ impl Shuai {
         }
     }
 
-    /// Ranks the raw policy with a three-move expansion search.
+    /// Ranks legal moves with belief- and value-guided multi-step search over the network.
     #[must_use]
     pub fn search(network: Arc<Network>) -> Self {
         Self {
             mode: Mode::Search,
+            ..Self::new(network)
+        }
+    }
+
+    /// Combines the Verus-proved optimal opening with belief- and value-guided multi-step search.
+    #[must_use]
+    pub fn hybrid(network: Arc<Network>) -> Self {
+        Self {
+            mode: Mode::Hybrid,
             ..Self::new(network)
         }
     }
@@ -83,14 +103,20 @@ impl Shuai {
     /// move that the player made, unless the game ends here.
     pub fn think(&mut self, view: &View) -> Option<Thoughts> {
         self.observe(view);
-        self.prediction(view)
+        self.evaluate(view).map(|(_, thoughts)| thoughts)
     }
 
-    fn prediction(&self, view: &View) -> Option<Thoughts> {
+    fn evaluator(&self) -> &dyn Evaluator {
+        self.evaluator
+            .as_deref()
+            .unwrap_or_else(|| self.network.as_ref())
+    }
+
+    fn evaluate(&self, view: &View) -> Option<(Vec<f32>, Thoughts)> {
         let observer = self.observer.as_ref()?;
         let mut inputs = vec![0.0; TOKENS * INPUTS];
         observer.encode(&mut inputs);
-        let outputs = self.network.forward(&inputs);
+        let outputs = self.evaluator().forward(&inputs);
         let answer = Answer::new(&outputs);
 
         let actions: Vec<usize> = observer.actions().chain([PASS]).collect();
@@ -112,11 +138,12 @@ impl Shuai {
                 f32::NEG_INFINITY
             }
         });
-        Some(Thoughts {
+        let thoughts = Thoughts {
             win: 1.0 / (1.0 + (-answer.win()).exp()),
             general: softmax(logits.collect()),
             moves,
-        })
+        };
+        Some((outputs, thoughts))
     }
 
     fn observe(&mut self, view: &View) {
@@ -136,7 +163,7 @@ impl Shuai {
     fn choose(&mut self, view: &View) -> Option<Attack> {
         self.observe(view);
         let observer = self.observer.as_ref()?;
-        if self.mode == Mode::Standard {
+        if matches!(self.mode, Mode::Standard | Mode::Hybrid) {
             if let Some(attack) = tactical_move(view) {
                 self.opening = None;
                 return Some(attack);
@@ -159,9 +186,16 @@ impl Shuai {
                 }
             }
         }
-        let thoughts = self.prediction(view)?;
-        if self.mode == Mode::Search {
-            return crate::search::choose(view, &thoughts);
+        let (outputs, thoughts) = self.evaluate(view)?;
+        if matches!(self.mode, Mode::Search | Mode::Hybrid) {
+            return crate::search::choose(
+                view,
+                observer,
+                &self.network,
+                self.evaluator(),
+                &outputs,
+                &thoughts,
+            );
         }
         if self.mode == Mode::Standard {
             self.strategy
@@ -188,7 +222,7 @@ impl Bot for Shuai {
     }
 
     fn replay(&mut self, view: &View, played: Option<Attack>) {
-        if self.mode != Mode::Standard {
+        if !matches!(self.mode, Mode::Standard | Mode::Hybrid) {
             self.watch(view, played);
             return;
         }

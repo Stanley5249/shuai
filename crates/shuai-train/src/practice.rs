@@ -1,14 +1,19 @@
+use std::collections::VecDeque;
 use std::error::Error;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use rayon::prelude::*;
-use shuai_net::{Answer, Network};
+use shuai_net::{Answer, Network, PASS, SearchWeights, Thoughts, rank_candidates};
+use shuai_sim::opening::{Opening, ROUND};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
 use crate::compare::{play_all, push};
+use crate::curriculum::{Tier, build_game, sample_tier};
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
 use crate::loss::{Lesson, Truth, logits, sigmoid, softmax};
 use crate::optimizer::Optimizer;
@@ -16,71 +21,241 @@ use crate::save;
 use crate::seat::Seat;
 
 const TABLES: usize = BOARDS / 2;
-/// The turns that all games play between two updates.
+/// The turns that all games play between two learning rounds.
 const TURNS: usize = 128;
-const MOST_TURNS: u32 = 1500;
-/// How much of an estimate comes from later turns than the next one.
-const TRACE: f32 = 0.9;
-/// How far the chance of a move may change in one update.
-const CLIP: f32 = 0.2;
-/// The most surprising positions teach the most, so only this share is used.
-const KEPT: f64 = 0.25;
-/// The highest learning rates at the start and at the end.
-const RATES: [f32; 2] = [2e-4, 2e-5];
-const FIRST_RATE: f32 = 1e-4;
-const ENTROPIES: [f32; 2] = [0.01, 0.001];
-/// How much the result counts, compared with the move.
+/// Training batches taken from completed decisive self-play episodes each round.
+const BATCHES_PER_ROUND: usize = 32;
+/// Maximum completed decisive episodes kept in the rolling self-play buffer.
+const BUFFER_CAPACITY: usize = 4096;
+/// Concurrent episode readers for fast decorrelated batch generation.
+const READERS: usize = 2 * BOARDS;
+/// Per-turn discount for terminal win targets so faster wins rank higher.
+const GAMMA: f32 = 0.998;
+/// Peak learning rate for AlphaZero-style search-guided self-play.
+const PEAK_RATE: f32 = 4e-4;
+const WARMUP_STEPS: f32 = 32.0;
+const ENTROPY_WEIGHT: f32 = 0.003;
 const WIN_WEIGHT: f32 = 0.5;
-const MOST_GRADIENT: f32 = 0.267;
-const AVERAGE_KEEP: f32 = 0.999;
-/// An update ends early once the moves differ this much from those that were played.
-const MOST_CHANGE: f32 = 0.02;
-/// The learning rate grows while an average batch changes the moves less than this.
-const CALM_CHANGE: f32 = 0.008;
+const LOSER_POLICY_WEIGHT: f32 = 0.15;
+const MOST_GRADIENT: f32 = 0.5;
+const AVERAGE_KEEP: f32 = 0.995;
 const EXAM: Duration = Duration::from_mins(20);
-/// The rounds between two saved files.
 const SAVE: usize = 10;
 
+struct Episode {
+    setup: Setup,
+    warmup: u32,
+    moves: [Vec<Option<Attack>>; 2],
+    winner: usize,
+    total_turns: u32,
+    tier: Tier,
+}
+
 struct Table {
+    tier: Tier,
+    setup: Setup,
+    warmup: u32,
     game: Game,
-    homes: [usize; 2],
+    turn_limit: u32,
     seats: [Seat; 2],
+    openings: [Option<(Opening, usize)>; 2],
+    moves: [Vec<Option<Attack>>; 2],
+    temps: [f32; 2],
     rng: Rng,
 }
 
 impl Table {
-    fn new(mut rng: Rng) -> Self {
-        let setup = random_map(&[1, 2], rng.u64((1 << 32)..));
-        let game = Game::new(&setup).expect("generated maps are valid");
+    fn new(progress: f32, mut rng: Rng) -> Self {
+        let tier = sample_tier(progress, &mut rng);
+        let (setup, warmup, game, _, turn_limit) = build_game(tier, &mut rng);
         let seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
+        // Use the Verus-proved opening on half of Full games so the network trains on both
+        // post-optimal-opening mid-games and turn-0 openings.
+        let use_opening = tier == Tier::Full && rng.bool();
+        let openings = [0, 1].map(|player| {
+            use_opening
+                .then(|| Opening::for_view(&game.view(player, false)).map(|plan| (plan, 0)))
+                .flatten()
+        });
+        // Vary search temperature across seats so games stay diverse without seat bias.
+        let temps = match rng.u8(0..3) {
+            0 => [0.35, 1.0],
+            1 => [1.0, 0.35],
+            _ => [0.65, 0.65],
+        };
         Self {
+            tier,
+            setup,
+            warmup,
             game,
-            homes: [setup.generals[0], setup.generals[1]],
+            turn_limit,
             seats,
+            openings,
+            moves: [Vec::with_capacity(256), Vec::with_capacity(256)],
+            temps,
             rng,
         }
     }
 }
 
-/// One decision of a player.
-struct Moment {
+struct Sample {
     actions: Vec<u16>,
     choice: usize,
-    /// The logarithm of the chance that the player gave to this move.
-    likelihood: f32,
-    /// The expected result, from -1 for a loss to 1 for a win.
-    value: f32,
-    /// The result, if the game ended after this move.
-    result: Option<f32>,
+    won: bool,
+    target_win: f32,
     truth: Truth,
 }
 
-/// A position to learn from.
-struct Task {
-    turn: usize,
-    seat: usize,
-    advantage: f32,
-    goal: f32,
+struct EpisodeReader {
+    episode: Arc<Episode>,
+    game: Game,
+    seat: Seat,
+    step: usize,
+    rng: Rng,
+}
+
+impl EpisodeReader {
+    fn new(buffer: &[Arc<Episode>], mut rng: Rng) -> Self {
+        let episode = pick_episode(buffer, &mut rng);
+        let (game, seat, step) = start_reader(&episode, &mut rng);
+        Self {
+            episode,
+            game,
+            seat,
+            step,
+            rng,
+        }
+    }
+
+    fn read_and_advance(&mut self, buffer: &[Arc<Episode>], inputs: &mut [Bf16]) -> Option<Sample> {
+        if self.step >= self.episode.moves[self.seat.player].len()
+            || self.game.winning_team().is_some()
+        {
+            self.episode = pick_episode(buffer, &mut self.rng);
+            let (game, seat, step) = start_reader(&self.episode, &mut self.rng);
+            self.game = game;
+            self.seat = seat;
+            self.step = step;
+        }
+        self.seat.encode(inputs);
+        let actions = self.seat.actions();
+        let played = self.episode.moves[self.seat.player][self.step];
+        let action_code = played.map_or(PASS, |attack| {
+            self.seat.observer.frame().action(attack).unwrap_or(PASS)
+        });
+        let choice = actions
+            .iter()
+            .position(|&code| usize::from(code) == action_code);
+        let won = self.seat.player == self.episode.winner;
+        let turns_left = self.episode.total_turns.saturating_sub(self.game.turn());
+        #[expect(clippy::cast_possible_wrap, reason = "turn counts are below 2000")]
+        let discount = GAMMA.powi(turns_left as i32);
+        let target_win = 0.5 + 0.5 * discount * if won { 1.0 } else { -1.0 };
+        let truth = self.seat.truth(
+            &self.game,
+            self.episode.setup.generals[1 - self.seat.player],
+        );
+
+        let skip = self.rng.usize(1..=10);
+        for _ in 0..skip {
+            if self.step >= self.episode.moves[0].len() || self.game.winning_team().is_some() {
+                break;
+            }
+            for player in 0..2 {
+                let attack = self.episode.moves[player][self.step];
+                if player == self.seat.player {
+                    self.seat.observer.moved(attack);
+                }
+                push(&mut self.game, player, attack);
+            }
+            self.game.tick();
+            self.step += 1;
+            if self.game.winning_team().is_none() {
+                self.seat.update(&self.game);
+            }
+        }
+
+        choice.map(|choice| Sample {
+            actions,
+            choice,
+            won,
+            target_win,
+            truth,
+        })
+    }
+}
+
+fn pick_episode(buffer: &[Arc<Episode>], rng: &mut Rng) -> Arc<Episode> {
+    // Prefer full-map episodes 3:1 over smaller curriculum tiers when available.
+    let len = buffer.len();
+    for _ in 0..4 {
+        let candidate = &buffer[rng.usize(0..len)];
+        if candidate.tier == Tier::Full || rng.f32() < 0.35 {
+            return Arc::clone(candidate);
+        }
+    }
+    Arc::clone(&buffer[rng.usize(0..len)])
+}
+
+fn start_reader(episode: &Episode, rng: &mut Rng) -> (Game, Seat, usize) {
+    let mut game = Game::new(&episode.setup).expect("episode setup is valid");
+    for _ in 0..episode.warmup {
+        game.tick();
+    }
+    let player = usize::from(rng.bool());
+    let mut seat = Seat::new(&game, player, rng);
+    let len = episode.moves[player].len();
+    let offset = if len > 1 {
+        rng.usize(0..len.min(24))
+    } else {
+        0
+    };
+    let mut step = 0;
+    while step < offset && game.winning_team().is_none() {
+        for (side, moves) in episode.moves.iter().enumerate() {
+            let attack = moves[step];
+            if side == player {
+                seat.observer.moved(attack);
+            }
+            push(&mut game, side, attack);
+        }
+        game.tick();
+        step += 1;
+        if game.winning_team().is_none() {
+            seat.update(&game);
+        }
+    }
+    (game, seat, step)
+}
+
+#[derive(Clone, Copy)]
+struct Finished {
+    tier: Tier,
+    decisive: bool,
+    turns: u32,
+}
+
+#[derive(Default, Clone, Copy)]
+struct BatchMetrics {
+    boards: f32,
+    policy_loss: f32,
+    top1: f32,
+    entropy: f32,
+    win_error: f32,
+    general: f32,
+}
+
+impl BatchMetrics {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            boards: self.boards + other.boards,
+            policy_loss: self.policy_loss + other.policy_loss,
+            top1: self.top1 + other.top1,
+            entropy: self.entropy + other.entropy,
+            win_error: self.win_error + other.win_error,
+            general: self.general + other.general,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -89,7 +264,9 @@ pub enum Budget {
     Time(Duration),
 }
 
-/// Improves a network by playing against itself.
+/// Improves a network from random initialization via search-guided self-play (Expert Iteration)
+/// with a completed-episode replay buffer so full games receive exact terminal win/loss labels.
+#[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
 pub fn practice(
     python: &str,
     first: &Network,
@@ -99,83 +276,137 @@ pub fn practice(
 ) -> Result<(), Box<dyn Error>> {
     let shape = first.shape();
     let mut device = Device::start(python, shape, first.weights())?;
-    let mut optimizer = Optimizer::new(shape, first.weights().to_vec(), AVERAGE_KEEP);
-    let mut tables: Vec<Table> = (0..TABLES).map(|_| Table::new(rng.fork())).collect();
-    let mut inputs = vec![Bf16::default(); TURNS * BOARDS * BOARD_INPUTS];
+    let native_opt = device.uses_native_optimizer();
+    let mut optimizer =
+        (!native_opt).then(|| Optimizer::new(shape, first.weights().to_vec(), AVERAGE_KEEP));
+    let mut opt_steps = 0_usize;
+    let checkpoint = std::env::var_os("SHUAI_CHECKPOINT").map(PathBuf::from);
+    if native_opt {
+        if let Some(resume_path) = std::env::var_os("SHUAI_RESUME").map(PathBuf::from) {
+            opt_steps = device.load_checkpoint(&resume_path)?;
+        } else {
+            device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
+        }
+    }
+    let mut tables: Vec<Table> = (0..TABLES).map(|_| Table::new(0.0, rng.fork())).collect();
+    let mut buffer: VecDeque<Arc<Episode>> = VecDeque::with_capacity(BUFFER_CAPACITY);
+    let mut readers: Vec<EpisodeReader> = Vec::new();
+    let snapshots = std::env::var_os("SHUAI_SNAPSHOTS").map(PathBuf::from);
+    if let Some(dir) = &snapshots {
+        fs::create_dir_all(dir)?;
+    }
     let started = Instant::now();
     let mut last_exam = Instant::now();
-    let mut rate = FIRST_RATE;
+
+    let search_weights = first.search_weights().cloned();
     for round in 1.. {
         let done = match budget {
             Budget::Rounds(rounds) => round as f32 / rounds.get() as f32,
             Budget::Time(time) => (started.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.0),
         };
-        let between = |[start, end]: [f32; 2]| start * (end / start).powf(done);
+        let progress = match budget {
+            Budget::Rounds(rounds) => (round - 1) as f32 / rounds.get().max(1) as f32,
+            Budget::Time(_) => done,
+        };
         let round_start = Instant::now();
-        let mut moments = Vec::with_capacity(TURNS);
-        let mut outcomes = Vec::new();
-        for inputs in inputs.as_chunks_mut::<{ BOARDS * BOARD_INPUTS }>().0 {
-            moments.push(play_turn(&mut device, &mut tables, inputs, &mut outcomes)?);
+        let mut finished = Vec::new();
+        for _ in 0..TURNS {
+            play_turn(
+                &mut device,
+                &mut tables,
+                progress,
+                search_weights.as_ref(),
+                &mut buffer,
+                &mut finished,
+            )?;
         }
-        let values = look(&mut device, &tables)?;
         let played = round_start.elapsed().as_secs_f32();
 
-        let tasks = choose(&moments, &values, &mut rng);
-        rate = rate.min(between(RATES));
-        let mut is_early = false;
-        let mut change = 0.0;
-        let mut entropy = 0.0;
-        let mut batches = 0.0;
-        for batch in tasks.as_chunks::<BOARDS>().0 {
-            (batch.par_iter())
-                .zip(device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
-                .for_each(|(task, target)| {
-                    let start = (task.turn * BOARDS + task.seat) * BOARD_INPUTS;
-                    target.copy_from_slice(&inputs[start..start + BOARD_INPUTS]);
-                });
-            let answers = device.learn()?;
-            let (moved, spread) = grade(batch, &moments, between(ENTROPIES), answers);
-            change += moved;
-            entropy += spread;
-            batches += 1.0;
-            if moved > MOST_CHANGE {
-                is_early = true;
-                break;
+        let mut sum = BatchMetrics::default();
+        let mut batches = 0_usize;
+        if buffer.len() >= 16 {
+            let slice: Vec<Arc<Episode>> = buffer.iter().cloned().collect();
+            if readers.is_empty() {
+                readers = (0..READERS)
+                    .map(|_| EpisodeReader::new(&slice, rng.fork()))
+                    .collect();
             }
-            let gradient = device.backward()?;
-            optimizer.step(gradient, rate, MOST_GRADIENT);
-            device.load(&optimizer.weights)?;
+            for step in 0..BATCHES_PER_ROUND {
+                let start = (step * BOARDS) % READERS;
+                let batch_readers = &mut readers[start..start + BOARDS];
+                let samples: Vec<Option<Sample>> = (batch_readers.par_iter_mut())
+                    .zip(device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
+                    .map(|(reader, inputs)| reader.read_and_advance(&slice, inputs))
+                    .collect();
+                let batch = device.learn()?;
+                sum = sum.plus(grade(&samples, batch));
+                opt_steps += 1;
+                let warmup = (opt_steps as f32 / WARMUP_STEPS).min(1.0);
+                let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * done.min(1.0)).cos());
+                let rate = PEAK_RATE * warmup * fall;
+                if let Some(optimizer) = &mut optimizer {
+                    let gradient = device.backward()?;
+                    optimizer.step(gradient, rate, MOST_GRADIENT);
+                    device.load(&optimizer.weights)?;
+                } else {
+                    device.step(rate, MOST_GRADIENT, AVERAGE_KEEP)?;
+                }
+                batches += 1;
+            }
         }
+
+        let tier_summary = format_tiers(&finished);
+        let decisive = finished.iter().filter(|item| item.decisive).count();
+        let truncated = finished.len() - decisive;
+        let denom = sum.boards.max(1.0);
         println!(
-            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches at {rate:.1e}, change {:.4}, entropy {:.3}, {} decisive, {} truncated",
+            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches, buf {}, loss {:.3}, top1 {:.1}%, ent {:.2}, win_mse {:.3}, gen {:.1}%, {decisive}d/{truncated}t [{tier_summary}]",
             started.elapsed().as_secs_f32(),
             played,
             round_start.elapsed().as_secs_f32() - played,
-            change / batches,
-            entropy / batches,
-            outcomes.iter().filter(|&&decisive| decisive).count(),
-            outcomes.iter().filter(|&&decisive| !decisive).count()
+            buffer.len(),
+            sum.policy_loss / denom,
+            100.0 * sum.top1 / denom,
+            sum.entropy / denom,
+            sum.win_error / denom,
+            100.0 * sum.general / denom,
         );
-        if is_early {
-            rate *= 0.8;
-        } else if change / batches < CALM_CHANGE {
-            rate *= 1.05;
-        }
         if round % SAVE == 0 || done >= 1.0 {
-            save(output, shape, &optimizer.average)?;
+            let average = if let Some(optimizer) = &optimizer {
+                optimizer.average.clone()
+            } else {
+                device.export_average()?.to_vec()
+            };
+            save(output, shape, &average)?;
+            if let Some(dir) = &snapshots {
+                let path = dir.join(format!("round-{round:03}.safetensors"));
+                save(&path, shape, &average)?;
+            }
+            if native_opt && let Some(ckpt_path) = &checkpoint {
+                device.save_checkpoint(ckpt_path)?;
+            }
         }
         if matches!(budget, Budget::Time(_)) && (last_exam.elapsed() > EXAM || done >= 1.0) {
-            let sides = [optimizer.average.as_slice(), first.weights()];
-            let started = Instant::now();
+            let average = if let Some(optimizer) = &optimizer {
+                optimizer.average.clone()
+            } else {
+                device.export_average()?.to_vec()
+            };
+            let sides = [average.as_slice(), first.weights()];
+            let exam_start = Instant::now();
             let tally = play_all(&mut device, sides, 1_000_000)?;
             println!(
                 "exam against the first weights: {} wins, {} losses, {} open, {:.0} s",
                 tally.won,
                 tally.lost,
                 tally.open,
-                started.elapsed().as_secs_f32()
+                exam_start.elapsed().as_secs_f32()
             );
-            device.load(&optimizer.weights)?;
+            if let Some(optimizer) = &optimizer {
+                device.load(&optimizer.weights)?;
+            } else {
+                device.use_weights()?;
+            }
             last_exam = Instant::now();
         }
         if done >= 1.0 {
@@ -185,34 +416,37 @@ pub fn practice(
     Ok(())
 }
 
-fn value(answer: Answer<'_>) -> f32 {
-    2.0 * sigmoid(answer.win()) - 1.0
-}
-
-/// Encodes both seats of every table and returns the values of their positions.
-fn look(device: &mut Device, tables: &[Table]) -> Result<Vec<f32>, Box<dyn Error>> {
-    (tables.par_iter())
-        .flat_map_iter(|table| &table.seats)
-        .collect::<Vec<_>>()
-        .into_par_iter()
-        .zip(device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
-        .for_each(|(seat, inputs)| seat.encode(inputs));
-    let outputs = device.answer()?;
-    Ok((outputs.par_chunks_exact(BOARD_OUTPUTS))
-        .map(|outputs| value(Lesson::new(outputs).answer()))
-        .collect())
+fn format_tiers(finished: &[Finished]) -> String {
+    Tier::ALL
+        .map(|tier| {
+            let mut dec = 0_usize;
+            let mut trunc = 0_usize;
+            let mut turns = 0_u64;
+            for item in finished.iter().filter(|item| item.tier == tier) {
+                if item.decisive {
+                    dec += 1;
+                    turns += u64::from(item.turns);
+                } else {
+                    trunc += 1;
+                }
+            }
+            let avg = turns.checked_div(dec as u64).unwrap_or(0);
+            format!("{}:{dec}d/{trunc}t@{avg}", tier.name())
+        })
+        .join(" ")
 }
 
 fn play_turn(
     device: &mut Device,
     tables: &mut [Table],
-    inputs: &mut [Bf16],
-    outcomes: &mut Vec<bool>,
-) -> Result<Vec<Moment>, Box<dyn Error>> {
+    progress: f32,
+    search_weights: Option<&SearchWeights>,
+    buffer: &mut VecDeque<Arc<Episode>>,
+    finished: &mut Vec<Finished>,
+) -> Result<(), Box<dyn Error>> {
     (tables.par_iter())
         .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
-        .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
-        .for_each(|((table, target), copy)| {
+        .for_each(|(table, target)| {
             for (seat, target) in table
                 .seats
                 .iter()
@@ -220,151 +454,202 @@ fn play_turn(
             {
                 seat.encode(target);
             }
-            copy.copy_from_slice(target);
         });
-    // The faster `answer` rounds differently, which would look like a change of the moves.
-    let outputs = device.learn()?.outputs;
-    let turns: Vec<([Moment; 2], Option<bool>)> = (tables.par_iter_mut())
+    let outputs = device.answer()?;
+    let completed: Vec<(Option<Episode>, Option<Finished>)> = (tables.par_iter_mut())
         .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
         .map(|(table, outputs)| {
-            let mut moments = [0, 1].map(|player| {
-                let outputs = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
-                decide(table, player, Lesson::new(outputs).answer())
+            let attacks = [0, 1].map(|player| {
+                let slice = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
+                decide_search(table, player, slice, search_weights)
             });
-            for (player, moment) in moments.iter().enumerate() {
-                let observer = &mut table.seats[player].observer;
-                let attack = observer
-                    .frame()
-                    .attack(moment.actions[moment.choice].into());
-                observer.moved(attack);
+            for (player, attack) in attacks.into_iter().enumerate() {
+                table.moves[player].push(attack);
+                table.seats[player].observer.moved(attack);
                 push(&mut table.game, player, attack);
             }
             table.game.tick();
             let winner = table.game.winning_team();
-            if winner.is_none() && table.game.turn() < MOST_TURNS {
+            if winner.is_none() && table.game.turn() < table.turn_limit {
                 for seat in &mut table.seats {
                     seat.update(&table.game);
                 }
-                return (moments, None);
+                return (None, None);
             }
-            for (player, moment) in moments.iter_mut().enumerate() {
-                moment.result = Some(match winner {
-                    Some(team) if usize::from(team - 1) == player => 1.0,
-                    Some(_) => -1.0,
-                    // The game goes on in principle, so the last estimate stands.
-                    None => moment.value,
-                });
-            }
-            *table = Table::new(table.rng.fork());
-            (moments, Some(winner.is_some()))
+            let summary = Finished {
+                tier: table.tier,
+                decisive: winner.is_some(),
+                turns: table.game.turn(),
+            };
+            let episode = winner.map(|team| Episode {
+                setup: table.setup.clone(),
+                warmup: table.warmup,
+                moves: [
+                    std::mem::take(&mut table.moves[0]),
+                    std::mem::take(&mut table.moves[1]),
+                ],
+                winner: usize::from(team - 1),
+                total_turns: table.game.turn(),
+                tier: table.tier,
+            });
+            *table = Table::new(progress, table.rng.fork());
+            (episode, Some(summary))
         })
         .collect();
-    outcomes.extend(turns.iter().filter_map(|(_, outcome)| *outcome));
-    Ok(turns.into_iter().flat_map(|(moments, _)| moments).collect())
+
+    for (episode, summary) in completed {
+        if let Some(summary) = summary {
+            finished.push(summary);
+        }
+        if let Some(episode) = episode {
+            if buffer.len() >= BUFFER_CAPACITY {
+                buffer.pop_front();
+            }
+            buffer.push_back(Arc::new(episode));
+        }
+    }
+    Ok(())
 }
 
-fn decide(table: &mut Table, player: usize, answer: Answer<'_>) -> Moment {
+fn decide_search(
+    table: &mut Table,
+    player: usize,
+    raw_outputs: &[Bf16],
+    search_weights: Option<&SearchWeights>,
+) -> Option<Attack> {
+    let view = table.game.view(player, false);
+    if let Some((plan, next_idx)) = &mut table.openings[player] {
+        let turn = view.turn as usize;
+        let me = Terrain::Player(u8::try_from(player).unwrap_or(0));
+        let enemy_visible = view
+            .terrain
+            .iter()
+            .any(|&t| matches!(t, Terrain::Player(owner) if Terrain::Player(owner) != me));
+        if turn < ROUND
+            && !enemy_visible
+            && let Some(step) = plan.moves.get(*next_idx)
+        {
+            if step.turn == turn && view.terrain[step.start] == me && view.armies[step.start] >= 2 {
+                *next_idx += 1;
+                return Some(Attack {
+                    start: step.start,
+                    end: step.end,
+                    half: step.half,
+                });
+            }
+            if step.turn > turn {
+                return None;
+            }
+        }
+        table.openings[player] = None;
+    }
+
+    let outputs: Vec<f32> = raw_outputs.iter().map(|&number| number.into()).collect();
+    let answer = Answer::new(&outputs);
     let seat = &table.seats[player];
     let actions = seat.actions();
     let chances = softmax(&logits(answer, &actions));
+
+    let mut moves: Vec<(Option<Attack>, f32)> = actions
+        .iter()
+        .zip(&chances)
+        .map(|(&code, &chance)| (seat.observer.frame().attack(code.into()), chance))
+        .collect();
+    moves.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+
+    let gen_logits: Vec<f32> = (0..view.grid.size())
+        .map(|tile| {
+            if seat.observer.may_hide_general(tile) {
+                answer.general(seat.observer.frame().slot(tile))
+            } else {
+                f32::NEG_INFINITY
+            }
+        })
+        .collect();
+    let thoughts = Thoughts {
+        win: sigmoid(answer.win()),
+        general: softmax(&gen_logits),
+        moves,
+    };
+
+    let ranked = rank_candidates(&view, &seat.observer, &outputs, &thoughts, search_weights);
+    if ranked.is_empty() {
+        return thoughts.moves.first().and_then(|&(attack, _)| attack);
+    }
+    // Always execute forced kills or lethal home saves immediately.
+    if ranked[0].1 >= 300.0 {
+        return Some(ranked[0].0);
+    }
+    // Occasional raw-policy exploration broadens off-beam state coverage.
+    if table.rng.f32() < 0.08 {
+        let mut rest = table.rng.f32();
+        let choice = chances
+            .iter()
+            .position(|chance| {
+                rest -= chance;
+                rest < 0.0
+            })
+            .unwrap_or(chances.len() - 1);
+        return seat.observer.frame().attack(actions[choice].into());
+    }
+
+    let temp = table.temps[player];
+    let top_k = ranked.len().min(6);
+    let scaled: Vec<f32> = ranked[..top_k]
+        .iter()
+        .map(|&(_, score)| (score - ranked[0].1) / temp)
+        .collect();
+    let probs = softmax(&scaled);
     let mut rest = table.rng.f32();
-    let choice = (chances.iter())
-        .position(|chance| {
-            rest -= chance;
+    let picked = probs
+        .iter()
+        .position(|p| {
+            rest -= p;
             rest < 0.0
         })
-        .unwrap_or(chances.len() - 1);
-    Moment {
-        likelihood: chances[choice].max(1e-9).ln(),
-        value: value(answer),
-        result: None,
-        truth: seat.truth(&table.game, table.homes[1 - player]),
-        actions,
-        choice,
-    }
+        .unwrap_or(0);
+    Some(ranked[picked].0)
 }
 
-/// Estimates how much better each move was than expected, and picks the surprising ones.
-fn choose(moments: &[Vec<Moment>], last_values: &[f32], rng: &mut Rng) -> Vec<Task> {
-    let mut tasks: Vec<Task> = Vec::with_capacity(moments.len() * BOARDS);
-    for (seat, &last) in last_values.iter().enumerate() {
-        let (mut next_value, mut ahead) = (last, 0.0);
-        for (turn, moments) in moments.iter().enumerate().rev() {
-            let moment = &moments[seat];
-            if let Some(result) = moment.result {
-                (next_value, ahead) = (result, 0.0);
-            }
-            let advantage = next_value - moment.value + TRACE * ahead;
-            tasks.push(Task {
-                turn,
-                seat,
-                advantage,
-                goal: moment.value + advantage,
-            });
-            (next_value, ahead) = (moment.value, advantage);
-        }
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the tasks are few"
-    )]
-    let kept = (tasks.len() as f64 * KEPT) as usize;
-    tasks.select_nth_unstable_by(kept, |a, b| b.advantage.abs().total_cmp(&a.advantage.abs()));
-    tasks.truncate(kept);
-    let count = kept as f32;
-    let square: f32 = tasks.iter().map(|task| task.advantage.powi(2)).sum();
-    let scale = 1.0 / (square / count).sqrt().max(1e-6);
-    for task in &mut tasks {
-        task.advantage *= scale;
-    }
-    rng.shuffle(&mut tasks);
-    tasks
-}
-
-/// Writes the gradients of a batch. Returns how much the moves changed since they were
-/// played, and their entropy.
-fn grade(
-    batch: &[Task],
-    moments: &[Vec<Moment>],
-    entropy_weight: f32,
-    Batch { outputs, slopes }: Batch<'_>,
-) -> (f32, f32) {
+fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> BatchMetrics {
     let share = 1.0 / BOARDS as f32;
-    let (change, entropy) = (batch.par_iter())
+    (samples.par_iter())
         .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
         .zip(slopes.par_chunks_exact_mut(BOARD_OUTPUTS))
-        .map(|((task, outputs), slopes)| {
-            let moment = &moments[task.turn][task.seat];
+        .map(|((sample, outputs), slopes)| {
             let mut lesson = Lesson::new(outputs);
-            let chances = softmax(&logits(lesson.answer(), &moment.actions));
-            let logs: Vec<f32> = chances.iter().map(|chance| chance.max(1e-9).ln()).collect();
-            let difference = logs[moment.choice] - moment.likelihood;
-            let ratio = difference.exp();
-            let is_clipped = if task.advantage > 0.0 {
-                ratio > 1.0 + CLIP
-            } else {
-                ratio < 1.0 - CLIP
+            let Some(sample) = sample else {
+                lesson.finish(0.0, slopes);
+                return BatchMetrics::default();
             };
-            let pull = if is_clipped {
-                0.0
-            } else {
-                task.advantage * ratio
-            };
+            let weight = if sample.won { 1.0 } else { LOSER_POLICY_WEIGHT };
+            let chances = softmax(&logits(lesson.answer(), &sample.actions));
+            let logs: Vec<f32> = chances.iter().map(|p| p.max(1e-9).ln()).collect();
             let entropy = -(chances.iter().zip(&logs))
                 .map(|(p, log)| p * log)
                 .sum::<f32>();
-            for (index, &action) in moment.actions.iter().enumerate() {
-                let chosen = f32::from(u8::from(index == moment.choice));
-                let slope = pull * (chances[index] - chosen)
-                    + entropy_weight * chances[index] * (logs[index] + entropy);
+            for (index, (&action, (&chance, &log))) in sample
+                .actions
+                .iter()
+                .zip(chances.iter().zip(&logs))
+                .enumerate()
+            {
+                let chosen = f32::from(u8::from(index == sample.choice));
+                let slope = weight * (chance - chosen) + ENTROPY_WEIGHT * chance * (log + entropy);
                 lesson.push_action(action.into(), slope);
             }
-            lesson.learn_win(f32::midpoint(task.goal.clamp(-1.0, 1.0), 1.0), WIN_WEIGHT);
-            lesson.learn_truth(&moment.truth);
+            let win_error = lesson.learn_win(sample.target_win, WIN_WEIGHT);
+            let general = lesson.learn_truth(&sample.truth);
             lesson.finish(share, slopes);
-            (ratio - 1.0 - difference, entropy)
+            let best = (0..chances.len()).max_by(|&a, &b| chances[a].total_cmp(&chances[b]));
+            BatchMetrics {
+                boards: 1.0,
+                policy_loss: -logs[sample.choice],
+                top1: f32::from(u8::from(best == Some(sample.choice))),
+                entropy,
+                win_error,
+                general,
+            }
         })
-        .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    (change * share, entropy * share)
+        .reduce(BatchMetrics::default, BatchMetrics::plus)
 }

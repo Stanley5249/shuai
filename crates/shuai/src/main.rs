@@ -1,8 +1,9 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
-use shuai_net::{Network, Shuai};
+use shuai_net::{Evaluator, Network, Shuai};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt::format::FmtSpan};
 use url::Url;
@@ -45,12 +46,25 @@ async fn main() -> Result<()> {
         .into_diagnostic()
         .wrap_err("GENERALS_IO_USER_ID not set")?;
 
-    let network = load_network()?;
+    let (network, network_path) = load_network()?;
+    let evaluator: Option<Arc<dyn Evaluator>> = match std::env::var("SHUAI_BACKEND").as_deref() {
+        Ok("tt") => {
+            tracing::info!(path = %network_path.display(), "starting Tenstorrent inference backend");
+            Some(Arc::new(TtEvaluator::start(&network_path, None)?))
+        }
+        Ok("cpu") | Err(std::env::VarError::NotPresent) => None,
+        _ => return Err(miette!("SHUAI_BACKEND must be cpu or tt")),
+    };
     let build = match std::env::var("SHUAI_POLICY").as_deref() {
         Ok("raw") => Shuai::raw,
         Ok("search") => Shuai::search,
+        Ok("hybrid") => Shuai::hybrid,
         Ok("standard") | Err(std::env::VarError::NotPresent) => Shuai::new,
-        _ => return Err(miette!("SHUAI_POLICY must be standard, raw or search")),
+        _ => {
+            return Err(miette!(
+                "SHUAI_POLICY must be standard, raw, search or hybrid"
+            ));
+        }
     };
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
@@ -64,15 +78,21 @@ async fn main() -> Result<()> {
     }
     session
         .run(async |context: MatchContext<'_>| {
-            play_whole_match(context, Box::new(build(Arc::clone(&network)))).await
+            let mut bot = build(Arc::clone(&network));
+            if let Some(eval) = &evaluator {
+                bot = bot.with_evaluator(Arc::clone(eval));
+            }
+            play_whole_match(context, Box::new(bot)).await
         })
         .await
 }
 
-fn load_network() -> Result<Arc<Network>> {
-    let path = std::env::var("SHUAI_NETWORK").unwrap_or_else(|_| DEFAULT_NETWORK.to_owned());
+fn load_network() -> Result<(Arc<Network>, PathBuf)> {
+    let path = PathBuf::from(
+        std::env::var("SHUAI_NETWORK").unwrap_or_else(|_| DEFAULT_NETWORK.to_owned()),
+    );
     let file = std::fs::read(&path)
         .into_diagnostic()
-        .wrap_err_with(|| format!("SHUAI_NETWORK cannot be read from {path}"))?;
-    Ok(Arc::new(Network::decode(&file).into_diagnostic()?))
+        .wrap_err_with(|| format!("SHUAI_NETWORK cannot be read from {}", path.display()))?;
+    Ok((Arc::new(Network::decode(&file).into_diagnostic()?), path))
 }

@@ -132,3 +132,16 @@ oracle:
 # Verify the schedule, moves and outcomes of a finished duel.
 audit folder:
     cargo run --quiet -p shuai-sim --example audit -- "{{ folder }}"
+
+# Check formatting, lints, types and CPU reference tests for `tt-shuai`.
+[working-directory("tt-shuai")]
+tt-check:
+    pixi run ruff format --check .
+    pixi run ruff check .
+    pixi run pyrefly check
+    pixi run pytest
+
+# Run Wormhole N300d device correctness and inference tests for `tt-shuai`.
+[working-directory("tt-shuai")]
+tt-test-device:
+    pixi run pytest -m device -v

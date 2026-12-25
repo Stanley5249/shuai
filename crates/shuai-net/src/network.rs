@@ -5,7 +5,7 @@ use fastrand::Rng;
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 use thiserror::Error;
 
-use crate::{INPUTS, OUTPUTS, TOKENS};
+use crate::{INPUTS, OUTPUTS, SEARCH_WEIGHTS, SearchWeights, TOKENS};
 
 /// Keeps the norm of a token without numbers finite.
 const EPSILON: f32 = 1e-6;
@@ -68,7 +68,34 @@ impl Shape {
     }
 }
 
-/// The weights of a transformer that reads a board of tokens.
+/// Evaluates one or more encoded board inputs (`TOKENS * INPUTS` floats per board).
+///
+/// [`Network`] provides the default CPU implementation. Native hosts can supply an accelerator
+/// backend without introducing I/O into `shuai-net`, keeping WebAssembly builds intact.
+pub trait Evaluator: Send + Sync + std::fmt::Debug {
+    /// Runs a forward pass on one board (`inputs.len() == TOKENS * INPUTS`).
+    fn forward(&self, inputs: &[f32]) -> Vec<f32>;
+
+    /// Runs a forward pass on `count` boards packed contiguously.
+    fn forward_batch(&self, inputs: &[f32], count: usize) -> Vec<f32> {
+        let board_in = TOKENS * INPUTS;
+        assert_eq!(inputs.len(), count * board_in);
+        let mut out = Vec::with_capacity(count * TOKENS * OUTPUTS);
+        for chunk in inputs.chunks_exact(board_in) {
+            out.extend_from_slice(&self.forward(chunk));
+        }
+        out
+    }
+}
+
+impl Evaluator for Network {
+    fn forward(&self, inputs: &[f32]) -> Vec<f32> {
+        Self::forward(self, inputs)
+    }
+}
+
+/// The weights of a transformer that reads a board of tokens, plus optional learned search
+/// heuristic weights.
 ///
 /// Each layer adds attention, then a feed-forward part, to its normalized input. Its
 /// matrices have no biases, and the norms have no weights.
@@ -78,6 +105,7 @@ pub struct Network {
     weights: Vec<f32>,
     /// Where each matrix is in the weights.
     ranges: Vec<Range<usize>>,
+    search: Option<SearchWeights>,
 }
 
 impl Network {
@@ -100,6 +128,7 @@ impl Network {
             shape,
             weights,
             ranges,
+            search: None,
         }
     }
 
@@ -133,6 +162,20 @@ impl Network {
         &self.weights
     }
 
+    /// Returns the optional learned search heuristic weights stored in this checkpoint.
+    #[must_use]
+    pub fn search_weights(&self) -> Option<&SearchWeights> {
+        self.search.as_ref()
+    }
+
+    /// Returns a clone of this network carrying the given learned search heuristic weights.
+    #[must_use]
+    pub fn with_search_weights(&self, search: SearchWeights) -> Self {
+        let mut copy = self.clone();
+        copy.search = Some(search);
+        copy
+    }
+
     /// Reads a safetensors file.
     ///
     /// # Errors
@@ -162,7 +205,19 @@ impl Network {
             let (numbers, _) = tensor.data().as_chunks::<4>();
             weights.extend(numbers.iter().map(|&bytes| f32::from_le_bytes(bytes)));
         }
-        Ok(Self::new(shape, weights))
+        let mut network = Self::new(shape, weights);
+        if let Ok(tensor) = tensors.tensor("search.weights") {
+            if tensor.dtype() != Dtype::F32 || tensor.shape() != [SEARCH_WEIGHTS] {
+                return Err(NetworkError::Tensor("search.weights".to_owned()));
+            }
+            let (numbers, _) = tensor.data().as_chunks::<4>();
+            let mut values = [0.0_f32; SEARCH_WEIGHTS];
+            for (slot, &bytes) in values.iter_mut().zip(numbers) {
+                *slot = f32::from_le_bytes(bytes);
+            }
+            network.search = Some(SearchWeights(values));
+        }
+        Ok(network)
     }
 
     /// Writes a safetensors file.
@@ -185,12 +240,23 @@ impl Network {
         ];
         let header = header.map(|(name, size)| (name.to_owned(), size.to_string()));
         let bytes: Vec<u8> = self.weights.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let search_bytes: Vec<u8> = self
+            .search
+            .as_ref()
+            .map_or_default(|s| s.0.iter().flat_map(|w| w.to_le_bytes()).collect());
         let matrices = self.shape.matrices();
-        let tensors = (matrices.iter().zip(&self.ranges)).map(|((name, rows, columns), range)| {
-            let data = &bytes[4 * range.start..4 * range.end];
-            let view = TensorView::new(Dtype::F32, vec![*rows, *columns], data);
-            (name, view.expect("a range covers its matrix"))
-        });
+        let mut tensors: Vec<(String, TensorView<'_>)> = (matrices.iter().zip(&self.ranges))
+            .map(|((name, rows, columns), range)| {
+                let data = &bytes[4 * range.start..4 * range.end];
+                let view = TensorView::new(Dtype::F32, vec![*rows, *columns], data);
+                (name.clone(), view.expect("a range covers its matrix"))
+            })
+            .collect();
+        if self.search.is_some() {
+            let view = TensorView::new(Dtype::F32, vec![SEARCH_WEIGHTS], &search_bytes)
+                .expect("search weights have fixed shape");
+            tensors.push(("search.weights".to_owned(), view));
+        }
         safetensors::serialize(tensors, Some(HashMap::from(header)))
             .expect("the tensors have valid shapes")
     }
@@ -359,7 +425,14 @@ mod tests {
         let inputs: Vec<f32> = (0..TOKENS * INPUTS).map(|_| rng.f32()).collect();
         let loaded = Network::decode(&network.encode()).unwrap();
         assert_eq!(loaded.shape(), SMALL);
+        assert_eq!(loaded.search_weights(), None);
         assert_eq!(network.forward(&inputs), loaded.forward(&inputs));
+        let with_search = network.with_search_weights(SearchWeights::default());
+        let loaded_search = Network::decode(&with_search.encode()).unwrap();
+        assert_eq!(
+            loaded_search.search_weights(),
+            Some(&SearchWeights::default())
+        );
         Network::decode(&network.encode()[..100]).unwrap_err();
     }
 }

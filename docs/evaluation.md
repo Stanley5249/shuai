@@ -4,26 +4,34 @@ Run [the rules checks](game.md#evidence) before measuring strength. A game recor
 
 ## Train
 
-For independent evaluation, use `self-play` from random weights. `imitate` learns from recordings and `practice` continues a checkpoint. Keep those experiments separate. `self-play` and `practice` use PPO and retain the quarter of positions with the largest absolute advantage. Imitation skips late passes because players who give up often stop moving.
+Start independent candidates with `self-play` from random weights. Keep imitation from recordings and timed `practice` runs separate. Never train on external evaluation games.
 
 ```text
 Rust simulator -> player views -> shared memory -> TT forward
-Rust loss gradient -> shared memory -> TT backward
-TT gradients -> host reduction -> Rust AdamW -> TT weights
+Rust search    <- predictions  <- shared memory <- TT
+Rust loss gradients -> TT backward -> two-chip reduction -> AdamW and EMA
 ```
 
-Rust starts a Python worker and shares a memory-mapped file with it. The worker replays TTNN traces. Shared memory avoids copying batches between processes. Transfers between host and card still cross the device boundary. Compare gradients with PyTorch using [check.py](../crates/shuai-train/device/check.py).
+Rust starts a Python worker and shares a memory-mapped file with it. The worker runs TTNN traces. With the native optimizer, weights and gradients stay on the device between updates. The host still transfers inputs, predictions and loss gradients. See [optimizer ownership](decisions.md#keep-optimizer-state-on-the-tenstorrent-card).
 
-Use a Python environment with TTNN on the two-chip device. Set `SHUAI_PYTHON` to its Python executable. Use a new directory outside the checkout. Run the examples in the same shell.
+Run `pixi install` in `tt-shuai` on a two-chip N300d host or set `SHUAI_PYTHON` to a compatible Python executable. Run the examples from the repository root in the same shell.
 
 ```sh
 out=$(mktemp -d)
 just train self-play 731 "$out/model.safetensors" 12
 ```
 
-The seed initializes the network, maps, player orientations and sampling. One round advances 512 self-play games by 128 turns, replacing finished games. At turn 1,500 an unfinished game bootstraps from the value estimate. Twelve rounds exercise that boundary. They may supply no decisive results. The round budget fixes the rollout count. Device arithmetic and early stopping can still change gradient updates.
+Each round advances 512 games by 128 ticks. Search guides move selection. The curriculum moves from tactical positions to full maps. Only completed games with a winner enter the replay buffer. The trainer learns from these moves and discounted outcomes once it has at least 16 episodes. Report truncations and actual update counts. Equal round budgets can yield different amounts of learning.
 
-Training uses seeds above the 32-bit range. It calls the simulator directly so that both players can share a batch. The policy sees a player's view and memory. The trainer can use hidden state for auxiliary labels. Keep opponent replays out of training.
+Full training maps use seeds above the 32-bit range. Only the trainer may use hidden state for labels. Keep decisions limited to the player's view and memory.
+
+### Continuing training
+
+Keep the inference export and optimizer checkpoint at separate paths. With the default TT optimizer, set `SHUAI_CHECKPOINT` to save FP32 weights, EMA, AdamW moments and the update count every ten rounds and at completion. Set `SHUAI_RESUME` to load that state. The CPU optimizer and legacy worker do not support these checkpoints.
+
+This restarts the curriculum and learning-rate schedule with fresh games, random streams and replay readers. Record the parent checkpoint, seed and new budget as a separate run.
+
+For exact continuation, a restart at a round boundary must produce the same next games, sampled positions, learning rates and updates as an uninterrupted run. Preserve random streams, active games, replay buffer and reader positions, search settings and schedule progress together with the optimizer. Test by interrupting a fixed-seed run and comparing the next round against the uninterrupted run. Reject incompatible state before training. The current optimizer test alone cannot establish this guarantee.
 
 ## Select on development games
 
@@ -41,7 +49,8 @@ For a change to the standard fighter, freeze the previous fighter and aim for 55
 If all games hit the turn limit, report the lack of decisive results. Check whether training ever sees a terminal reward before scaling up. If a change helps only against one opponent, keep the baseline and test the hypothesis on other development opponents. A policy can adapt to moves observed in the current game. Stop if the change depends on the opponent name, a known replay or a test seed.
 
 - `raw:` picks the highest policy probability.
-- `search:` considers first moves in policy order. For each, search up to three steps with the same stack. Rank by probability times one plus tiles gained. Stop when even three gains cannot beat the best move. Assume a stationary opponent, no production and empty unknown ground. Replan each turn. This tests expansion only.
+- `search:` uses beam search guided by the policy and estimated enemy positions. It evaluates a shortlist with the value head.
+- `hybrid:` adds tactical checks and the opening planner before search. Compare it with `search:` to isolate those additions.
 - An unprefixed path uses the existing opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 
 ## Test a frozen candidate

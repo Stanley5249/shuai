@@ -165,6 +165,12 @@ impl Observer {
         self.armies.get(tile).copied().unwrap_or(0)
     }
 
+    /// Returns whether `tile` is known to be a city from legal observations.
+    #[must_use]
+    pub fn is_known_city(&self, tile: usize) -> bool {
+        self.is_city.get(tile).copied().unwrap_or(false)
+    }
+
     /// Iterates over the actions that the rules allow now, without the pass.
     pub fn actions(&self) -> impl Iterator<Item = usize> {
         (0..self.armies.len())

@@ -19,7 +19,9 @@ pub const BOARD_OUTPUTS: usize = TOKENS * OUTPUTS;
 
 /// The accelerator, behind a Python process that shares memory with this one.
 ///
-/// It only computes answers and gradients. Every call waits for the result.
+/// By default it runs `tt_shuai.worker`, keeping FP32 master weights, EMA average, and `AdamW`
+/// moments on device so training steps avoid weight and gradient `PCIe` round-trips. Setting
+/// `SHUAI_WORKER=legacy` selects the original host-optimizer worker.
 pub struct Device {
     child: Child,
     commands: Option<ChildStdin>,
@@ -27,6 +29,7 @@ pub struct Device {
     path: PathBuf,
     map: MmapMut,
     parts: Parts,
+    native_optimizer: bool,
 }
 
 /// The answers to learn from, and room for the gradient of the loss for each.
@@ -64,11 +67,53 @@ impl Device {
         let mut map = share(&path, end)?;
         write(&mut map[parts.weights.clone()], weights);
 
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("device/worker.py");
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("could not locate workspace root")?;
+        let use_legacy = std::env::var("SHUAI_WORKER").as_deref() == Ok("legacy");
+        let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
+        let native_optimizer = !use_legacy && !cpu_optimizer;
+
         let mut words = python.split_whitespace();
-        let mut child = Command::new(words.next().ok_or("the Python command is empty")?)
-            .args(words)
-            .arg(script)
+        let program = words.next().ok_or("the Python command is empty")?;
+        let mut command = Command::new(program);
+        command.args(words);
+        if use_legacy {
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("device/worker.py");
+            command.arg(script);
+        } else {
+            command.args(["-m", "tt_shuai.worker"]);
+            let tt_src = repo_root.join("tt-shuai/src");
+            if tt_src.is_dir() {
+                let pythonpath = match std::env::var("PYTHONPATH") {
+                    Ok(existing) if !existing.is_empty() => {
+                        format!("{}:{existing}", tt_src.display())
+                    }
+                    _ => tt_src.display().to_string(),
+                };
+                command.env("PYTHONPATH", pythonpath);
+            }
+            if let Some(prefix) = Path::new(program).parent().and_then(Path::parent) {
+                let lib_dir = prefix.join("lib");
+                let ttnn_dir = prefix.join("lib/python3.12/site-packages/ttnn");
+                if lib_dir.is_dir() && std::env::var_os("LD_LIBRARY_PATH").is_none() {
+                    command.env("LD_LIBRARY_PATH", &lib_dir);
+                }
+                if ttnn_dir.is_dir() {
+                    if std::env::var_os("TT_METAL_HOME").is_none() {
+                        command.env("TT_METAL_HOME", &ttnn_dir);
+                    }
+                    if std::env::var_os("TT_METAL_RUNTIME_ROOT").is_none() {
+                        command.env("TT_METAL_RUNTIME_ROOT", &ttnn_dir);
+                    }
+                }
+            }
+            if std::env::var_os("TT_METAL_LOGS_PATH").is_none() {
+                command.env("TT_METAL_LOGS_PATH", "/tmp/tt-shuai/logs");
+            }
+        }
+        let mut child = command
             .arg(&path)
             .args(
                 [BOARDS, shape.width, shape.layers, shape.heads, shape.hidden]
@@ -84,15 +129,28 @@ impl Device {
             path,
             map,
             parts,
+            native_optimizer,
         };
         device.wait_for("ready")?;
         Ok(device)
     }
 
-    /// Replaces the weights.
+    /// Returns whether the worker owns the AdamW+EMA optimizer on device.
+    #[must_use]
+    pub fn uses_native_optimizer(&self) -> bool {
+        self.native_optimizer
+    }
+
+    /// Replaces the working weights (leaving optimizer state untouched).
     pub fn load(&mut self, weights: &[f32]) -> Result<(), Box<dyn Error>> {
         write(&mut self.map[self.parts.weights.clone()], weights);
         self.run("load")
+    }
+
+    /// Uploads initial weights and resets on-device FP32 AdamW+EMA state.
+    pub fn init_optimizer(&mut self, weights: &[f32], keep: f32) -> Result<(), Box<dyn Error>> {
+        write(&mut self.map[self.parts.weights.clone()], weights);
+        self.run(&format!("init {keep}"))
     }
 
     /// Returns the memory for the inputs of [`BOARDS`] boards.
@@ -106,7 +164,7 @@ impl Device {
         Ok(numbers(&self.map[self.parts.outputs.clone()]))
     }
 
-    /// Answers like [`Self::answer`], and remembers what [`Self::backward`] needs.
+    /// Answers like [`Self::answer`], and remembers what [`Self::backward`] or [`Self::step`] needs.
     ///
     /// The gradient of the loss for each answer goes into the slopes.
     pub fn learn(&mut self) -> Result<Batch<'_>, Box<dyn Error>> {
@@ -126,22 +184,71 @@ impl Device {
         Ok(numbers(&self.map[self.parts.gradient.clone()]))
     }
 
+    /// Runs backward, multi-chip reduction, clipping, and fused AdamW+EMA on device.
+    ///
+    /// Returns the pre-clip gradient L2 norm without transferring gradients or weights over `PCIe`.
+    pub fn step(&mut self, rate: f32, max_norm: f32, keep: f32) -> Result<f32, Box<dyn Error>> {
+        let reply = self.run_reply(&format!("step {rate:.8e} {max_norm:.8e} {keep:.8e}"))?;
+        let norm_str = reply
+            .strip_prefix("done ")
+            .ok_or("worker did not return gradient norm")?;
+        Ok(norm_str.trim().parse::<f32>()?)
+    }
+
+    /// Switches active device BF16 weights to the FP32 EMA average with zero `PCIe` transfer.
+    pub fn use_average(&mut self) -> Result<(), Box<dyn Error>> {
+        self.run("use_average")
+    }
+
+    /// Switches active device BF16 weights to the FP32 training weights with zero `PCIe` transfer.
+    pub fn use_weights(&mut self) -> Result<(), Box<dyn Error>> {
+        self.run("use_weights")
+    }
+
+    /// Reads the FP32 EMA weights from device into shared memory for saving.
+    pub fn export_average(&mut self) -> Result<&[f32], Box<dyn Error>> {
+        self.run("export_average")?;
+        Ok(numbers(&self.map[self.parts.weights.clone()]))
+    }
+
+    /// Saves full FP32 weights, EMA average, moments, and step counter to `path`.
+    pub fn save_checkpoint(&mut self, path: &Path) -> Result<(), Box<dyn Error>> {
+        self.run(&format!("save_checkpoint {}", path.display()))
+    }
+
+    /// Restores full FP32 optimizer state from `path` and returns the restored step count.
+    pub fn load_checkpoint(&mut self, path: &Path) -> Result<usize, Box<dyn Error>> {
+        let reply = self.run_reply(&format!("load_checkpoint {}", path.display()))?;
+        let steps_str = reply
+            .strip_prefix("done ")
+            .ok_or("worker did not return step count")?;
+        Ok(steps_str.trim().parse::<usize>()?)
+    }
+
     fn run(&mut self, command: &str) -> Result<(), Box<dyn Error>> {
+        let _ = self.run_reply(command)?;
+        Ok(())
+    }
+
+    fn run_reply(&mut self, command: &str) -> Result<String, Box<dyn Error>> {
         let commands = self.commands.as_mut().ok_or("the worker has stopped")?;
         writeln!(commands, "{command}")?;
         self.wait_for("done")
     }
 
     /// Skips the log lines of TTNN, which share the output.
-    fn wait_for(&mut self, reply: &str) -> Result<(), Box<dyn Error>> {
+    fn wait_for(&mut self, prefix: &str) -> Result<String, Box<dyn Error>> {
         let mut line = String::new();
-        while line.trim() != reply {
+        loop {
             line.clear();
             if self.replies.read_line(&mut line)? == 0 {
-                return Err(format!("the worker stopped before it was {reply}").into());
+                return Err(format!("the worker stopped before it was {prefix}").into());
+            }
+            let trimmed = line.trim();
+            if trimmed == prefix || trimmed.starts_with(&format!("{prefix} ")) {
+                return Ok(trimmed.to_owned());
             }
         }
-        Ok(())
     }
 }
 

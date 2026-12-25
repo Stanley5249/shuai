@@ -73,3 +73,11 @@ The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and th
 ## Run the simulator in the browser
 
 A server that owned the games would need a protocol for every tool of the lab, and state for every open page. The module runs a turn in well under a millisecond, so the page calls it directly. The local server remains only for programs that speak Socket.IO.
+
+## Keep optimizer state on the Tenstorrent card
+
+Running AdamW on the host required a gradient download and a weight upload every step. Keeping the optimizer and EMA on the card removes both transfers. The trade-off is that the host must explicitly request a checkpoint before the worker exits. Keep the CPU optimizer as a numerical reference.
+
+## Keep device access outside the bot
+
+The lab compiles `shuai-net` to WebAssembly, where the bot cannot spawn a Python worker. The native client supplies a TT implementation of `Evaluator`. This lets both clients share the same policy and batch the candidate positions that search needs to rank.

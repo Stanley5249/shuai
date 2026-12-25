@@ -1,0 +1,220 @@
+"""Device correctness tests comparing TT-native ops, optimizer, and full model against CPU FP32 reference."""
+
+from pathlib import Path
+
+import pytest
+import torch
+import ttnn
+
+from tt_shuai.mesh import BF16, FP32, MeshContext, first, gather_host, upload
+from tt_shuai.model import ShuaiModel
+from tt_shuai.ops.optimizer import StateLayout, adamw_ema_step, state_to_bf16
+from tt_shuai.reference import (
+    OptimizerConfig,
+    ReferenceOptimizer,
+    forward_backward_reference,
+)
+from tt_shuai.shape import (
+    DEFAULT_SHAPE,
+    INPUTS,
+    OUTPUTS,
+    TOKENS,
+    Shape,
+    flatten_weights,
+    random_weights,
+    unflatten_weights,
+)
+
+pytestmark = pytest.mark.device
+
+
+@pytest.fixture(scope="module")
+def mesh():
+    with MeshContext(chips=2, trace_region_size=256_000_000) as device:
+        yield device
+
+
+def test_adamw_ema_kernel_matches_cpu_reference(mesh: ttnn.MeshDevice):
+    """Compares 5 steps of fused Metalium AdamW+EMA+BF16 refresh (with clipping) against CPU FP32."""
+    shape = Shape(width=64, layers=1, heads=2, hidden=128)
+    layout = StateLayout(shape)
+    init = random_weights(shape, seed=42)
+    ref = ReferenceOptimizer(shape, init, keep=0.95)
+    cfg = OptimizerConfig()
+
+    packed_init = layout.pack_host(init)
+    p = upload(mesh, packed_init, dtype=FP32)
+    avg = upload(mesh, packed_init, dtype=FP32)
+    m = upload(mesh, torch.zeros_like(packed_init), dtype=FP32)
+    v = upload(mesh, torch.zeros_like(packed_init), dtype=FP32)
+    w_bf16 = {
+        name: upload(
+            mesh, torch.zeros(1, 1, rows, cols, dtype=torch.bfloat16), dtype=BF16
+        )
+        for name, rows, cols in shape.matrices()
+    }
+
+    gen = torch.Generator().manual_seed(99)
+    for step in range(1, 6):
+        grad_flat = torch.randn(shape.size(), generator=gen) * 0.2
+        # Give the reference the exact BF16-quantized gradient so we isolate optimizer math error.
+        grad_bf16 = grad_flat.to(torch.bfloat16).float()
+        rate = 1e-3 * step
+        max_norm = 0.5
+        ref_norm = ref.step(grad_bf16, rate=rate, max_norm=max_norm)
+        cut = min(1.0, max_norm / max(ref_norm, 1e-12))
+
+        grad_mats = unflatten_weights(shape, grad_bf16)
+        stacked_grads = []
+        for group in layout.groups:
+            cat = torch.cat([grad_mats[name] for name in group.names], dim=0)
+            stacked_grads.append(
+                upload(mesh, cat[None, None].to(torch.bfloat16), dtype=BF16)
+            )
+
+        adamw_ema_step(
+            layout,
+            p=p,
+            m=m,
+            v=v,
+            avg=avg,
+            stacked_grads=stacked_grads,
+            weights_bf16=w_bf16,
+            config=cfg,
+            step=step,
+            rate=rate,
+            cut=cut,
+            keep=0.95,
+        )
+
+    got_p = layout.unpack_host(first(p))
+    got_avg = layout.unpack_host(first(avg))
+    got_m = layout.unpack_host(first(m))
+    got_v = layout.unpack_host(first(v))
+
+    assert (got_p - ref.weights).norm() / ref.weights.norm() < 1e-4
+    assert (got_avg - ref.average).norm() / ref.average.norm() < 1e-4
+    assert (got_m - ref.first).norm() / ref.first.norm() < 1e-4
+    assert (got_v - ref.second).norm() / ref.second.norm() < 1e-3
+
+    # Verify BF16 working weights match `p` converted to BF16.
+    p_mats = unflatten_weights(shape, got_p)
+    for name, mat in p_mats.items():
+        got_w = first(w_bf16[name]).float()[0, 0]
+        assert torch.allclose(got_w, mat.to(torch.bfloat16).float(), atol=1e-6)
+
+    # Verify `state_to_bf16` switches active BF16 weights to `avg`.
+    state_to_bf16(layout, avg, w_bf16)
+    avg_mats = unflatten_weights(shape, got_avg)
+    for name, mat in avg_mats.items():
+        got_w = first(w_bf16[name]).float()[0, 0]
+        assert torch.allclose(got_w, mat.to(torch.bfloat16).float(), atol=1e-6)
+
+
+def test_full_model_forward_backward_multistep_and_resume(
+    mesh: ttnn.MeshDevice,
+    tmp_path: Path,
+):
+    """Verifies outputs, gradients, 2-chip reduction, multi-step AdamW+EMA, and checkpoint resume."""
+    shape = DEFAULT_SHAPE
+    boards_per_chip = 64
+    total_boards = 2 * boards_per_chip
+    init = random_weights(shape, seed=0)
+
+    gen = torch.Generator().manual_seed(7)
+    inputs_a = torch.rand(total_boards, TOKENS, INPUTS, generator=gen) * (
+        torch.rand(total_boards, TOKENS, INPUTS, generator=gen) < 0.3
+    )
+    slopes_a = (
+        torch.randn(total_boards, TOKENS, OUTPUTS, generator=gen) / boards_per_chip
+    )
+    inputs_b = torch.rand(total_boards, TOKENS, INPUTS, generator=gen) * (
+        torch.rand(total_boards, TOKENS, INPUTS, generator=gen) < 0.3
+    )
+    slopes_b = (
+        torch.randn(total_boards, TOKENS, OUTPUTS, generator=gen) / boards_per_chip
+    )
+
+    model = ShuaiModel(mesh, shape, keep=0.995)
+    model.load_weights(init, reset_optimizer=True)
+
+    def shard(tensor: torch.Tensor) -> ttnn.Tensor:
+        return upload(
+            mesh,
+            tensor.reshape(2, 1, boards_per_chip * TOKENS, -1).to(torch.bfloat16),
+            dtype=BF16,
+            shard=0,
+        )
+
+    # Step 1: compare forward, fused answer, and reduced gradients against CPU FP32 reference.
+    x_dev, g_dev = shard(inputs_a), shard(slopes_a)
+    tape: list[object] = []
+    out_train = model.forward(x_dev, tape)
+    out_fused = model.answer(x_dev)
+    grads = model.backward(tape, g_dev)
+    stacked, norm_sq = model.reduce_and_norm(grads)
+
+    ref_out, ref_grads = forward_backward_reference(shape, init, inputs_a, slopes_a)
+    got_train = torch.stack([p.float() for p in gather_host(out_train)]).reshape(
+        ref_out.shape
+    )
+    got_fused = torch.stack([p.float() for p in gather_host(out_fused)]).reshape(
+        ref_out.shape
+    )
+
+    train_err = float((got_train - ref_out).norm() / ref_out.norm())
+    fused_err = float((got_fused - ref_out).norm() / ref_out.norm())
+    assert train_err < 0.035, f"train forward error too large: {train_err:.4f}"
+    assert fused_err < 0.035, f"fused answer error too large: {fused_err:.4f}"
+    assert torch.equal(got_train, got_fused), "train and answer forward diverged"
+
+    # Verify both chips hold identical reduced gradients after `reduce_and_norm`.
+    for tensor in stacked:
+        c0, c1 = gather_host(tensor)
+        assert torch.equal(c0, c1), "chips diverged after all_gather gradient reduction"
+
+    ref_flat_grad = flatten_weights(shape, ref_grads)
+    ref_norm = float(ref_flat_grad.double().square().sum().sqrt().item())
+    tt_norm = model.optimizer_step(stacked, norm_sq, rate=4e-4, max_norm=0.5)
+    assert abs(tt_norm - ref_norm) / ref_norm < 0.08
+
+    # Compare 1-step updated weights and EMA against CPU reference optimizer.
+    ref_opt = ReferenceOptimizer(shape, init, keep=0.995)
+    ref_opt.step(ref_flat_grad, rate=4e-4, max_norm=0.5)
+    w_step1 = model.read_weights()
+    avg_step1 = model.read_average()
+    assert float((w_step1 - ref_opt.weights).norm() / ref_opt.weights.norm()) < 0.01
+    assert float((avg_step1 - ref_opt.average).norm() / ref_opt.average.norm()) < 0.01
+
+    # Save checkpoint, run step 2 continuously, then restore checkpoint and replay step 2: must match identically.
+    ckpt_path = tmp_path / "ckpt.safetensors"
+    model.save_checkpoint(ckpt_path)
+
+    x2_dev, g2_dev = shard(inputs_b), shard(slopes_b)
+    tape2: list[object] = []
+    model.forward(x2_dev, tape2)
+    grads2 = model.backward(tape2, g2_dev)
+    stacked2, norm_sq2 = model.reduce_and_norm(grads2)
+    model.optimizer_step(stacked2, norm_sq2, rate=4e-4, max_norm=0.5)
+    w_cont = model.read_weights()
+    avg_cont = model.read_average()
+    m_cont, v_cont = model.read_moments()
+
+    # Restore from checkpoint and replay step 2 on a fresh model instance.
+    model2 = ShuaiModel(mesh, shape, keep=0.995)
+    model2.load_checkpoint(ckpt_path)
+    assert model2.steps == 1
+    tape2b: list[object] = []
+    model2.forward(x2_dev, tape2b)
+    grads2b = model2.backward(tape2b, g2_dev)
+    stacked2b, norm_sq2b = model2.reduce_and_norm(grads2b)
+    model2.optimizer_step(stacked2b, norm_sq2b, rate=4e-4, max_norm=0.5)
+
+    assert torch.equal(model2.read_weights(), w_cont)
+    assert torch.equal(model2.read_average(), avg_cont)
+    m_res, v_res = model2.read_moments()
+    assert torch.equal(m_res, m_cont)
+    assert torch.equal(v_res, v_cont)
+
+    model2.release()
+    model.release()

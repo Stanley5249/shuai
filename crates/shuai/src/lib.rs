@@ -3,6 +3,7 @@
 pub mod game;
 pub mod opening;
 pub mod session;
+pub mod tt_eval;
 pub mod whole_match;
 
 #[cfg(test)]
@@ -20,5 +21,6 @@ pub mod prelude {
         LifecycleError, MatchContext, MatchError, QueueMode, Session, SessionConnectionError,
         SurrenderOnce, cancel_on_ctrl_c, next_event,
     };
+    pub use crate::tt_eval::TtEvaluator;
     pub use crate::whole_match::play_whole_match;
 }

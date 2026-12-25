@@ -4,7 +4,7 @@
 //! just arena networks/a.safetensors networks/b.safetensors [games]
 //! ```
 //!
-//! Use `search:` for three-move expansion search over the policy.
+//! Use `search:` for beam search or `hybrid:` to add tactics and the opening planner.
 //! Prefix a path with `raw:` to evaluate the network alone without the opening planner or
 //! tactical checks. Each map is played twice with swapped sides, so an unfair map helps both.
 
@@ -105,6 +105,7 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
     let (build, path): (fn(Arc<Network>) -> Shuai, &str) = match spec.split_once(':') {
         Some(("raw", path)) => (Shuai::raw, path),
         Some(("search", path)) => (Shuai::search, path),
+        Some(("hybrid", path)) => (Shuai::hybrid, path),
         _ => (Shuai::new, spec),
     };
     Ok(Entry {
