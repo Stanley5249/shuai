@@ -92,12 +92,19 @@ impl Replay {
     /// # Errors
     /// Returns an error for a damaged file, and for a game this crate cannot simulate.
     pub fn decode(file: &[u8]) -> Result<Self, ReplayError> {
-        let text = lz_str::decompress_from_uint8_array(file).ok_or(ReplayError::Compression)?;
-        let text = String::from_utf16(&text).map_err(|_| ReplayError::Compression)?;
-        Self::parse(&text)
+        Self::parse(&Self::decompress(file)?)
     }
 
-    /// Reads the JSON text that a `.gior` file compresses.
+    /// Returns the JSON text in a `.gior` file of any version.
+    ///
+    /// # Errors
+    /// Returns an error if the bytes are not compressed text.
+    pub fn decompress(file: &[u8]) -> Result<String, ReplayError> {
+        let text = lz_str::decompress_from_uint8_array(file).ok_or(ReplayError::Compression)?;
+        String::from_utf16(&text).map_err(|_| ReplayError::Compression)
+    }
+
+    /// Reads the text from [`Self::decompress`].
     ///
     /// # Errors
     /// Returns an error for damaged text, and for a game this crate cannot simulate.

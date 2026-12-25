@@ -36,7 +36,12 @@ pub fn read(folder: &Path) -> Result<Vec<Arc<Record>>, Box<dyn Error>> {
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("gior") => {
                 files += 1;
-                replays.extend(Replay::decode(&fs::read(path)?).ok());
+                // Older rules only differ in the order of moves, and `check` finds the games
+                // where that matters.
+                if let Ok(text) = Replay::decompress(&fs::read(path)?) {
+                    let text = text.replacen("[14,", "[15,", 1);
+                    replays.extend(Replay::parse(&text).ok());
+                }
             }
             Some("jsonl") => {
                 let text = fs::read_to_string(path)?;
