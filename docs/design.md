@@ -7,6 +7,8 @@ Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-of
 | `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
 | `shuai-cpsat` | [The rules of openings](formulation/opening.md) as a CP-SAT model, which checks the planner. The bot does not use it |
 | `shuai-sim` | The game rules offline: turns, fog, server updates, replay files, the sandbox, the opening planner and bots |
+| `shuai-net` | The network of the bot `shuai`: what it reads, what its answers mean, and a forward pass for the CPU |
+| `shuai-train` | Training from recorded games and from self-play, on a Tenstorrent card |
 | `shuai-sim-wasm` | One sandbox as a WebAssembly module that takes and returns JSON |
 | `web` | The lab, a page that runs that module, and a local server for bots that speak the protocol |
 | `shuai` | [Game state](game-spec.md), session policy, gameplay and the executable |
@@ -82,11 +84,31 @@ The proof does not cover three things. Verus and its standard library have to be
 
 The [live match example](../crates/shuai/examples/live_match/room.rs) runs several gameplay functions in one private room and checks match counts and replay IDs.
 
+## Bots
+
+A `Bot` decides one move from each `View`, so it plays the same in the arena, in the lab and through `play_whole_match`. A `Roster` offers bots by name. `Bot::watch` shows a bot a past turn, so that a branch or a skipped turn costs no decision.
+
+`play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
+
 ## Fighter
 
-`Fighter` in `shuai-sim` decides one move from each `View`, so it plays the same in the arena, in the lab and through `play_fighter`. Its `Memory` keeps what the fog hides again and guesses where the opponent's general is. After the planned opening, every round of 50 turns collects one army, pushes it toward that guess and spends the other moves on land. Defense comes first.
+The fighter follows fixed rules. Its `Memory` keeps what the fog hides again and guesses where the opponent's general is. After the planned opening, every round of 50 turns collects one army, pushes it toward that guess and spends the other moves on land. Defense comes first.
 
-`play_fighter` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
+## Network
+
+```text
+View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
+          ^                                            |
+          +-------------- own move -------------------+
+```
+
+`Observer` remembers a player's game: the last known terrain and armies, and how the scores changed. It only reads that player's own views, so it cannot see through the fog. `Frame` turns the map and places it on a board of 24x24 tiles. Each token holds 3x3 tiles and the numbers that describe the whole game.
+
+`Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The answers about the general and the land only help training, because the simulator knows the truth. The lab shows them as thoughts.
+
+`shuai-train` splits the work so that only matrices go to the card. `Device` starts `worker.py` and shares memory with it. The worker replays traces of the forward and the backward pass. Rust computes the gradient of the loss for each answer and runs `AdamW`. `check.py` compares the gradients with PyTorch's.
+
+`imitate` learns the moves of recorded games. It leaves out passes after turn 30 and games that someone did not play. People stop when they give up, and a network that learned this never moved. `practice` plays 512 games against itself with PPO. Only winning counts, and only the quarter of the positions with the most surprising results is used.
 
 ## Lab
 

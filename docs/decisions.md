@@ -6,6 +6,8 @@ See [design](design.md) for the current session and match contracts.
 
 [Session](https://github.com/Stanley5249/shuai/issues/1) and [Opening](https://github.com/Stanley5249/shuai/issues/5) share a match boundary. An idle opponent needs neither a planner nor an attack scheduler. A universal bot trait or shared game loop would impose those decisions on other strategies. Revisit this only when several implementations share a stable contract that removes real duplication.
 
+The simulator's bots do share one: a view in, a move out, once per turn. `Bot` in `shuai-sim` names it, and `play_whole_match` is the gameplay function that runs any such bot live.
+
 ## Lend the receiver to each phase
 
 A forwarding task introduces a second queue at exactly the point where a rematch can deliver an early start. Passing the start data with the receiver preserves order. The session reads packets while waiting for acknowledgements because a full receiver stalls the connection, including the reply it needs.

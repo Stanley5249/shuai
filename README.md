@@ -12,7 +12,7 @@ The bot connects to the live server. Use a separate account for the bot and keep
 2. Set `GENERALS_IO_USER_ID` to that ID in your terminal. To reuse a private room, set `GENERALS_IO_ROOM` to its room ID. Otherwise Shuai picks a new room for each match.
 3. Run `cargo run --bin shuai`. Open the room URL from the log with your player account.
 
-Set `GENERALS_IO_BOT=fighter` to play whole matches instead of openings.
+Set `GENERALS_IO_BOT=fighter` to play whole matches instead of openings. To play with the network, set it to `shuai` and set `SHUAI_NETWORK` to the file with its weights.
 
 Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before disconnecting. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 
@@ -27,10 +27,11 @@ cd web && bun install && cd ..
 just serve
 ```
 
-Open `http://127.0.0.1:8080` to play against the fighter. The game is paused at first. Press space to play in real time, or the period key to play one turn.
+Open `http://127.0.0.1:8080` to play against the fighter. With a network in `networks/shuai.safetensors`, you can also choose `shuai`. The game is paused at first. Press space to play in real time, or the period key to play one turn.
 
 - Go back to any turn, then branch from it to try something else.
 - Change who plays each side, or look through the fog of one player.
+- Show what the network thinks of any position: where it expects the general, its best moves and the chance to win.
 - Start from a seed, a map you write as text, a `.gior` file or a replay ID from generals.io.
 
 The address of the page starts the same game again, so you can bookmark it. Your own moves are only in the replay file, which you can save and open.
@@ -49,9 +50,20 @@ GENERALS_IO_ENDPOINT=http://127.0.0.1:8080 GENERALS_IO_USER_ID=local GENERALS_IO
 
 ## Write your own bot
 
-Pass an async function to `Session::run`. Shuai calls it once per match with a `MatchContext`. Your function reads server events and sends moves. The session handles joining and leaving rooms.
+A bot is a function from what a player sees to a move. Add it to a `Roster`, and it plays in the arena, in the lab and on the server.
 
-The [idle bot](crates/shuai/examples/live_match/room.rs) waits for the match to end or the session to stop. The [fighter](crates/shuai/src/fighter.rs) shows how a bot from the simulator plays on a server. The [bot entry point](crates/shuai/src/main.rs) shows how to pass a strategy to the session.
+```rust
+use shuai_sim::prelude::*;
+
+let mut roster = Roster::default();
+roster.add("lazy", || Box::new(|_: &View| None));
+let mut bots = ["lazy", "expander"].map(|name| roster.create(name).unwrap());
+let game = play(&random_map(&[1, 2], 7), &mut bots, 2000)?;
+```
+
+Implement the `Bot` trait instead if your bot decides slowly, because `watch` then restores its memory without new decisions. A bot in another language can speak the generals.io protocol to the local server, in a room named after its opponent.
+
+To control the connection yourself, pass an async function to `Session::run`. Shuai calls it once per match with a `MatchContext`. The [idle bot](crates/shuai/examples/live_match/room.rs) waits for the match to end. [`play_whole_match`](crates/shuai/src/whole_match.rs) plays any `Bot` on a server.
 
 To reuse the session and game state, add the library.
 
@@ -64,6 +76,19 @@ For typed events and commands alone, use `shuai-client`.
 ```sh
 cargo add --git https://github.com/Stanley5249/shuai shuai-client
 ```
+
+## Train a network
+
+`shuai-train` teaches the network of the bot `shuai`, first from recorded games and then from games against itself. The games, the losses and the optimizer are in Rust. The network runs on a [Tenstorrent](https://tenstorrent.com) card with two chips, through a Python worker that needs TTNN.
+
+```sh
+export SHUAI_PYTHON="python"  # a command with TTNN
+just train imitate <folder of .gior files> imitation.safetensors 25
+just train practice imitation.safetensors shuai.safetensors 480
+just train compare shuai.safetensors fighter
+```
+
+The last argument of the first two is the time in minutes.
 
 ## Resources
 

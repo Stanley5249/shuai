@@ -18,11 +18,13 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `GENERALS_IO_ROOM=<id>` keeps the bot in one private room. Without it, every match gets a new random room.
 
-`GENERALS_IO_BOT=fighter` plays whole matches instead of openings.
+`GENERALS_IO_BOT=fighter` plays whole matches instead of openings. `GENERALS_IO_BOT=shuai` does so with the network in the file that `SHUAI_NETWORK` names.
 
 `just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try the real bot there instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM` to `idle`, `expander` or `fighter`, which names its opponent.
 
-`just arena <bot> <bot> [games]` compares two simulated bots and prints lab addresses for the games that the first did not win.
+`just arena <bot> <bot> [games]` compares two simulated bots and prints lab addresses for the games that the first did not win. `SHUAI_NETWORK` adds the bot `shuai`. `just results <folder> <player>` counts the wins in a folder of replays.
+
+`just train` runs [the trainer](docs/design.md#network). Never commit weights or replays. After changing `device/model.py`, run `device/check.py` with the same Python.
 
 `just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 
