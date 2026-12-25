@@ -17,6 +17,7 @@
 
 mod bf16;
 mod compare;
+mod curriculum;
 mod device;
 mod imitation;
 mod library;
