@@ -4,7 +4,7 @@ use fastrand::Rng;
 use shuai_sim::prelude::{City, Game, Grid, Setup, random_map};
 
 /// Difficulty stages that bridge short tactical games to full 1v1 maps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tier {
     /// Small boards (5x5..7x7) where random exploration quickly encounters combat and kills.
     Tactical = 0,

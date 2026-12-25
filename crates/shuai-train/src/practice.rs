@@ -20,6 +20,9 @@ use crate::optimizer::Optimizer;
 use crate::save;
 use crate::seat::Seat;
 
+mod checkpoint;
+
+const MIN_EPISODES: usize = 16;
 const TABLES: usize = BOARDS / 2;
 /// The turns that all games play between two learning rounds.
 const TURNS: usize = 128;
@@ -43,6 +46,7 @@ const EXAM: Duration = Duration::from_mins(20);
 const SAVE: usize = 10;
 
 struct Episode {
+    origin: checkpoint::Origin,
     setup: Setup,
     warmup: u32,
     moves: [Vec<Option<Attack>>; 2],
@@ -52,6 +56,7 @@ struct Episode {
 }
 
 struct Table {
+    seed: u64,
     tier: Tier,
     setup: Setup,
     warmup: u32,
@@ -67,6 +72,11 @@ struct Table {
 impl Table {
     fn new(progress: f32, mut rng: Rng) -> Self {
         let tier = sample_tier(progress, &mut rng);
+        Self::from_seed(tier, rng.get_seed())
+    }
+
+    fn from_seed(tier: Tier, seed: u64) -> Self {
+        let mut rng = Rng::with_seed(seed);
         let (setup, warmup, game, _, turn_limit) = build_game(tier, &mut rng);
         let seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
         // Use the Verus-proved opening on half of Full games so the network trains on both
@@ -84,6 +94,7 @@ impl Table {
             _ => [0.65, 0.65],
         };
         Self {
+            seed,
             tier,
             setup,
             warmup,
@@ -107,6 +118,7 @@ struct Sample {
 }
 
 struct EpisodeReader {
+    start_seed: u64,
     episode: Arc<Episode>,
     game: Game,
     seat: Seat,
@@ -117,8 +129,10 @@ struct EpisodeReader {
 impl EpisodeReader {
     fn new(buffer: &[Arc<Episode>], mut rng: Rng) -> Self {
         let episode = pick_episode(buffer, &mut rng);
+        let start_seed = rng.get_seed();
         let (game, seat, step) = start_reader(&episode, &mut rng);
         Self {
+            start_seed,
             episode,
             game,
             seat,
@@ -132,6 +146,7 @@ impl EpisodeReader {
             || self.game.winning_team().is_some()
         {
             self.episode = pick_episode(buffer, &mut self.rng);
+            self.start_seed = self.rng.get_seed();
             let (game, seat, step) = start_reader(&self.episode, &mut self.rng);
             self.game = game;
             self.seat = seat;
@@ -197,19 +212,34 @@ fn pick_episode(buffer: &[Arc<Episode>], rng: &mut Rng) -> Arc<Episode> {
     Arc::clone(&buffer[rng.usize(0..len)])
 }
 
-fn start_reader(episode: &Episode, rng: &mut Rng) -> (Game, Seat, usize) {
+fn reader_view(episode: &Episode, rng: &mut Rng) -> (Game, Seat) {
     let mut game = Game::new(&episode.setup).expect("episode setup is valid");
     for _ in 0..episode.warmup {
         game.tick();
     }
     let player = usize::from(rng.bool());
-    let mut seat = Seat::new(&game, player, rng);
-    let len = episode.moves[player].len();
+    let seat = Seat::new(&game, player, rng);
+    (game, seat)
+}
+
+fn start_reader(episode: &Episode, rng: &mut Rng) -> (Game, Seat, usize) {
+    let (game, seat) = reader_view(episode, rng);
+    let len = episode.moves[seat.player].len();
     let offset = if len > 1 {
         rng.usize(0..len.min(24))
     } else {
         0
     };
+    replay_to(episode, game, seat, offset)
+}
+
+fn replay_to(
+    episode: &Episode,
+    mut game: Game,
+    mut seat: Seat,
+    offset: usize,
+) -> (Game, Seat, usize) {
+    let player = seat.player;
     let mut step = 0;
     while step < offset && game.winning_team().is_none() {
         for (side, moves) in episode.moves.iter().enumerate() {
@@ -274,23 +304,43 @@ pub fn practice(
     budget: Budget,
     mut rng: Rng,
 ) -> Result<(), Box<dyn Error>> {
+    let checkpoint = std::env::var_os("SHUAI_CHECKPOINT").map(PathBuf::from);
+    let resume = std::env::var_os("SHUAI_RESUME").map(PathBuf::from);
+    if checkpoint.as_deref() == Some(output) || resume.as_deref() == Some(output) {
+        return Err("use separate paths for inference weights and training state".into());
+    }
+    let run_seed = rng.get_seed();
     let shape = first.shape();
     let mut device = Device::start(python, shape, first.weights())?;
     let native_opt = device.uses_native_optimizer();
     let mut optimizer =
         (!native_opt).then(|| Optimizer::new(shape, first.weights().to_vec(), AVERAGE_KEEP));
     let mut opt_steps = 0_usize;
-    let checkpoint = std::env::var_os("SHUAI_CHECKPOINT").map(PathBuf::from);
-    if native_opt {
-        if let Some(resume_path) = std::env::var_os("SHUAI_RESUME").map(PathBuf::from) {
-            opt_steps = device.load_checkpoint(&resume_path)?;
-        } else {
+    let mut start_round = 1;
+
+    let (mut tables, mut buffer, mut readers) = if let Some(path) = &resume
+        && matches!(budget, Budget::Rounds(_))
+    {
+        let state = checkpoint::load(path, budget, run_seed)?;
+        opt_steps = device.load_checkpoint(path)?;
+        if opt_steps != state.schedule.updates {
+            return Err("optimizer step mismatch".into());
+        }
+        start_round = state.schedule.round + 1;
+        rng = Rng::with_seed(state.schedule.rng);
+        state.restore()?
+    } else {
+        if let Some(path) = &resume {
+            opt_steps = device.load_checkpoint(path)?;
+        } else if native_opt {
             device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
         }
-    }
-    let mut tables: Vec<Table> = (0..TABLES).map(|_| Table::new(0.0, rng.fork())).collect();
-    let mut buffer: VecDeque<Arc<Episode>> = VecDeque::with_capacity(BUFFER_CAPACITY);
-    let mut readers: Vec<EpisodeReader> = Vec::new();
+        (
+            (0..TABLES).map(|_| Table::new(0.0, rng.fork())).collect(),
+            VecDeque::with_capacity(BUFFER_CAPACITY),
+            Vec::new(),
+        )
+    };
     let snapshots = std::env::var_os("SHUAI_SNAPSHOTS").map(PathBuf::from);
     if let Some(dir) = &snapshots {
         fs::create_dir_all(dir)?;
@@ -299,7 +349,7 @@ pub fn practice(
     let mut last_exam = Instant::now();
 
     let search_weights = first.search_weights().cloned();
-    for round in 1.. {
+    for round in start_round.. {
         let done = match budget {
             Budget::Rounds(rounds) => round as f32 / rounds.get() as f32,
             Budget::Time(time) => (started.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.0),
@@ -324,7 +374,7 @@ pub fn practice(
 
         let mut sum = BatchMetrics::default();
         let mut batches = 0_usize;
-        if buffer.len() >= 16 {
+        if buffer.len() >= MIN_EPISODES {
             let slice: Vec<Arc<Episode>> = buffer.iter().cloned().collect();
             if readers.is_empty() {
                 readers = (0..READERS)
@@ -382,8 +432,27 @@ pub fn practice(
                 let path = dir.join(format!("round-{round:03}.safetensors"));
                 save(&path, shape, &average)?;
             }
-            if native_opt && let Some(ckpt_path) = &checkpoint {
-                device.save_checkpoint(ckpt_path)?;
+        }
+        if (round == 1 || round % SAVE == 0 || done >= 1.0)
+            && let Some(path) = &checkpoint
+        {
+            match budget {
+                Budget::Rounds(total) => {
+                    let state = checkpoint::State::capture(
+                        &tables,
+                        &buffer,
+                        &readers,
+                        checkpoint::Schedule {
+                            run_seed,
+                            total: total.get(),
+                            round,
+                            updates: opt_steps,
+                            rng: rng.get_seed(),
+                        },
+                    );
+                    state.save(path, &mut device)?;
+                }
+                Budget::Time(_) => device.save_checkpoint(path)?,
             }
         }
         if matches!(budget, Budget::Time(_)) && (last_exam.elapsed() > EXAM || done >= 1.0) {
@@ -482,6 +551,10 @@ fn play_turn(
                 turns: table.game.turn(),
             };
             let episode = winner.map(|team| Episode {
+                origin: checkpoint::Origin {
+                    tier: table.tier,
+                    seed: table.seed,
+                },
                 setup: table.setup.clone(),
                 warmup: table.warmup,
                 moves: [

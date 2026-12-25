@@ -50,6 +50,7 @@ matrixmultiply = "0.3"
 memmap2 = "0.9"
 rayon = "1"
 safetensors = "0.8"
+tempfile = "3"
 
 # Live test accounts
 directories = "6"

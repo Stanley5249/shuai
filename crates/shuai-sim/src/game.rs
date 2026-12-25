@@ -10,7 +10,7 @@ use crate::view::Terrain;
 const SURRENDER_TURNS: f64 = 50.0;
 
 /// A move a player asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Attack {
     /// The tile the army leaves.
     pub start: usize,

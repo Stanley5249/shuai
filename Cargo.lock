@@ -2701,9 +2701,12 @@ dependencies = [
  "fastrand",
  "memmap2",
  "rayon",
+ "safetensors",
+ "serde",
  "serde_json",
  "shuai-net",
  "shuai-sim",
+ "tempfile",
 ]
 
 [[package]]

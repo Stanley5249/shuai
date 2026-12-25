@@ -1,0 +1,371 @@
+//! Rebuilds views from moves so hidden state never enters a bot observation.
+
+use std::collections::{HashMap, VecDeque};
+use std::error::Error;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use fastrand::Rng;
+use safetensors::tensor::{Dtype, SafeTensors, TensorView, serialize_to_file};
+use serde::{Deserialize, Serialize};
+use shuai_sim::prelude::Attack;
+
+use super::{Budget, Device, Episode, EpisodeReader, Table, Tier, build_game, push, replay_to};
+
+type Moves = [Vec<Option<Attack>>; 2];
+type Training = (Vec<Table>, VecDeque<Arc<Episode>>, Vec<EpisodeReader>);
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+pub(super) struct Origin {
+    pub tier: Tier,
+    pub seed: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Active {
+    origin: Origin,
+    moves: Moves,
+    openings: [Option<usize>; 2],
+    rng: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Completed {
+    origin: Origin,
+    moves: Moves,
+    winner: usize,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Reader {
+    episode: usize,
+    start_seed: u64,
+    step: usize,
+    rng: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Schedule {
+    pub run_seed: u64,
+    pub total: usize,
+    pub round: usize,
+    pub updates: usize,
+    pub rng: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct State {
+    pub schedule: Schedule,
+    search: [f32; shuai_net::SEARCH_WEIGHTS],
+    tables: Vec<Active>,
+    episodes: Vec<Completed>,
+    buffered: usize,
+    readers: Vec<Reader>,
+}
+
+impl State {
+    pub fn capture(
+        tables: &[Table],
+        buffer: &VecDeque<Arc<Episode>>,
+        readers: &[EpisodeReader],
+        schedule: Schedule,
+    ) -> Self {
+        let tables = tables
+            .iter()
+            .map(|t| Active {
+                origin: Origin {
+                    tier: t.tier,
+                    seed: t.seed,
+                },
+                moves: t.moves.clone(),
+                openings: t.openings.each_ref().map(|o| o.as_ref().map(|(_, i)| *i)),
+                rng: t.rng.get_seed(),
+            })
+            .collect();
+        // A reader can still hold a game evicted from the rolling buffer.
+        let mut episodes = Vec::new();
+        let mut index = HashMap::new();
+        let mut register = |episode: &Arc<Episode>| {
+            *index.entry(Arc::as_ptr(episode)).or_insert_with(|| {
+                let id = episodes.len();
+                episodes.push(Completed {
+                    origin: episode.origin,
+                    moves: episode.moves.clone(),
+                    winner: episode.winner,
+                });
+                id
+            })
+        };
+        for episode in buffer {
+            register(episode);
+        }
+        let readers = readers
+            .iter()
+            .map(|r| Reader {
+                episode: register(&r.episode),
+                start_seed: r.start_seed,
+                step: r.step,
+                rng: r.rng.get_seed(),
+            })
+            .collect();
+        Self {
+            schedule,
+            search: shuai_net::SearchWeights::default().0,
+            tables,
+            episodes,
+            buffered: buffer.len(),
+            readers,
+        }
+    }
+
+    pub fn save(&self, path: &Path, device: &mut Device) -> Result<(), Box<dyn Error>> {
+        let mut staging = path.as_os_str().to_owned();
+        staging.push(".pending");
+        let staging = Path::new(&staging);
+        device.save_checkpoint(staging)?;
+        let bytes = fs::read(staging)?;
+        self.pack(&bytes, staging)?;
+        fs::rename(staging, path)?;
+        Ok(())
+    }
+
+    fn pack(&self, bytes: &[u8], path: &Path) -> Result<(), Box<dyn Error>> {
+        let (_, header) = SafeTensors::read_metadata(bytes)?;
+        let mut tensors = SafeTensors::deserialize(bytes)?.tensors();
+        let data = serde_json::to_vec(self)?;
+        tensors.push((
+            "self_play_v1".into(),
+            TensorView::new(Dtype::U8, vec![data.len()], &data)?,
+        ));
+        serialize_to_file(tensors, header.metadata().clone(), path)?;
+        Ok(())
+    }
+
+    pub fn restore(self) -> Result<Training, Box<dyn Error>> {
+        let mut tables = Vec::new();
+        for saved in self.tables {
+            let mut t = Table::from_seed(saved.origin.tier, saved.origin.seed);
+            if saved.moves[0].len() != saved.moves[1].len() {
+                return Err("unequal live move counts".into());
+            }
+            for (&first, &second) in saved.moves[0].iter().zip(&saved.moves[1]) {
+                for (player, seat) in t.seats.iter_mut().enumerate() {
+                    let action = [first, second][player];
+                    seat.observer.moved(action);
+                    push(&mut t.game, player, action);
+                }
+                t.game.tick();
+                if t.game.winning_team().is_some() || t.game.turn() >= t.turn_limit {
+                    return Err("checkpoint contains a finished live game".into());
+                }
+                for seat in &mut t.seats {
+                    seat.update(&t.game);
+                }
+            }
+            t.moves = saved.moves;
+            for (opening, cursor) in t.openings.iter_mut().zip(saved.openings) {
+                match cursor {
+                    None => *opening = None,
+                    Some(i) => {
+                        let (plan, next) = opening.as_mut().ok_or("missing opening")?;
+                        if i > plan.moves.len() {
+                            return Err("invalid opening cursor".into());
+                        }
+                        *next = i;
+                    }
+                }
+            }
+            t.rng = Rng::with_seed(saved.rng);
+            tables.push(t);
+        }
+        let mut pool = Vec::new();
+        for e in self.episodes {
+            let tier = e.origin.tier;
+            let (setup, warmup, _, _, _) = build_game(tier, &mut Rng::with_seed(e.origin.seed));
+            let turns = u32::try_from(e.moves[0].len())?;
+            if turns == 0
+                || turns > tier.max_turns()
+                || e.moves[0].len() != e.moves[1].len()
+                || e.winner > 1
+            {
+                return Err("invalid replay episode".into());
+            }
+            pool.push(Arc::new(Episode {
+                origin: e.origin,
+                setup,
+                warmup,
+                moves: e.moves,
+                winner: e.winner,
+                total_turns: turns + warmup,
+                tier,
+            }));
+        }
+        let buffer = pool
+            .get(..self.buffered)
+            .ok_or("missing buffered episodes")?
+            .iter()
+            .cloned()
+            .collect();
+        let mut readers = Vec::new();
+        for r in self.readers {
+            let episode = Arc::clone(pool.get(r.episode).ok_or("missing reader episode")?);
+            if r.step > episode.moves[0].len() {
+                return Err("invalid reader position".into());
+            }
+            let (game, seat) = super::reader_view(&episode, &mut Rng::with_seed(r.start_seed));
+            let (game, seat, step) = replay_to(&episode, game, seat, r.step);
+            if step != r.step {
+                return Err("reader crossed end of episode".into());
+            }
+            readers.push(EpisodeReader {
+                episode,
+                start_seed: r.start_seed,
+                game,
+                seat,
+                step,
+                rng: Rng::with_seed(r.rng),
+            });
+        }
+        Ok((tables, buffer, readers))
+    }
+}
+
+pub(super) fn load(path: &Path, budget: Budget, run_seed: u64) -> Result<State, Box<dyn Error>> {
+    let bytes = fs::read(path)?;
+    let tensor = SafeTensors::deserialize(&bytes)?.tensor("self_play_v1").map_err(|_| "self-play requires a full checkpoint, not inference weights or optimizer state alone")?;
+    let state: State = serde_json::from_slice(tensor.data())?;
+    state.validate(budget, run_seed)?;
+    Ok(state)
+}
+
+impl State {
+    fn validate(&self, budget: Budget, run_seed: u64) -> Result<(), Box<dyn Error>> {
+        let s = &self.schedule;
+        let expected_readers = if self.buffered >= super::MIN_EPISODES {
+            super::READERS
+        } else {
+            0
+        };
+        if !matches!(budget, Budget::Rounds(n) if n.get() == s.total)
+            || s.run_seed != run_seed
+            || self.search.as_slice() != shuai_net::SearchWeights::default().0.as_slice()
+            || s.round == 0
+            || s.round >= s.total
+            || self.tables.len() != super::TABLES
+            || self.buffered > super::BUFFER_CAPACITY
+            || self.readers.len() != expected_readers
+        {
+            return Err("incompatible or complete self-play checkpoint: use the original seed and total rounds".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bf16::Bf16;
+    use crate::device::BOARD_INPUTS;
+    use crate::seat::Seat;
+
+    #[test]
+    fn only_an_unfinished_schedule_with_the_same_seed_and_budget_can_resume() {
+        let budget = Budget::Rounds(12.try_into().unwrap());
+        let schedule = Schedule {
+            run_seed: 731,
+            total: 12,
+            round: 1,
+            updates: 0,
+            rng: 1,
+        };
+        let mut state = State::capture(&[], &VecDeque::new(), &[], schedule);
+        state.tables = (0..super::super::TABLES)
+            .map(|_| Active {
+                origin: Origin {
+                    tier: Tier::Tactical,
+                    seed: 2,
+                },
+                moves: [vec![], vec![]],
+                openings: [None, None],
+                rng: 0,
+            })
+            .collect();
+        state.validate(budget, 731).unwrap();
+        assert!(state.validate(budget, 732).is_err());
+        assert!(
+            state
+                .validate(Budget::Rounds(11.try_into().unwrap()), 731)
+                .is_err()
+        );
+        state.schedule.round = 12;
+        assert!(state.validate(budget, 731).is_err());
+    }
+
+    fn inputs(seat: &Seat) -> Vec<Bf16> {
+        let mut input = vec![Bf16::default(); BOARD_INPUTS];
+        seat.encode(&mut input);
+        input
+    }
+
+    #[test]
+    fn replay_restores_observations_and_readers_even_after_eviction() {
+        let mut table = Table::from_seed(Tier::Tactical, 731);
+        for _ in 0..8 {
+            for (player, seat) in table.seats.iter_mut().enumerate() {
+                let action = seat
+                    .observer
+                    .actions()
+                    .next()
+                    .and_then(|i| seat.observer.frame().attack(i));
+                table.moves[player].push(action);
+                seat.observer.moved(action);
+                push(&mut table.game, player, action);
+            }
+            table.game.tick();
+            for seat in &mut table.seats {
+                seat.update(&table.game);
+            }
+        }
+        let episode = Arc::new(Episode {
+            origin: Origin {
+                seed: table.seed,
+                tier: table.tier,
+            },
+            tier: table.tier,
+            setup: table.setup.clone(),
+            warmup: table.warmup,
+            moves: table.moves.clone(),
+            winner: 0,
+            total_turns: table.game.turn(),
+        });
+        let mut reader = EpisodeReader::new(&[episode], Rng::with_seed(17));
+        reader.read_and_advance(&[], &mut inputs(&reader.seat));
+        let schedule = Schedule {
+            run_seed: 4,
+            total: 12,
+            round: 3,
+            updates: 32,
+            rng: 12,
+        };
+        let state = State::capture(
+            std::slice::from_ref(&table),
+            &VecDeque::new(),
+            std::slice::from_ref(&reader),
+            schedule,
+        );
+        let bytes = serde_json::to_vec(&state).unwrap();
+        let (tables, buffer, readers) = serde_json::from_slice::<State>(&bytes)
+            .unwrap()
+            .restore()
+            .unwrap();
+        assert!(buffer.is_empty());
+        assert_eq!(table.rng.get_seed(), tables[0].rng.get_seed());
+        for (old, new) in table.seats.iter().zip(&tables[0].seats) {
+            assert_eq!(inputs(old), inputs(new));
+        }
+        assert_eq!(reader.step, readers[0].step);
+        assert_eq!(reader.rng.get_seed(), readers[0].rng.get_seed());
+        assert_eq!(inputs(&reader.seat), inputs(&readers[0].seat));
+    }
+}

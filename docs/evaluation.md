@@ -21,17 +21,31 @@ out=$(mktemp -d)
 just train self-play 731 "$out/model.safetensors" 12
 ```
 
-Each round advances 512 games by 128 ticks. Search guides move selection. The curriculum moves from tactical positions to full maps. Only completed games with a winner enter the replay buffer. The trainer learns from these moves and discounted outcomes once it has at least 16 episodes. Report truncations and actual update counts. Equal round budgets can yield different amounts of learning.
+Each round advances 512 games by 128 ticks. Search guides move selection. The curriculum moves from tactical positions to full maps. Only completed games with a winner enter the replay buffer. The trainer learns from these moves and discounted outcomes once it has at least 16 episodes. Report truncations and actual update counts. Frequent truncation reduces the supply of training labels. Equal round budgets can yield different amounts of learning.
 
 Full training maps use seeds above the 32-bit range. Only the trainer may use hidden state for labels. Keep decisions limited to the player's view and memory.
 
 ### Continuing training
 
-Keep the inference export and optimizer checkpoint at separate paths. With the default TT optimizer, set `SHUAI_CHECKPOINT` to save FP32 weights, EMA, AdamW moments and the update count every ten rounds and at completion. Set `SHUAI_RESUME` to load that state. The CPU optimizer and legacy worker do not support these checkpoints.
+For a fixed round budget, use the native TT optimizer and keep the checkpoint separate from the inference export. To continue an interrupted run, reuse the original seed and **total** round count, including completed rounds.
 
-This restarts the curriculum and learning-rate schedule with fresh games, random streams and replay readers. Record the parent checkpoint, seed and new budget as a separate run.
+```sh
+export SHUAI_CHECKPOINT="$out/state.safetensors"
+just train self-play 731 "$out/model.safetensors" 12
+# After an interruption with a saved round:
+SHUAI_RESUME="$SHUAI_CHECKPOINT" just train self-play 731 "$out/model.safetensors" 12
+unset SHUAI_CHECKPOINT
+```
 
-For exact continuation, a restart at a round boundary must produce the same next games, sampled positions, learning rates and updates as an uninterrupted run. Preserve random streams, active games, replay buffer and reader positions, search settings and schedule progress together with the optimizer. Test by interrupting a fixed-seed run and comparing the next round against the uninterrupted run. Reject incompatible state before training. The current optimizer test alone cannot establish this guarantee.
+The trainer replaces the checkpoint after round one, every ten rounds and at completion. A restart begins after the last saved round. Active games and player memories are rebuilt from their initial random states and moves. The same file holds the replay buffer, reader positions, random streams, schedule progress, FP32 weights, EMA, AdamW moments and update count.
+
+Use the same code, device configuration and dependencies. Map generation, action encoding and search must agree with the saved games. A resumed round must produce the same samples and parameter updates as the uninterrupted run. An export, an optimizer-only checkpoint or a completed schedule cannot resume a fixed-budget run. Timed `practice` restores only optimizer state and starts a new schedule. The legacy worker and CPU optimizer do not support checkpoints.
+
+On an idle N300d, compare three continuous rounds with a new process that resumes after round one. The test compares every tensor and metadata field in the final training state and inference export.
+
+```sh
+cargo test --release -p shuai-train --test checkpoint resumed_self_play -- --ignored
+```
 
 ## Select on development games
 
