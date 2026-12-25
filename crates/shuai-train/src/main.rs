@@ -24,6 +24,7 @@ mod library;
 mod loss;
 mod optimizer;
 mod practice;
+mod profile;
 mod seat;
 mod tune_search;
 
