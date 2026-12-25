@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime};
 
-use shuai_net::{Network, Shuai};
+use shuai_net::{Network, SearchConfig, Shuai};
 use shuai_sim::prelude::*;
 
 const LAB: &str = "http://127.0.0.1:8080";
@@ -34,6 +34,7 @@ struct Outcome {
 struct Entry {
     network: Arc<Network>,
     build: fn(Arc<Network>) -> Shuai,
+    config: SearchConfig,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -102,15 +103,40 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
+    let mut config = SearchConfig::default();
     let (build, path): (fn(Arc<Network>) -> Shuai, &str) = match spec.split_once(':') {
-        Some(("raw", path)) => (Shuai::raw, path),
-        Some(("search", path)) => (Shuai::search, path),
-        Some(("hybrid", path)) => (Shuai::hybrid, path),
-        _ => (Shuai::new, spec),
+        Some((prefix, path)) => {
+            let (mode, opts) = match prefix.split_once('[') {
+                Some((m, rest)) => (m, rest.strip_suffix(']')),
+                None => (prefix, None),
+            };
+            if let Some(opts) = opts {
+                for item in opts.split(',').filter(|s| !s.is_empty()) {
+                    let (k, v) = item
+                        .split_once('=')
+                        .ok_or_else(|| format!("bad search option: {item}"))?;
+                    match k {
+                        "sims" => config.simulations = v.parse()?,
+                        "batch" => config.batch_size = v.parse::<usize>()?.max(1),
+                        "cpuct" => config.c_puct = v.parse()?,
+                        "static" => config.static_eval_weight = v.parse::<f32>()?.clamp(0.0, 1.0),
+                        _ => return Err(format!("unknown search option: {k}").into()),
+                    }
+                }
+            }
+            match mode {
+                "raw" => (Shuai::raw, path),
+                "search" => (Shuai::search, path),
+                "hybrid" => (Shuai::hybrid, path),
+                _ => (Shuai::new, spec),
+            }
+        }
+        None => (Shuai::new, spec),
     };
     Ok(Entry {
         network: Arc::new(Network::decode(&std::fs::read(path)?)?),
         build,
+        config,
     })
 }
 
@@ -122,7 +148,7 @@ fn play_one(entries: &[Entry; 2], number: u64, record: bool) -> Outcome {
     let setup = random_map(&[1, 2], seed);
     let mut bots: [Box<dyn Bot>; 2] = order.map(|index| {
         let entry = &entries[index];
-        let bot = (entry.build)(Arc::clone(&entry.network));
+        let bot = (entry.build)(Arc::clone(&entry.network)).with_search_config(entry.config);
         Box::new(bot) as Box<dyn Bot>
     });
     let game = play(&setup, &mut bots, MAX_TURNS).expect("generated maps are valid");

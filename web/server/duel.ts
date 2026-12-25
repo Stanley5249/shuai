@@ -42,6 +42,12 @@ async function play(commands: string[], seed: number, replays: string) {
           HUMAN_PYTHON: process.env["HUMAN_PYTHON"],
           SHUAI_NETWORK: process.env["SHUAI_NETWORK"],
           SHUAI_POLICY: process.env["SHUAI_POLICY"],
+          SHUAI_BACKEND: process.env["SHUAI_BACKEND"],
+          SHUAI_PYTHON: process.env["SHUAI_PYTHON"],
+          SHUAI_SEARCH_SIMS: process.env["SHUAI_SEARCH_SIMS"],
+          SHUAI_SEARCH_BATCH: process.env["SHUAI_SEARCH_BATCH"],
+          SHUAI_SEARCH_MS: process.env["SHUAI_SEARCH_MS"],
+          SHUAI_SEARCH_STATIC: process.env["SHUAI_SEARCH_STATIC"],
           GENERALS_IO_ENDPOINT: server.url.origin,
           GENERALS_IO_ROOM: room,
           GENERALS_IO_USER_ID: players[seat],
@@ -91,10 +97,17 @@ if (!weights && commands.some((command) => /(^|[\\/])shuai(\.exe)?$/.test(comman
 const files = weights ? [...commands, weights] : commands;
 const hashes = await Promise.all(files.map(digest));
 const policy = process.env["SHUAI_POLICY"];
+const backend = process.env["SHUAI_BACKEND"];
+const search = {
+  sims: process.env["SHUAI_SEARCH_SIMS"],
+  batch: process.env["SHUAI_SEARCH_BATCH"],
+  ms: process.env["SHUAI_SEARCH_MS"],
+  static: process.env["SHUAI_SEARCH_STATIC"],
+};
 await mkdir(folder);
 await Bun.write(
   join(folder, "run.json"),
-  JSON.stringify({ files, hashes, policy, seed, pairs, timing: LIVE_TIMING }),
+  JSON.stringify({ files, hashes, policy, backend, search, seed, pairs, timing: LIVE_TIMING }),
 );
 for (let i = 0; i < pairs; i++) {
   for (const seat of [0, 1]) {

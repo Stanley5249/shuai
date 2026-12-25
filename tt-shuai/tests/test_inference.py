@@ -23,36 +23,42 @@ pytestmark = pytest.mark.device
 
 @pytest.fixture(scope="module")
 def mesh():
-    with MeshContext(chips=1, trace_region_size=64_000_000) as device:
+    with MeshContext(chips=1, trace_region_size=128_000_000) as device:
         yield device
 
 
 def test_single_chip_inference_matches_cpu_reference_and_meets_tick_budget(
     mesh: ttnn.MeshDevice,
 ):
+    shape = DEFAULT_SHAPE
+    weights = random_weights(shape, seed=5)
     repo_ckpt = Path(__file__).resolve().parents[2] / "networks" / "shuai.safetensors"
     if repo_ckpt.exists():
-        shape, weights, _ = load_safetensors(repo_ckpt)
-    else:
-        shape = DEFAULT_SHAPE
-        weights = random_weights(shape, seed=5)
+        from safetensors import safe_open
 
-    engine = InferenceEngine(mesh, shape, weights, max_batch=4)
+        with safe_open(str(repo_ckpt), framework="pt", device="cpu") as handle:
+            meta = handle.metadata() or {}
+        if meta.get("inputs") == str(INPUTS):
+            shape, weights, _ = load_safetensors(repo_ckpt)
+
+    engine = InferenceEngine(mesh, shape, weights, max_batch=16)
     gen = torch.Generator().manual_seed(101)
-    boards = torch.rand(4, TOKENS, INPUTS, generator=gen) * (
-        torch.rand(4, TOKENS, INPUTS, generator=gen) < 0.3
+    boards = torch.rand(16, TOKENS, INPUTS, generator=gen) * (
+        torch.rand(16, TOKENS, INPUTS, generator=gen) < 0.3
     )
 
     ref_all = forward_reference(shape, weights, boards)
     got_1 = engine.infer(boards[:1])
-    got_4 = engine.infer(boards)
+    got_8 = engine.infer(boards[:8])
+    got_16 = engine.infer(boards)
 
     err_1 = float((got_1 - ref_all[:1]).norm() / ref_all[:1].norm())
-    err_4 = float((got_4 - ref_all).norm() / ref_all.norm())
+    err_8 = float((got_8 - ref_all[:8]).norm() / ref_all[:8].norm())
+    err_16 = float((got_16 - ref_all).norm() / ref_all.norm())
     assert err_1 < 0.04, f"batch=1 inference error {err_1:.4f}"
-    assert err_4 < 0.04, f"batch=4 inference error {err_4:.4f}"
-    # Batch=1 and batch=4 slice 0 should agree closely.
-    assert float((got_1[0] - got_4[0]).norm() / got_4[0].norm()) < 0.01
+    assert err_8 < 0.04, f"batch=8 inference error {err_8:.4f}"
+    assert err_16 < 0.04, f"batch=16 inference error {err_16:.4f}"
+    assert float((got_1[0] - got_16[0]).norm() / got_16[0].norm()) < 0.01
 
     # Measure steady-state p99 latency against the 500 ms live tick budget.
     for _ in range(5):

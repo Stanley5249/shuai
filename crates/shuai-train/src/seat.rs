@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use fastrand::Rng;
-use shuai_net::{Frame, Observer, PASS};
+use shuai_net::{CELLS, Frame, Observer, PASS, TOKENS};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
@@ -28,15 +28,7 @@ impl Seat {
     }
 
     pub fn encode(&self, inputs: &mut [Bf16]) {
-        thread_local! {
-            static NUMBERS: RefCell<Vec<f32>> = RefCell::new(vec![0.0; BOARD_INPUTS]);
-        }
-        NUMBERS.with_borrow_mut(|numbers| {
-            self.observer.encode(numbers);
-            for (input, &number) in inputs.iter_mut().zip(numbers.iter()) {
-                *input = number.into();
-            }
-        });
+        encode_observer(&self.observer, inputs);
     }
 
     /// Returns the actions that the rules allow, with the pass at the end.
@@ -50,12 +42,38 @@ impl Seat {
     pub fn truth(&self, game: &Game, home: usize) -> Truth {
         let frame = self.observer.frame();
         let enemy = 1 - self.player;
+        let mut land = Vec::new();
+        let mut patch_army = [0.0_f32; TOKENS];
+        for tile in 0..game.grid().size() {
+            if game.owner(tile) == Some(enemy) {
+                let slot = frame.slot(tile);
+                land.push(u16::try_from(slot).expect("slots are few"));
+                let token = slot / CELLS;
+                if token < TOKENS {
+                    patch_army[token] += game.army(tile).max(0) as f32;
+                }
+            }
+        }
+        for total in &mut patch_army {
+            *total = total.ln_1p() / 8.0;
+        }
         Truth {
             general: frame.slot(home),
-            land: (0..game.grid().size())
-                .filter(|&tile| game.owner(tile) == Some(enemy))
-                .map(|tile| u16::try_from(frame.slot(tile)).expect("slots are few"))
-                .collect(),
+            land,
+            enemy_army_patch: patch_army,
         }
     }
+}
+
+/// Encodes any `24x24` fast-path [`Observer`] into BF16 device input slots.
+pub fn encode_observer(observer: &Observer, inputs: &mut [Bf16]) {
+    thread_local! {
+        static NUMBERS: RefCell<Vec<f32>> = RefCell::new(vec![0.0; BOARD_INPUTS]);
+    }
+    NUMBERS.with_borrow_mut(|numbers| {
+        observer.encode(numbers);
+        for (input, &number) in inputs.iter_mut().zip(numbers.iter()) {
+            *input = number.into();
+        }
+    });
 }

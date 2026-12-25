@@ -21,12 +21,33 @@ def rms_norm_ref(x: torch.Tensor, epsilon: float = EPSILON) -> torch.Tensor:
     return x * (x.square().mean(dim=-1, keepdim=True) + epsilon).rsqrt()
 
 
-def forward_reference(
-    shape: Shape, weights: torch.Tensor, inputs: torch.Tensor
+def interpolate_place(
+    place: torch.Tensor,
+    token_rows: int,
+    token_cols: int,
 ) -> torch.Tensor:
-    """FP32 forward pass for `[boards, TOKENS, INPUTS]` matching `shuai_net::Network::forward`."""
+    """Bilinearly interpolates `[64, width]` (`8x8`) positional embeddings to `[R*C, width]`."""
+    if token_rows == 8 and token_cols == 8:
+        return place
+    width = place.shape[-1]
+    grid = place.view(1, 8, 8, width).permute(0, 3, 1, 2)
+    interp = torch.nn.functional.interpolate(
+        grid, size=(token_rows, token_cols), mode="bilinear", align_corners=True
+    )
+    return interp.permute(0, 2, 3, 1).reshape(token_rows * token_cols, width)
+
+
+def forward_reference(
+    shape: Shape,
+    weights: torch.Tensor,
+    inputs: torch.Tensor,
+    *,
+    token_grid: tuple[int, int] = (8, 8),
+) -> torch.Tensor:
+    """FP32 forward pass for `[boards, tokens, INPUTS]` matching `shuai_net::Network::forward_grid`."""
     matrices = unflatten_weights(shape, weights.float())
-    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    place = interpolate_place(matrices["place"], token_grid[0], token_grid[1])
+    x = inputs.float() @ matrices["embed"] + place
     head_dim = shape.width // shape.heads
     scale = 1.0 / math.sqrt(head_dim)
     for layer in range(shape.layers):

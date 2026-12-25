@@ -27,7 +27,7 @@ class InferenceEngine:
         shape: Shape,
         flat_weights: torch.Tensor,
         *,
-        max_batch: int = 4,
+        max_batch: int = 16,
     ) -> None:
         assert max_batch >= 1
         self.mesh = mesh
@@ -36,8 +36,9 @@ class InferenceEngine:
         self.model = ShuaiModel(mesh, shape, with_optimizer=False)
         self.model.load_weights(flat_weights, reset_optimizer=False)
 
-        # Capture traces for batch 1 and max_batch (if > 1) so live inference never recompiles.
-        buckets = [1] if max_batch == 1 else [1, max_batch]
+        # Capture traces for power-of-two/key buckets up to max_batch so live search never recompiles.
+        buckets = sorted({b for b in (1, 4, 8, max_batch) if 1 <= b <= max_batch})
+        self._buckets = buckets
         self._inputs: dict[int, ttnn.Tensor] = {}
         self._outputs: dict[int, ttnn.Tensor] = {}
         self._traces: dict[int, Any] = {}
@@ -81,7 +82,7 @@ class InferenceEngine:
         assert boards.shape[1] == TOKENS
         assert boards.shape[2] == INPUTS
 
-        bucket = 1 if count == 1 else self.max_batch
+        bucket = next(b for b in self._buckets if b >= count)
         if count < bucket:
             padded = torch.zeros(bucket, TOKENS, INPUTS, dtype=torch.bfloat16)
             padded[:count].copy_(boards)
@@ -127,7 +128,7 @@ def main() -> None:
         max_batch, TOKENS, OUTPUTS
     )
 
-    with MeshContext(chips=1, trace_region_size=64_000_000) as mesh:
+    with MeshContext(chips=1, trace_region_size=128_000_000) as mesh:
         engine = InferenceEngine(mesh, shape, flat_weights, max_batch=max_batch)
         _reply("ready")
         for raw_line in sys.stdin:

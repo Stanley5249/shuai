@@ -4,17 +4,20 @@ use std::f32::consts::TAU;
 
 use shuai_sim::prelude::{Attack, Terrain, View};
 
-use crate::{CELLS, CHANNELS, Frame, GLOBALS, INPUTS, TOKENS};
+use crate::{CELLS, CHANNELS, Frame, GLOBALS, INPUTS};
 
 /// Generals start at least this many steps apart in a game for two.
 const HOME_DISTANCE: usize = 9;
-/// How long ago the scores that the network compares with today's were.
-const LAGS: [usize; 7] = [1, 2, 5, 10, 25, 50, 100];
+/// Score-history lags shared by both players (`5 * 4 = 20` global features).
+const LAGS: [usize; 5] = [1, 2, 5, 10, 25];
+const MAX_LAG: usize = 25;
 const FAR: u16 = u16::MAX;
 
 /// One player's game for two, as far as that player can know it.
 ///
-/// It only reads the player's own [`View`]s and moves.
+/// It only reads the player's own [`View`]s and moves. Hidden enemy state is never read;
+/// fog priors and enemy city counts are inferred strictly from legal observations and public
+/// score deltas.
 #[derive(Debug, Clone)]
 pub struct Observer {
     frame: Frame,
@@ -22,7 +25,7 @@ pub struct Observer {
     turn: u32,
     /// The last known terrain. Tiles never seen stay `Fog` or `FogObstacle`.
     terrain: Vec<Terrain>,
-    /// The last known armies, with the growth since then.
+    /// The last known armies, with legal growth since last seen.
     armies: Vec<i32>,
     is_city: Vec<bool>,
     is_visible: Vec<bool>,
@@ -31,15 +34,20 @@ pub struct Observer {
     seen_at: Vec<u32>,
     /// The tiles that the opponent's known land has had in sight.
     is_exposed: Vec<bool>,
-    /// How each army in sight changed since the last turn.
+    /// How each visible tile's army changed since the last turn.
     changes: Vec<i32>,
     home: usize,
     enemy_home: Option<usize>,
     /// The last moves, newest first.
     moves: [Option<Attack>; 2],
-    /// The opponent's army and land on past turns, newest first.
+    /// Whether the player explicitly chose pass on the previous turn (`turn > 0`).
+    last_was_pass: bool,
+    /// Own army and land on past turns, newest first.
+    my_scores: VecDeque<(i64, u32)>,
+    /// Opponent's army and land on past turns, newest first.
     enemy_scores: VecDeque<(i64, u32)>,
-    score: (i64, u32),
+    /// Legally inferred opponent city count from public even-turn army increments.
+    inferred_enemy_cities: f32,
 }
 
 impl Observer {
@@ -67,8 +75,10 @@ impl Observer {
             home: view.generals[view.player]?,
             enemy_home: None,
             moves: [None; 2],
-            enemy_scores: VecDeque::with_capacity(LAGS[LAGS.len() - 1] + 1),
-            score: (0, 0),
+            last_was_pass: false,
+            my_scores: VecDeque::with_capacity(MAX_LAG + 1),
+            enemy_scores: VecDeque::with_capacity(MAX_LAG + 1),
+            inferred_enemy_cities: 0.0,
         };
         observer.update(view);
         observer.changes.fill(0);
@@ -76,7 +86,9 @@ impl Observer {
     }
 
     /// Takes in the view of a later turn.
+    #[expect(clippy::cast_precision_loss, reason = "city counts are small")]
     pub fn update(&mut self, view: &View) {
+        let prev_turn = self.turn;
         let count = |every: u32| (view.turn / every - self.turn / every).cast_signed();
         let (recruited, farmed) = (count(2), count(50));
         self.turn = view.turn;
@@ -115,18 +127,44 @@ impl Observer {
         if let Some(home) = general(1 - self.player) {
             self.enemy_home = Some(home);
         }
+
+        let prev_enemy = self.enemy_scores.front().copied();
         for score in &view.scores {
             if score.player == self.player {
-                self.score = (score.army, score.land);
+                self.my_scores.truncate(MAX_LAG);
+                self.my_scores.push_front((score.army, score.land));
             } else {
-                self.enemy_scores.truncate(LAGS[LAGS.len() - 1]);
+                self.enemy_scores.truncate(MAX_LAG);
                 self.enemy_scores.push_front((score.army, score.land));
+                // On a clean 1-tick even turn without farm or land drop, opponent army grows by
+                // `1 + opponent_cities` (general + cities) unless combat occurred.
+                if view.turn == prev_turn + 1
+                    && view.turn > 0
+                    && view.turn.is_multiple_of(2)
+                    && !view.turn.is_multiple_of(50)
+                    && let Some((prev_army, prev_land)) = prev_enemy
+                {
+                    let delta = score.army - prev_army;
+                    if score.land >= prev_land && (1..=32).contains(&delta) {
+                        let observed = (delta - 1) as f32;
+                        self.inferred_enemy_cities =
+                            0.65 * self.inferred_enemy_cities + 0.35 * observed;
+                    }
+                }
             }
+        }
+        // Lower-bound by cities we can directly see or remember under opponent control.
+        let visible_enemy_cities = (0..self.armies.len())
+            .filter(|&tile| self.is_city[tile] && self.is_enemy(tile))
+            .count() as f32;
+        if visible_enemy_cities > self.inferred_enemy_cities {
+            self.inferred_enemy_cities = visible_enemy_cities;
         }
     }
 
     /// Remembers the move that the player made, or that it made none.
     pub fn moved(&mut self, attack: Option<Attack>) {
+        self.last_was_pass = attack.is_none();
         self.moves = [attack, self.moves[0]];
     }
 
@@ -140,6 +178,12 @@ impl Observer {
     #[must_use]
     pub fn enemy_home(&self) -> Option<usize> {
         self.enemy_home
+    }
+
+    /// Returns the legally inferred opponent city count from public score increments.
+    #[must_use]
+    pub fn inferred_enemy_cities(&self) -> f32 {
+        self.inferred_enemy_cities
     }
 
     /// Returns the most recent move made by this player.
@@ -242,13 +286,14 @@ impl Observer {
         }
     }
 
-    /// Writes what the network reads: [`INPUTS`] numbers for each token.
+    /// Writes what the network reads: [`INPUTS`] numbers for each token of [`Self::frame`].
     ///
     /// # Panics
-    /// Panics if `inputs` has another length.
+    /// Panics if `inputs.len() != self.frame().tokens() * INPUTS`.
     #[expect(
         clippy::cast_precision_loss,
-        reason = "armies and turns are small enough for f32"
+        clippy::too_many_lines,
+        reason = "armies and turns fit f32; single pass over tiles avoids extra scratch reads"
     )]
     pub fn encode(&self, inputs: &mut [f32]) {
         #[derive(Default)]
@@ -256,15 +301,29 @@ impl Observer {
             from_home: Vec<u16>,
             from_enemy: Vec<u16>,
             from_goal: Vec<u16>,
+            fog_gen_prior: Vec<f32>,
             queue: Vec<usize>,
         }
         thread_local! {
             static SCRATCH: RefCell<EncodeScratch> = RefCell::new(EncodeScratch::default());
         }
 
-        assert_eq!(inputs.len(), TOKENS * INPUTS);
+        let expected = self.frame.tokens() * INPUTS;
+        assert_eq!(inputs.len(), expected);
         inputs.fill(0.0);
         let size = self.armies.len();
+        let grid = self.frame.grid();
+        let my_total_army = self
+            .my_scores
+            .front()
+            .map_or(1.0, |&(army, _)| (army as f32).max(1.0));
+        let (enemy_total_army, enemy_total_land) = self
+            .enemy_scores
+            .front()
+            .map_or((1.0, 1.0), |&(army, land)| {
+                ((army as f32).max(1.0), (land as f32).max(1.0))
+            });
+
         SCRATCH.with_borrow_mut(|scratch| {
             self.fill_distances(
                 std::iter::once(self.home),
@@ -276,14 +335,74 @@ impl Observer {
                 &mut scratch.from_enemy,
                 &mut scratch.queue,
             );
+
+            // Legal fog-general prior over candidate tiles.
+            scratch.fog_gen_prior.clear();
+            scratch.fog_gen_prior.resize(size, 0.0);
+            let mut unseen_fog = 0_usize;
+            let mut best_prior_tile = None;
+            let mut best_prior_val = 0.0_f32;
+            if let Some(eh) = self.enemy_home {
+                scratch.fog_gen_prior[eh] = 1.0;
+                best_prior_tile = Some(eh);
+            } else {
+                let mut gen_sum = 0.0_f32;
+                let has_seen_enemy = (0..size).any(|t| self.is_enemy(t));
+                for tile in 0..size {
+                    if !self.is_seen[tile] && self.terrain[tile] == Terrain::Fog {
+                        unseen_fog += 1;
+                    }
+                    if !self.may_hide_general(tile) {
+                        continue;
+                    }
+                    let d_home = f32::from(scratch.from_home[tile].min(64));
+                    let open_neighbors = grid
+                        .neighbors(tile)
+                        .filter(|&n| {
+                            !matches!(self.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
+                        })
+                        .count() as f32;
+                    let mut w = (0.5 + 0.25 * open_neighbors) * (1.0 + d_home / 16.0);
+                    if has_seen_enemy {
+                        let d_enemy = scratch.from_enemy[tile];
+                        if d_enemy < FAR {
+                            w *= 1.0 + 3.0 / (1.0 + f32::from(d_enemy) / 4.0);
+                        }
+                    }
+                    scratch.fog_gen_prior[tile] = w;
+                    gen_sum += w;
+                    if w > best_prior_val {
+                        best_prior_val = w;
+                        best_prior_tile = Some(tile);
+                    }
+                }
+                if gen_sum > 0.0 {
+                    for val in &mut scratch.fog_gen_prior {
+                        *val /= gen_sum;
+                    }
+                }
+            }
+
+            let goal_source = self.enemy_home.or(best_prior_tile);
             self.fill_distances(
-                self.enemy_home.into_iter(),
+                goal_source.into_iter(),
                 &mut scratch.from_goal,
                 &mut scratch.queue,
             );
+
             let from_home = &scratch.from_home;
             let from_enemy = &scratch.from_enemy;
             let from_goal = &scratch.from_goal;
+            let fog_gen_prior = &scratch.fog_gen_prior;
+            let enemy_radius = enemy_total_land.sqrt().max(2.0);
+            let unseen_density = (enemy_total_land / unseen_fog.max(1) as f32).clamp(0.0, 1.0);
+            let nearest_enemy_home = (0..size)
+                .filter(|&t| self.is_enemy(t) && from_home[t] < FAR)
+                .map(|t| from_home[t])
+                .min()
+                .unwrap_or(FAR);
+            let home_under_pressure = nearest_enemy_home <= 7;
+
             let near = |distance: u16| {
                 if distance == FAR {
                     0.0
@@ -293,14 +412,22 @@ impl Observer {
             };
             let flag = |condition: bool| f32::from(u8::from(condition));
             let is_end = |attack: Option<Attack>, tile| attack.is_some_and(|step| step.end == tile);
+
             for tile in 0..size {
                 let slot = self.frame.slot(tile);
                 let start = slot / CELLS * INPUTS + slot % CELLS * CHANNELS;
                 let cell = &mut inputs[start..start + CHANNELS];
                 let terrain = self.terrain[tile];
                 let is_visible = self.is_visible[tile];
-                let army = self.armies[tile] as f32;
+                let army_i = self.armies[tile];
+                let army = army_i as f32;
+                let mine = self.is_mine(tile);
+                let enemy = self.is_enemy(tile);
+
+                // 0..12: Spatial & Terrain
                 cell[0] = 1.0;
+                cell[1] = flag(mine);
+                cell[2] = flag(enemy && is_visible);
                 cell[3] = flag(is_visible && terrain == Terrain::Empty);
                 cell[4] = flag(!is_visible);
                 cell[5] = flag(!self.is_seen[tile]);
@@ -309,38 +436,131 @@ impl Observer {
                 cell[8] = flag(self.is_city[tile]);
                 cell[9] = flag(self.home == tile);
                 cell[10] = flag(self.enemy_home == Some(tile));
-                if self.is_mine(tile) {
-                    cell[1] = 1.0;
-                    cell[11] = logarithm(army) / 5.0;
-                    cell[12] = (army / 50.0).min(10.0);
-                    cell[13] = flag(army > 1.0);
-                    cell[14] = (army / 8.0).min(1.0);
-                } else if self.is_enemy(tile) && is_visible {
-                    cell[2] = 1.0;
-                    cell[15] = logarithm(army) / 5.0;
-                    cell[16] = (army / 50.0).min(10.0);
-                    cell[17] = (army / 8.0).min(1.0);
-                } else if self.is_enemy(tile) {
-                    cell[19] = 1.0;
-                    cell[20] = logarithm(army) / 5.0;
+                cell[11] = flag(enemy && !is_visible);
+
+                // 12..23: Multi-scale unclamped army features (distinguishes > 2000 & > 10000)
+                if mine {
+                    cell[12] = logarithm(army) / 10.0;
+                    cell[13] = army / (army + 50.0);
+                    cell[14] = army / (army + 1000.0);
+                    cell[15] = (army / my_total_army).clamp(0.0, 1.0);
+                    cell[16] = flag(army_i > 1);
+                    cell[17] = flag(army_i > 2);
+                } else if enemy && is_visible {
+                    cell[18] = logarithm(army) / 10.0;
+                    cell[19] = army / (army + 1000.0);
+                    cell[20] = (army / enemy_total_army).clamp(0.0, 1.0);
+                } else if enemy {
+                    cell[21] = logarithm(army) / 10.0;
                 } else {
-                    cell[18] = army / 50.0;
+                    cell[22] = logarithm(army) / 6.0;
                 }
+
+                // 23..36: Memory, Fog Priors, Distances, History & Border Geometry
                 if self.is_seen[tile] {
-                    cell[21] = logarithm((self.turn - self.seen_at[tile]) as f32) / 6.0;
+                    cell[23] = logarithm((self.turn - self.seen_at[tile]) as f32) / 7.0;
                 }
-                cell[22] = flag(self.may_hide_general(tile));
-                cell[23] = flag(self.is_exposed[tile]);
-                cell[24] = near(from_home[tile]);
-                cell[25] = near(from_enemy[tile]);
-                cell[26] = near(from_goal[tile]);
-                cell[27] = flag(self.moves[0].is_some_and(|step| step.start == tile));
-                cell[28] = flag(is_end(self.moves[0], tile));
-                cell[29] = flag(is_end(self.moves[1], tile));
-                let change = logarithm(self.changes[tile] as f32) / 5.0;
-                cell[if self.is_mine(tile) { 31 } else { 30 }] = change;
+                cell[24] = flag(self.may_hide_general(tile));
+                cell[25] = (fog_gen_prior[tile] * 20.0).min(1.0);
+                cell[26] = if enemy && is_visible {
+                    1.0
+                } else if enemy {
+                    0.85
+                } else if terrain == Terrain::Fog {
+                    let d_e = from_enemy[tile];
+                    if d_e < FAR {
+                        (-f32::from(d_e) / enemy_radius).exp()
+                    } else if grid.distance(tile, self.home) >= 6 {
+                        unseen_density
+                    } else {
+                        0.2 * unseen_density
+                    }
+                } else {
+                    0.0
+                };
+                cell[27] = flag(self.is_exposed[tile]);
+                cell[28] = near(from_home[tile]);
+                cell[29] = near(from_enemy[tile]);
+                cell[30] = near(from_goal[tile]);
+                cell[31] = flag(self.moves[0].is_some_and(|step| step.start == tile));
+                cell[32] = flag(is_end(self.moves[0], tile));
+                cell[33] = flag(is_end(self.moves[1], tile));
+                cell[34] = logarithm(self.changes[tile] as f32) / 8.0;
+                let (r, c) = grid.position(tile);
+                let border_dist = r.min(grid.height - 1 - r).min(c).min(grid.width - 1 - c);
+                cell[35] = (border_dist as f32 / 12.0).min(1.0);
+
+                // 36..52: Frame-aligned Directional Edges & Full/Half Action Outcomes (4 * 4)
+                let around = self.frame.around(tile);
+                for (dir, neighbor) in around.into_iter().enumerate() {
+                    let base = 36 + dir * 4;
+                    let Some(next) = neighbor else {
+                        continue;
+                    };
+                    let next_terrain = self.terrain[next];
+                    if matches!(next_terrain, Terrain::Mountain | Terrain::FogObstacle) {
+                        continue;
+                    }
+                    let next_mine = self.is_mine(next);
+                    let next_enemy = self.is_enemy(next);
+                    let next_vis = self.is_visible[next];
+                    let est_def = if next_mine {
+                        0
+                    } else if next_vis || next_enemy {
+                        self.armies[next].max(0)
+                    } else {
+                        0
+                    };
+
+                    // Edge type / threat
+                    if mine && army_i > 1 {
+                        cell[base] = if next_mine { 0.5 } else { 1.0 };
+                        // Full-move outcome (unclamped log-scale handles > 2000)
+                        let full_move = army_i - 1;
+                        cell[base + 1] = if next_mine {
+                            logarithm((full_move + self.armies[next]) as f32) / 10.0
+                        } else {
+                            logarithm((full_move - est_def) as f32) / 10.0
+                        };
+                        // Half-move outcome
+                        if army_i > 2 {
+                            let half_move = army_i / 2;
+                            cell[base + 2] = if next_mine {
+                                logarithm((half_move + self.armies[next]) as f32) / 10.0
+                            } else {
+                                logarithm((half_move - est_def) as f32) / 10.0
+                            };
+                        }
+                    } else if next_enemy && next_vis && self.armies[next] - 1 > army_i {
+                        cell[base] = -1.0;
+                    } else {
+                        cell[base] = 0.25;
+                    }
+
+                    // Target priority / home risk along this direction
+                    cell[base + 3] = if self.enemy_home == Some(next) {
+                        1.0
+                    } else if next_enemy && self.is_city[next] {
+                        0.8
+                    } else if next_enemy && next_vis {
+                        0.55
+                    } else if next_enemy {
+                        0.35
+                    } else if self.is_city[next] && !next_mine {
+                        0.3
+                    } else if !next_mine {
+                        0.15
+                    } else if tile == self.home && home_under_pressure {
+                        -0.5
+                    } else if next == self.home && home_under_pressure {
+                        0.6
+                    } else {
+                        0.0
+                    };
+                }
             }
         });
+
         let globals = self.globals();
         for token in inputs.as_chunks_mut::<INPUTS>().0 {
             token[CELLS * CHANNELS..].copy_from_slice(&globals);
@@ -349,50 +569,67 @@ impl Observer {
 
     #[expect(
         clippy::cast_precision_loss,
-        reason = "armies and turns are small enough for f32"
+        reason = "armies and turns fit cleanly in f32"
     )]
     fn globals(&self) -> [f32; GLOBALS] {
         let phase = (self.turn % 50) as f32 / 50.0;
-        let (army, land) = (self.score.0 as f32, self.score.1 as f32);
-        let past = |lag: usize| {
-            let index = lag.min(self.enemy_scores.len().saturating_sub(1));
-            let (army, land) = self.enemy_scores.get(index).copied().unwrap_or((1, 1));
+        let past = |history: &VecDeque<(i64, u32)>, lag: usize| {
+            let index = lag.min(history.len().saturating_sub(1));
+            let (army, land) = history.get(index).copied().unwrap_or((1, 1));
             (army as f32, land as f32)
         };
-        let (enemy_army, enemy_land) = past(0);
-        let known = (0..self.armies.len()).filter(|&tile| self.is_enemy(tile));
+        let (my_army, my_land) = past(&self.my_scores, 0);
+        let (enemy_army, enemy_land) = past(&self.enemy_scores, 0);
+        let my_cities = (0..self.armies.len())
+            .filter(|&tile| self.is_city[tile] && self.is_mine(tile))
+            .count() as f32;
+        let known_enemy = (0..self.armies.len())
+            .filter(|&tile| self.is_enemy(tile))
+            .count() as f32;
         let grid = self.frame.grid();
+        let last_half = self.moves[0].is_some_and(|step| step.half);
+
         let mut globals = [0.0; GLOBALS];
-        globals[..17].copy_from_slice(&[
+        globals[..24].copy_from_slice(&[
             (self.turn as f32 / 500.0).min(4.0),
             phase,
             (self.turn % 2) as f32,
             (TAU * phase).sin(),
             (TAU * phase).cos(),
-            logarithm(self.turn as f32) / 7.0,
-            logarithm(army) / 7.0,
-            logarithm(enemy_army) / 7.0,
-            land / 200.0,
-            enemy_land / 200.0,
-            logarithm(army) - logarithm(enemy_army),
-            logarithm(land) - logarithm(enemy_land),
-            ((army - enemy_army) / 200.0).clamp(-5.0, 5.0),
-            (land - enemy_land) / 50.0,
+            logarithm(self.turn as f32) / 8.0,
+            logarithm(my_army) / 10.0,
+            logarithm(enemy_army) / 10.0,
+            my_army / (my_army + 2000.0),
+            enemy_army / (enemy_army + 2000.0),
+            logarithm(my_land) / 7.0,
+            logarithm(enemy_land) / 7.0,
+            logarithm(my_army) - logarithm(enemy_army),
+            logarithm(my_land) - logarithm(enemy_land),
+            logarithm(my_army - enemy_army) / 10.0,
+            logarithm(my_land - enemy_land) / 6.0,
+            (my_cities / 10.0).min(3.0),
+            (self.inferred_enemy_cities / 10.0).min(3.0),
+            (known_enemy / enemy_land.max(1.0)).clamp(0.0, 1.0),
+            f32::from(u8::from(self.enemy_home.is_some())),
+            f32::from(u8::from(self.last_was_pass)),
+            f32::from(u8::from(last_half)),
             grid.width.min(grid.height) as f32 / 24.0,
             grid.width.max(grid.height) as f32 / 24.0,
-            f32::from(u8::from(self.enemy_home.is_some())),
         ]);
         for (index, lag) in LAGS.into_iter().enumerate() {
-            let (past_army, past_land) = past(lag);
-            globals[17 + index] = ((enemy_army - past_army) / 50.0).clamp(-10.0, 10.0);
-            globals[24 + index] = (enemy_land - past_land) / 25.0;
+            let (past_enemy_army, past_enemy_land) = past(&self.enemy_scores, lag);
+            let (past_my_army, past_my_land) = past(&self.my_scores, lag);
+            let base = 24 + index * 4;
+            globals[base] = logarithm(enemy_army - past_enemy_army) / 8.0;
+            globals[base + 1] = logarithm(enemy_land - past_enemy_land) / 5.0;
+            globals[base + 2] = logarithm(my_army - past_my_army) / 8.0;
+            globals[base + 3] = logarithm(my_land - past_my_land) / 5.0;
         }
-        globals[31] = known.count() as f32 / enemy_land.max(1.0);
         globals
     }
 }
 
-/// Shrinks large numbers and keeps their sign.
+/// Shrinks large numbers smoothly without clamping, preserving sign.
 fn logarithm(number: f32) -> f32 {
     number.abs().ln_1p().copysign(number)
 }
@@ -402,6 +639,7 @@ mod tests {
     use shuai_sim::prelude::*;
 
     use super::*;
+    use crate::TOKENS;
 
     /// What a player reads must not depend on anything that the fog hides.
     #[test]
@@ -422,25 +660,112 @@ mod tests {
     }
 
     #[test]
-    fn public_scores_distinguish_large_armies_and_land_under_fog() {
+    fn public_scores_and_tile_armies_distinguish_above_2000() {
         let setup = random_map(&[1, 2], 3);
         let game = Game::new(&setup).unwrap();
-        let encode = |army, land| {
+        let home = setup.generals[0];
+        let encode = |tile_army: i32, enemy_army: i64, enemy_land: u32| {
             let mut view = game.view(0, false);
+            view.armies[home] = tile_army;
             let enemy = view.scores.iter_mut().find(|s| s.player == 1).unwrap();
-            enemy.army = army;
-            enemy.land = land;
+            enemy.army = enemy_army;
+            enemy.land = enemy_land;
             let observer = Observer::new(&view, Frame::new(setup.grid).unwrap()).unwrap();
             let mut inputs = vec![0.0; TOKENS * INPUTS];
             observer.encode(&mut inputs);
             assert!(inputs.iter().all(|x| x.is_finite()));
             inputs
         };
-        let scores = [50, 1_000, 2_000, 4_000].map(|army| encode(army, 20));
-        for pair in scores.windows(2) {
+        let by_score = [50, 1_000, 2_000, 2_500, 4_000, 10_000].map(|a| encode(10, a, 20));
+        for pair in by_score.windows(2) {
             assert_ne!(pair[0], pair[1]);
         }
-        assert_ne!(encode(4_000, 21), scores[3]);
+        let by_tile = [500, 2_000, 2_500, 5_000, 12_000].map(|a| encode(a, 500, 20));
+        for pair in by_tile.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+        assert_ne!(encode(10, 4_000, 21), by_score[4]);
+    }
+
+    #[test]
+    fn directional_edges_encode_full_and_half_outcomes() {
+        let setup: Setup = "A . B".parse().unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..20 {
+            game.tick();
+        }
+        let mut view = game.view(0, false);
+        view.armies[0] = 10;
+        view.armies[1] = 6;
+        view.terrain[1] = Terrain::Player(1);
+        let frame = Frame::new(view.grid).unwrap();
+        let observer = Observer::new(&view, frame.clone()).unwrap();
+        let mut inputs = vec![0.0; frame.tokens() * INPUTS];
+        observer.encode(&mut inputs);
+
+        let slot = frame.slot(0);
+        let start = slot / CELLS * INPUTS + slot % CELLS * CHANNELS;
+        let cell = &inputs[start..start + CHANNELS];
+        // Direction 3 is right (tile 0 -> tile 1): full move (9 vs 6 -> +3), half move (5 vs 6 -> -1).
+        let right = 36 + 3 * 4;
+        assert!(cell[right] > 0.5);
+        assert!(cell[right + 1] > 0.0, "full move captures");
+        assert!(cell[right + 2] < 0.0, "half move does not capture");
+        // Direction 2 is left (off board): all zeros.
+        let left = 36 + 2 * 4;
+        assert_eq!(&cell[left..left + 4], &[0.0; 4]);
+    }
+
+    #[test]
+    fn observer_infers_enemy_city_count_from_even_turn_score_growth() {
+        let setup: Setup = "A . . . . . . . . . B".parse().unwrap();
+        let game = Game::new(&setup).unwrap();
+        let mut view = game.view(0, false);
+        let frame = Frame::new(view.grid).unwrap();
+        let mut observer = Observer::new(&view, frame).unwrap();
+        for turn in 1..=20 {
+            view.turn = turn;
+            if turn % 2 == 0 {
+                // Simulate opponent owning general + 2 hidden cities (+3 army/even turn).
+                for score in &mut view.scores {
+                    if score.player == 1 {
+                        score.army += 3;
+                    }
+                }
+            }
+            observer.update(&view);
+        }
+        assert!(
+            observer.inferred_enemy_cities() > 1.8 && observer.inferred_enemy_cities() < 2.2,
+            "inferred={}",
+            observer.inferred_enemy_cities()
+        );
+    }
+
+    #[test]
+    fn observer_encodes_32x32_and_50x50_maps() {
+        for side in [32, 50] {
+            let grid = Grid {
+                width: side,
+                height: side,
+            };
+            let setup = Setup {
+                grid,
+                generals: vec![0, grid.size() - 1],
+                teams: vec![1, 2],
+                mountains: vec![side + 2],
+                cities: vec![],
+                neutrals: vec![],
+                speed: 1.0,
+            };
+            let game = Game::new(&setup).unwrap();
+            let view = game.view(0, false);
+            let frame = Frame::new(grid).unwrap();
+            let observer = Observer::new(&view, frame.clone()).unwrap();
+            let mut inputs = vec![0.0; frame.tokens() * INPUTS];
+            observer.encode(&mut inputs);
+            assert!(inputs.iter().all(|x| x.is_finite()));
+        }
     }
 
     #[test]

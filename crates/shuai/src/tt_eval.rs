@@ -13,16 +13,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use memmap2::MmapMut;
 use miette::{IntoDiagnostic, Result, miette};
-use shuai_net::{Evaluator, INPUTS, OUTPUTS, TOKENS};
+use shuai_net::{Evaluator, INPUTS, Network, OUTPUTS, TOKENS};
 
-const MAX_BATCH: usize = 4;
+const MAX_BATCH: usize = 16;
 const BOARD_INPUTS: usize = TOKENS * INPUTS;
 const BOARD_OUTPUTS: usize = TOKENS * OUTPUTS;
 static INSTANCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Evaluates [`shuai_net::Shuai`] positions on a Tenstorrent card over shared memory.
+///
+/// Maps up to `24x24` run on the fast traced single-chip TT path (up to 16 boards/batch).
+/// Larger dynamic grids (`32x32`, `50x50+`) fall back cleanly to the bundled CPU [`Network`].
 pub struct TtEvaluator {
     inner: Mutex<TtClient>,
+    fallback: Network,
     model_path: PathBuf,
 }
 
@@ -132,8 +136,11 @@ impl TtEvaluator {
             in_bytes,
         };
         client.wait_for("ready")?;
+        let fallback =
+            Network::decode(&std::fs::read(model_path).into_diagnostic()?).into_diagnostic()?;
         Ok(Self {
             inner: Mutex::new(client),
+            fallback,
             model_path: model_path.to_path_buf(),
         })
     }
@@ -159,6 +166,19 @@ impl Evaluator for TtEvaluator {
             out.extend_from_slice(result);
         }
         out
+    }
+    fn forward_grid_batch(
+        &self,
+        inputs: &[f32],
+        count: usize,
+        token_rows: usize,
+        token_cols: usize,
+    ) -> Vec<f32> {
+        if token_rows == 8 && token_cols == 8 {
+            return self.forward_batch(inputs, count);
+        }
+        self.fallback
+            .forward_grid_batch(inputs, count, token_rows, token_cols)
     }
 }
 

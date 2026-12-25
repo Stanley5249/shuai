@@ -36,12 +36,61 @@ use std::time::Duration;
 use fastrand::Rng;
 use shuai_net::{Network, Shape};
 
-const SHAPE: Shape = Shape {
+const BASELINE_SHAPE: Shape = Shape {
     width: 256,
     layers: 6,
     heads: 8,
     hidden: 768,
 };
+
+fn configured_shape() -> Result<Shape, Box<dyn Error>> {
+    let Ok(spec) = std::env::var("SHUAI_SHAPE") else {
+        return Ok(BASELINE_SHAPE);
+    };
+    let shape = match spec.as_str() {
+        "baseline" | "base" => BASELINE_SHAPE,
+        "medium" | "med" => Shape {
+            width: 192,
+            layers: 4,
+            heads: 6,
+            hidden: 576,
+        },
+        "small" => Shape {
+            width: 128,
+            layers: 6,
+            heads: 4,
+            hidden: 384,
+        },
+        "tiny" => Shape {
+            width: 128,
+            layers: 4,
+            heads: 4,
+            hidden: 384,
+        },
+        custom => {
+            let nums: Result<Vec<usize>, _> = custom.split(',').map(str::parse).collect();
+            let nums = nums?;
+            let [width, layers, heads, hidden] = nums.as_slice() else {
+                return Err("SHUAI_SHAPE must be baseline|medium|small|tiny or W,L,H,D".into());
+            };
+            Shape {
+                width: *width,
+                layers: *layers,
+                heads: *heads,
+                hidden: *hidden,
+            }
+        }
+    };
+    if !shape.width.is_multiple_of(32)
+        || !shape.hidden.is_multiple_of(32)
+        || shape.width != shape.heads * 32
+    {
+        return Err(
+            "TT shapes require width == heads * 32 and width, hidden multiples of 32".into(),
+        );
+    }
+    Ok(shape)
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -63,7 +112,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["imitate", folder, output, rest @ ..] => {
             let first = match rest.get(1) {
                 Some(path) => load(path)?,
-                None => Network::random(SHAPE, &mut Rng::with_seed(0)),
+                None => Network::random(configured_shape()?, &mut Rng::with_seed(0)),
             };
             let first = (first.shape(), first.weights().to_vec());
             let time = minutes(rest.first())?;
@@ -71,7 +120,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         ["self-play", seed, output, rounds] => {
             let mut rng = Rng::with_seed(seed.parse()?);
-            let first = Network::random(SHAPE, &mut rng);
+            let shape = configured_shape()?;
+            let first = Network::random(shape, &mut rng);
             practice::practice(
                 &python,
                 &first,

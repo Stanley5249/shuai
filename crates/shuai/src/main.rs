@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
-use shuai_net::{Evaluator, Network, Shuai};
+use shuai_net::{Evaluator, Network, SearchConfig, Shuai};
+use shuai_sim::prelude::{Attack, Bot, View};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt::format::FmtSpan};
 use url::Url;
@@ -12,6 +14,29 @@ const LIVE_ENDPOINT: &str = "https://ws.generals.io";
 /// The official server that lets bots play the ladder.
 const BOT_ENDPOINT: &str = "https://botws.generals.io";
 const DEFAULT_NETWORK: &str = "networks/shuai.safetensors";
+/// Default per-turn wall-clock search budget inside the 500 ms tick, leaving >= 260 ms margin.
+const DEFAULT_SEARCH_MS: u64 = 240;
+
+struct TimedShuai {
+    inner: Shuai,
+    budget: Duration,
+}
+
+impl Bot for TimedShuai {
+    fn decide(&mut self, view: &View) -> Option<Attack> {
+        let deadline = Instant::now() + self.budget;
+        self.inner
+            .decide_with_deadline(view, &|| Instant::now() >= deadline)
+    }
+
+    fn replay(&mut self, view: &View, played: Option<Attack>) {
+        self.inner.replay(view, played);
+    }
+
+    fn watch(&mut self, view: &View, played: Option<Attack>) {
+        self.inner.watch(view, played);
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -66,6 +91,7 @@ async fn main() -> Result<()> {
             ));
         }
     };
+    let (search_config, search_budget) = parse_search_env(evaluator.is_some())?;
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
 
@@ -78,13 +104,57 @@ async fn main() -> Result<()> {
     }
     session
         .run(async |context: MatchContext<'_>| {
-            let mut bot = build(Arc::clone(&network));
+            let mut bot = build(Arc::clone(&network)).with_search_config(search_config);
             if let Some(eval) = &evaluator {
                 bot = bot.with_evaluator(Arc::clone(eval));
             }
-            play_whole_match(context, Box::new(bot)).await
+            play_whole_match(
+                context,
+                Box::new(TimedShuai {
+                    inner: bot,
+                    budget: search_budget,
+                }),
+            )
+            .await
         })
         .await
+}
+
+fn parse_search_env(using_tt: bool) -> Result<(SearchConfig, Duration)> {
+    let mut cfg = SearchConfig::default();
+    if using_tt {
+        cfg.simulations = 192;
+        cfg.batch_size = 16;
+    }
+    if let Ok(raw) = std::env::var("SHUAI_SEARCH_SIMS") {
+        cfg.simulations = raw
+            .parse()
+            .into_diagnostic()
+            .wrap_err("SHUAI_SEARCH_SIMS must be a non-negative integer")?;
+    }
+    if let Ok(raw) = std::env::var("SHUAI_SEARCH_BATCH") {
+        cfg.batch_size = raw
+            .parse::<usize>()
+            .into_diagnostic()
+            .wrap_err("SHUAI_SEARCH_BATCH must be a positive integer")?
+            .max(1);
+    }
+    if let Ok(raw) = std::env::var("SHUAI_SEARCH_STATIC") {
+        cfg.static_eval_weight = raw
+            .parse::<f32>()
+            .into_diagnostic()
+            .wrap_err("SHUAI_SEARCH_STATIC must be a float in [0, 1]")?
+            .clamp(0.0, 1.0);
+    }
+    let ms = match std::env::var("SHUAI_SEARCH_MS") {
+        Ok(raw) => raw
+            .parse::<u64>()
+            .into_diagnostic()
+            .wrap_err("SHUAI_SEARCH_MS must be milliseconds")?,
+        Err(std::env::VarError::NotPresent) => DEFAULT_SEARCH_MS,
+        Err(err) => return Err(err).into_diagnostic(),
+    };
+    Ok((cfg, Duration::from_millis(ms)))
 }
 
 fn load_network() -> Result<(Arc<Network>, PathBuf)> {

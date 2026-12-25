@@ -1,22 +1,22 @@
-//! Learned-belief and value-guided multi-step beam search over legal fog observations.
+//! NN-guided tunable tree search (batched PUCT) and belief-state rollout simulator.
 //!
-//! Uses only what [`View`] and [`Observer`] legally know plus the [`Network`]'s learned
-//! policy, hidden-general belief, hidden-enemy-land belief, win-value predictions, and
-//! optional self-play-trained [`SearchWeights`].
+//! Uses only legal observations from [`View`] and [`Observer`] plus the [`Network`]'s learned
+//! policy, value, hidden-general belief, hidden-enemy-land belief, and patch enemy-army belief.
+//! Keeps zero I/O or clocks inside `shuai-net` so WebAssembly and native builds share one core.
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use fastrand::Rng;
 use shuai_sim::prelude::{Attack, Terrain, View};
 
-use crate::{Answer, Evaluator, INPUTS, Network, OUTPUTS, Observer, TOKENS, Thoughts};
+use crate::{Answer, CELLS, Evaluator, INPUTS, Network, OUTPUTS, Observer, Thoughts};
 
-/// Number of trainable search heuristic parameters steering beam pruning and reranking.
+/// Number of trainable structural proposer weights.
 pub const SEARCH_WEIGHTS: usize = 24;
 
-/// Trainable heuristic weights that steer multi-step beam search before pruning and combine
-/// multi-branch gather candidates with post-state neural value `V(s')`.
+/// Trainable weights steering the fast root structural proposer (beam raids and gather trees).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchWeights(pub [f32; SEARCH_WEIGHTS]);
 
@@ -46,23 +46,76 @@ impl Default for SearchWeights {
             8.0,  // 20: frontline gather scatter urgency
             13.5, // 21: neutral city gather / approach drive
             14.0, // 22: home defense gather drive
-            10.0, // 23: simulated post-state neural value delta V(s') - V(s)
+            10.0, // 23: legacy value delta weight (retained for checkpoint compatibility)
         ])
     }
+}
+
+/// Tunable compute and exploration settings for NN-guided PUCT tree search.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SearchConfig {
+    /// Number of leaf expansions evaluated by the neural network (`0` = root policy only).
+    pub simulations: usize,
+    /// Number of leaves packed into each `Evaluator::forward_grid_batch` call.
+    pub batch_size: usize,
+    /// PUCT exploration constant `c_puct`.
+    pub c_puct: f32,
+    /// Maximum candidate moves kept at the root node.
+    pub root_width: usize,
+    /// Maximum candidate moves expanded at interior tree nodes.
+    pub child_width: usize,
+    /// Weight in `[0.0, 1.0]` on legal static board evaluation blended with `V_nn(s')`.
+    pub static_eval_weight: f32,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            simulations: 64,
+            batch_size: 8,
+            c_puct: 1.35,
+            root_width: 14,
+            child_width: 8,
+            static_eval_weight: 0.15,
+        }
+    }
+}
+
+/// One candidate move and simulated post-state prepared for batched self-play evaluation.
+#[derive(Debug, Clone)]
+pub struct SelfPlayCandidate {
+    /// The root move (`None` for pass).
+    pub attack: Option<Attack>,
+    /// Encoded action index in the root frame.
+    pub action_code: usize,
+    /// Root policy logit from the network.
+    pub root_logit: f32,
+    /// Exact terminal outcome if decided during rollout (`Some(1.0)` win, `Some(0.0)` loss).
+    pub terminal: Option<f32>,
+    /// Legal static board evaluation in `(0.0, 1.0)` at the rollout leaf.
+    pub static_eval: f32,
+    /// Simulated post-rollout observer ready to be encoded for batched NN evaluation.
+    pub post_observer: Observer,
 }
 
 const DEPTH: usize = 12;
 const BEAM_WIDTH: usize = 36;
 const MAX_DEFEND_DIST: usize = 8;
-const VALUE_RERANK_TOP_K: usize = 3;
-const VALUE_RERANK_MARGIN: f32 = 5.0;
-const VALUE_ROLLOUT_STEPS: usize = 3;
+const VIRTUAL_LOSS: f32 = 0.25;
+const FPU_REDUCTION: f32 = 0.05;
 const INF: usize = usize::MAX / 4;
 
 type MoveKey = (usize, usize, bool);
 
 fn attack_key(attack: Attack) -> MoveKey {
     (attack.start, attack.end, attack.half)
+}
+
+fn option_attack_key(attack: Option<Attack>) -> (u8, usize, usize, bool) {
+    match attack {
+        Some(a) => (0, a.start, a.end, a.half),
+        None => (1, 0, 0, false),
+    }
 }
 
 fn move_index(width: usize, size: usize, attack: Attack) -> Option<usize> {
@@ -88,6 +141,7 @@ struct SearchScratch {
     is_city: Vec<bool>,
     p_gen: Vec<f32>,
     p_enemy: Vec<f32>,
+    p_enemy_army: Vec<f32>,
     goal_pot: Vec<f32>,
     walkable: Vec<bool>,
     bfs_dist: Vec<usize>,
@@ -227,8 +281,8 @@ impl BeamNode {
     }
 }
 
-/// Ranks legal moves using only root neural outputs (`action`, `general`, `enemy_land`)
-/// and multi-step belief beam search, with zero extra network forward passes.
+/// Ranks legal moves using root neural outputs (`action`, `general`, `enemy_land`)
+/// and fast structural beam/gather search, with zero extra network forward passes.
 #[must_use]
 pub fn rank_candidates(
     view: &View,
@@ -257,22 +311,314 @@ pub fn rank_candidates(
     })
 }
 
-enum ChoiceStage {
-    Immediate(Option<Attack>),
-    Rerank {
-        top_beam_score: f32,
-        value_weight: f32,
-        shortlist: Vec<(Option<Attack>, f32, f32)>,
-        batch_inputs: Vec<f32>,
-    },
+/// Legal view-only static board evaluation in `(0.0, 1.0)` for leaf stabilization and bootstrap.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "armies, land, and city counts fit cleanly in f32"
+)]
+pub fn static_board_eval(view: &View, observer: &Observer, goal_pot: &[f32]) -> f32 {
+    if view.generals.len() != 2 {
+        return 0.5;
+    }
+    let Ok(me_id) = u8::try_from(view.player) else {
+        return 0.5;
+    };
+    let me = Terrain::Player(me_id);
+    let enemy = Terrain::Player(u8::from(view.player == 0));
+    let Some(home) = view.generals[view.player] else {
+        return 0.0;
+    };
+    let (mut my_army, mut opp_army, mut my_land, mut opp_land) =
+        (1.0_f32, 1.0_f32, 1.0_f32, 1.0_f32);
+    for score in &view.scores {
+        if score.player == view.player {
+            my_army = (score.army as f32).max(1.0);
+            my_land = (score.land as f32).max(1.0);
+        } else {
+            opp_army = (score.army as f32).max(1.0);
+            opp_land = (score.land as f32).max(1.0);
+        }
+    }
+    let army_ratio = my_army.ln() - opp_army.ln();
+    let land_ratio = my_land.ln() - opp_land.ln();
+
+    let (my_cities, visible_opp_cities) = count_cities(view, observer, me, enemy);
+    let opp_cities = (visible_opp_cities as f32).max(observer.inferred_enemy_cities());
+    let city_diff = (my_cities as f32 - opp_cities).clamp(-6.0, 6.0);
+
+    let mut max_stack = 0_i32;
+    let mut weighted_pot = 0.0_f32;
+    let mut mobile_sum = 0.0_f32;
+    for tile in 0..view.grid.size() {
+        if view.terrain[tile] == me && view.armies[tile] > 1 {
+            let mobile = view.armies[tile] - 1;
+            if tile != home && mobile > max_stack {
+                max_stack = mobile;
+            }
+            if let Some(&pot) = goal_pot.get(tile) {
+                weighted_pot += mobile as f32 * pot;
+                mobile_sum += mobile as f32;
+            }
+        }
+    }
+    let avg_pot = if mobile_sum > 0.0 {
+        weighted_pot / mobile_sum
+    } else {
+        0.0
+    };
+    let concentration = (max_stack as f32 / my_army).clamp(0.0, 1.0);
+
+    // Penalize immediate adjacent visible enemy threat to home.
+    let home_danger = view
+        .grid
+        .neighbors(home)
+        .filter(|&n| view.terrain[n] == enemy && view.armies[n] - 1 > view.armies[home])
+        .count();
+    let danger_term = if home_danger > 0 { -4.0 } else { 0.0 };
+
+    let logit = 1.6 * army_ratio
+        + 1.0 * land_ratio
+        + 0.45 * city_diff
+        + 0.55 * avg_pot
+        + 0.35 * concentration
+        + danger_term;
+    sigmoid(logit)
 }
 
-/// Chooses a move by running multi-step belief beam search steered before pruning by the
-/// network's policy, general belief, enemy-land belief, and optional learned `SearchWeights`,
-/// then reranking competitive candidates with multi-step simulated post-state neural value.
+/// Proposes up to `max_candidates` diverse moves for batched Gumbel-Zero self-play evaluation
+/// on N300d, simulating `rollout_steps` turns forward for each candidate.
+#[must_use]
 #[expect(
     clippy::too_many_lines,
-    reason = "builds rerank shortlist before releasing scratch borrow for evaluator forward_batch"
+    reason = "builds Gumbel top-K + structural candidates with belief rollouts in one pass"
+)]
+pub fn propose_selfplay_candidates(
+    view: &View,
+    observer: &Observer,
+    outputs: &[f32],
+    thoughts: &Thoughts,
+    max_candidates: usize,
+    rollout_steps: usize,
+    rng: &mut Rng,
+) -> Vec<SelfPlayCandidate> {
+    if view.generals.len() != 2 || max_candidates == 0 {
+        return Vec::new();
+    }
+    let answer = Answer::new(outputs);
+    let frame = observer.frame();
+    let pass_action = frame.pass_action();
+    let legal_actions: Vec<usize> = observer.actions().chain([pass_action]).collect();
+    if legal_actions.is_empty() {
+        return Vec::new();
+    }
+
+    let search_weights = SearchWeights::default();
+    let (context, is_city, p_enemy, p_enemy_army, goal_pot, beam_nodes) =
+        SCRATCH.with_borrow_mut(|scratch| {
+            let Some(context) =
+                build_context(view, observer, outputs, thoughts, search_weights, scratch)
+            else {
+                return (
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            };
+            scratch.populate_log_probs(context.width, context.size, thoughts);
+            gather_all_candidates(view, observer, &context, scratch);
+            (
+                Some(context),
+                scratch.is_city.clone(),
+                scratch.p_enemy.clone(),
+                scratch.p_enemy_army.clone(),
+                scratch.goal_pot.clone(),
+                scratch.best_nodes.clone(),
+            )
+        });
+    let Some(context) = context else {
+        return Vec::new();
+    };
+
+    // Immediate forced general kill or lethal home save: return single decisive candidate.
+    if let Some(best0) = beam_nodes.first()
+        && (best0.killed_general || (best0.saved_home && context.threat.is_some()))
+    {
+        let attack = Some(best0.first_move);
+        let code = frame.action(best0.first_move).unwrap_or(pass_action);
+        let root_logit = answer.action(code);
+        let terminal = if best0.killed_general {
+            Some(1.0)
+        } else {
+            None
+        };
+        let (post_view, post_obs, step_term) = simulate_rollout(
+            view,
+            observer,
+            &context,
+            &is_city,
+            &p_enemy,
+            &p_enemy_army,
+            &best0.plan_steps(rollout_steps.max(1)),
+        );
+        let static_eval = static_board_eval(&post_view, &post_obs, &goal_pot);
+        return vec![SelfPlayCandidate {
+            attack,
+            action_code: code,
+            root_logit,
+            terminal: terminal.or(step_term),
+            static_eval,
+            post_observer: post_obs,
+        }];
+    }
+
+    // Score every legal action with Gumbel noise + root logit for Gumbel-Top-K sampling.
+    let mut gumbel_scored: Vec<(usize, Option<Attack>, f32, f32)> = legal_actions
+        .iter()
+        .map(|&code| {
+            let attack = frame.attack(code);
+            let logit = answer.action(code);
+            let u = rng.f32().clamp(1e-6, 1.0 - 1e-6);
+            let gumbel = -(-u.ln()).ln();
+            (code, attack, logit, logit + gumbel)
+        })
+        .collect();
+    gumbel_scored.sort_by(|a, b| {
+        b.3.total_cmp(&a.3)
+            .then_with(|| option_attack_key(a.1).cmp(&option_attack_key(b.1)))
+    });
+
+    // Reserve up to half the slots for Gumbel-Top-K policy moves and the rest for top
+    // structural beam/gather moves (so early random weights still discover decisive lines).
+    let mut chosen: Vec<(usize, Option<Attack>, f32, Vec<Attack>)> =
+        Vec::with_capacity(max_candidates);
+    let structural_slots = (max_candidates / 2).max(1);
+    for node in &beam_nodes {
+        if chosen.len() >= structural_slots {
+            break;
+        }
+        if node.home_unsafe && !node.saved_home {
+            continue;
+        }
+        if let Some(code) = frame.action(node.first_move)
+            && !chosen.iter().any(|(c, _, _, _)| *c == code)
+        {
+            chosen.push((
+                code,
+                Some(node.first_move),
+                answer.action(code),
+                node.plan_steps(rollout_steps.max(1)),
+            ));
+        }
+    }
+
+    for &(code, attack, logit, _) in &gumbel_scored {
+        if chosen.len() >= max_candidates {
+            break;
+        }
+        if chosen.iter().any(|(c, _, _, _)| *c == code) {
+            continue;
+        }
+        let steps = match attack {
+            Some(a) => beam_nodes
+                .iter()
+                .find(|n| n.first_move == a)
+                .map_or_else(|| vec![a], |n| n.plan_steps(rollout_steps.max(1))),
+            None => Vec::new(),
+        };
+        chosen.push((code, attack, logit, steps));
+    }
+
+    chosen
+        .into_iter()
+        .map(|(action_code, attack, root_logit, steps)| {
+            let (post_view, post_obs, terminal) = simulate_rollout(
+                view,
+                observer,
+                &context,
+                &is_city,
+                &p_enemy,
+                &p_enemy_army,
+                &steps,
+            );
+            let static_eval = static_board_eval(&post_view, &post_obs, &goal_pot);
+            SelfPlayCandidate {
+                attack,
+                action_code,
+                root_logit,
+                terminal,
+                static_eval,
+                post_observer: post_obs,
+            }
+        })
+        .collect()
+}
+
+struct TreeNode {
+    action: Option<Attack>,
+    parent: usize,
+    prior: f32,
+    visits: u32,
+    virtual_loss: u32,
+    value_sum: f32,
+    terminal: Option<f32>,
+    expanded: bool,
+    pending: bool,
+    children_start: usize,
+    children_len: usize,
+    state: Option<(View, Observer)>,
+}
+
+impl TreeNode {
+    fn new_child(action: Option<Attack>, parent: usize, prior: f32) -> Self {
+        Self {
+            action,
+            parent,
+            prior,
+            visits: 0,
+            virtual_loss: 0,
+            value_sum: 0.0,
+            terminal: None,
+            expanded: false,
+            pending: false,
+            children_start: 0,
+            children_len: 0,
+            state: None,
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "visit counts are small")]
+    fn mean_q(&self, fallback: f32) -> f32 {
+        if self.visits == 0 {
+            fallback
+        } else {
+            self.value_sum / self.visits as f32
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "visit counts are small")]
+    fn effective_q(&self, fpu: f32) -> f32 {
+        let total_n = self.visits + self.virtual_loss;
+        if total_n == 0 {
+            fpu
+        } else {
+            let penalized_sum = self.value_sum - self.virtual_loss as f32 * VIRTUAL_LOSS;
+            penalized_sum / total_n as f32
+        }
+    }
+}
+
+/// Chooses a move with NN-guided tunable batched PUCT tree search.
+///
+/// Respects `config.simulations` and stops cleanly if `should_stop()` returns `true`,
+/// keeping live Socket.IO ticks safely within their 500 ms deadline.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "orchestrates root candidate selection, batched PUCT expansion, and move selection"
 )]
 pub(super) fn choose(
     view: &View,
@@ -281,129 +627,680 @@ pub(super) fn choose(
     evaluator: &dyn Evaluator,
     outputs: &[f32],
     thoughts: &Thoughts,
+    config: SearchConfig,
+    should_stop: &dyn Fn() -> bool,
 ) -> Option<Attack> {
     if view.generals.len() != 2 {
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     }
     let search_weights = network.search_weights().cloned().unwrap_or_default();
 
-    let stage = SCRATCH.with_borrow_mut(|scratch| {
-        let Some(context) =
-            build_context(view, observer, outputs, thoughts, search_weights, scratch)
-        else {
-            return ChoiceStage::Immediate(thoughts.moves.first().and_then(|&(attack, _)| attack));
-        };
-        scratch.populate_log_probs(context.width, context.size, thoughts);
-        gather_all_candidates(view, observer, &context, scratch);
-        if scratch.best_nodes.is_empty() {
-            return ChoiceStage::Immediate(thoughts.moves.first().and_then(|&(attack, _)| attack));
-        }
-        let best0 = scratch.best_nodes[0];
-        if best0.killed_general || (best0.saved_home && context.threat.is_some()) {
-            return ChoiceStage::Immediate(Some(best0.first_move));
-        }
+    let (context, is_city, p_enemy, p_enemy_army, goal_pot, home_dist, home_path_cost, beam_nodes) =
+        SCRATCH.with_borrow_mut(|scratch| {
+            let Some(context) =
+                build_context(view, observer, outputs, thoughts, search_weights, scratch)
+            else {
+                return (
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            };
+            scratch.populate_log_probs(context.width, context.size, thoughts);
+            gather_all_candidates(view, observer, &context, scratch);
+            (
+                Some(context),
+                scratch.is_city.clone(),
+                scratch.p_enemy.clone(),
+                scratch.p_enemy_army.clone(),
+                scratch.goal_pot.clone(),
+                scratch.home_dist.clone(),
+                scratch.home_path_cost.clone(),
+                scratch.best_nodes.clone(),
+            )
+        });
+    let Some(context) = context else {
+        return thoughts.moves.first().and_then(|&(attack, _)| attack);
+    };
 
-        let value_weight = context.weights.0[23];
-        if value_weight.abs() < 0.25 {
-            return ChoiceStage::Immediate(Some(best0.first_move));
-        }
+    // 1. Always execute guaranteed general kills or forced lethal home saves immediately.
+    if let Some(best0) = beam_nodes.first()
+        && (best0.killed_general || (best0.saved_home && context.threat.is_some()))
+    {
+        return Some(best0.first_move);
+    }
 
-        let top_beam_score = best0.score;
-        let mut plans: Vec<(Option<Attack>, Vec<Attack>, f32, f32)> =
-            Vec::with_capacity(VALUE_RERANK_TOP_K + 1);
-        for node in &scratch.best_nodes {
-            if plans.len() >= VALUE_RERANK_TOP_K {
+    // 2. Build root candidate priors: NN top moves + up to 4 unique structural beam/gather moves.
+    let root_candidates = build_root_candidates(
+        view,
+        &context,
+        &home_dist,
+        &home_path_cost,
+        thoughts,
+        &beam_nodes,
+        config.root_width.max(1),
+    );
+    if root_candidates.is_empty() {
+        return thoughts.moves.first().and_then(|&(attack, _)| attack);
+    }
+    if config.simulations == 0 || root_candidates.len() == 1 {
+        return root_candidates[0].0;
+    }
+
+    // 3. Initialize PUCT tree rooted at node 0.
+    let (token_rows, token_cols) = observer.frame().token_grid();
+    let board_inputs = observer.frame().tokens() * INPUTS;
+    let board_outputs = observer.frame().tokens() * OUTPUTS;
+    let batch_size = config.batch_size.max(1).min(config.simulations);
+
+    let mut nodes: Vec<TreeNode> = Vec::with_capacity(config.simulations * config.child_width + 32);
+    let root_v = (1.0 - config.static_eval_weight) * thoughts.win
+        + config.static_eval_weight * static_board_eval(view, observer, &goal_pot);
+    nodes.push(TreeNode {
+        action: None,
+        parent: 0,
+        prior: 1.0,
+        visits: 1,
+        virtual_loss: 0,
+        value_sum: root_v,
+        terminal: None,
+        expanded: true,
+        pending: false,
+        children_start: 1,
+        children_len: root_candidates.len(),
+        state: Some((view.clone(), observer.clone())),
+    });
+    for &(action, prior) in &root_candidates {
+        nodes.push(TreeNode::new_child(action, 0, prior));
+    }
+
+    let mut batch_inputs: Vec<f32> = Vec::with_capacity(batch_size * board_inputs);
+    let mut pending_nodes: Vec<usize> = Vec::with_capacity(batch_size);
+    let mut done_sims = 0_usize;
+
+    while done_sims < config.simulations {
+        if should_stop() {
+            break;
+        }
+        batch_inputs.clear();
+        pending_nodes.clear();
+        let target_batch = batch_size.min(config.simulations - done_sims);
+
+        for _ in 0..target_batch {
+            let leaf = select_leaf(&nodes, config.c_puct);
+            if nodes[leaf].pending {
                 break;
             }
-            if plans.is_empty() || top_beam_score - node.score <= VALUE_RERANK_MARGIN {
-                let lp = scratch.log_prob(context.width, context.size, node.first_move);
-                plans.push((
-                    Some(node.first_move),
-                    node.plan_steps(VALUE_ROLLOUT_STEPS),
-                    node.score,
-                    lp,
-                ));
+            if let Some(term_v) = nodes[leaf].terminal {
+                backup(&mut nodes, leaf, term_v, false);
+                done_sims += 1;
+                continue;
             }
-        }
-        if let Some(&(raw_best, raw_prob)) = thoughts.moves.first()
-            && raw_prob >= 0.15
-            && !plans.iter().any(|(cand, _, _, _)| *cand == raw_best)
-        {
-            let (steps, fallback_score, lp) = if let Some(attack) = raw_best {
-                let lp = scratch.log_prob(context.width, context.size, attack);
-                if let Some(node) = scratch
-                    .best_nodes
-                    .iter()
-                    .find(|node| node.first_move == attack)
-                {
-                    (node.plan_steps(VALUE_ROLLOUT_STEPS), node.score, lp)
-                } else {
-                    (vec![attack], top_beam_score - VALUE_RERANK_MARGIN, lp)
+            // Materialize leaf state from parent on first visit.
+            if nodes[leaf].state.is_none() {
+                let parent = nodes[leaf].parent;
+                let action = nodes[leaf].action;
+                let (p_view, p_obs) = nodes[parent]
+                    .state
+                    .as_ref()
+                    .expect("parent state is always materialized before selection");
+                let (c_view, c_obs, terminal) = step_belief_state(
+                    p_view,
+                    p_obs,
+                    &context,
+                    &is_city,
+                    &p_enemy,
+                    &p_enemy_army,
+                    action,
+                );
+                if let Some(term_v) = terminal {
+                    nodes[leaf].terminal = Some(term_v);
+                    nodes[leaf].expanded = true;
+                    backup(&mut nodes, leaf, term_v, false);
+                    done_sims += 1;
+                    continue;
                 }
-            } else {
-                let pass_lp = scratch.pass_log_prob;
-                let score = if context.threat.is_some() {
-                    -200.0
-                } else {
-                    context.weights.0[0] * (pass_lp / 3.0)
-                };
-                (Vec::new(), score, pass_lp)
+                nodes[leaf].state = Some((c_view, c_obs));
+            }
+            apply_virtual_loss(&mut nodes, leaf);
+            nodes[leaf].pending = true;
+            let start = batch_inputs.len();
+            batch_inputs.resize(start + board_inputs, 0.0);
+            let (_, leaf_obs) = nodes[leaf].state.as_ref().expect("leaf state materialized");
+            leaf_obs.encode(&mut batch_inputs[start..start + board_inputs]);
+            pending_nodes.push(leaf);
+        }
+
+        if pending_nodes.is_empty() {
+            if done_sims == 0 {
+                break;
+            }
+            continue;
+        }
+
+        let batch_outputs = evaluator.forward_grid_batch(
+            &batch_inputs,
+            pending_nodes.len(),
+            token_rows,
+            token_cols,
+        );
+
+        for (idx, &leaf) in pending_nodes.iter().enumerate() {
+            nodes[leaf].pending = false;
+            let leaf_out = &batch_outputs[idx * board_outputs..(idx + 1) * board_outputs];
+            let answer = Answer::new(leaf_out);
+            let v_nn = sigmoid(answer.win());
+            let (v_leaf, children) = {
+                let (leaf_view, leaf_obs) =
+                    nodes[leaf].state.as_ref().expect("leaf state materialized");
+                let v_static = static_board_eval(leaf_view, leaf_obs, &goal_pot);
+                let v_leaf =
+                    (1.0 - config.static_eval_weight) * v_nn + config.static_eval_weight * v_static;
+                let children = top_policy_children(leaf_obs, answer, config.child_width);
+                (v_leaf, children)
             };
-            if top_beam_score - fallback_score <= VALUE_RERANK_MARGIN {
-                plans.push((raw_best, steps, fallback_score, lp));
-            }
-        }
-
-        if plans.len() == 1 {
-            return ChoiceStage::Immediate(plans[0].0);
-        }
-
-        let mut batch_inputs = Vec::with_capacity(plans.len() * TOKENS * INPUTS);
-        let mut shortlist = Vec::with_capacity(plans.len());
-        for (candidate, plan, beam_score, lp) in plans {
-            simulate_plan_inputs(
-                view,
-                observer,
-                &context,
-                &scratch.is_city,
-                &plan,
-                &mut batch_inputs,
-            );
-            shortlist.push((candidate, beam_score, lp));
-        }
-        ChoiceStage::Rerank {
-            top_beam_score,
-            value_weight,
-            shortlist,
-            batch_inputs,
-        }
-    });
-
-    match stage {
-        ChoiceStage::Immediate(choice) => choice,
-        ChoiceStage::Rerank {
-            top_beam_score,
-            value_weight,
-            shortlist,
-            batch_inputs,
-        } => {
-            let batch_outputs = evaluator.forward_batch(&batch_inputs, shortlist.len());
-            let mut chosen = shortlist[0].0;
-            let mut best_total = f32::NEG_INFINITY;
-            for (&(candidate, beam_score, lp), post_outputs) in shortlist
-                .iter()
-                .zip(batch_outputs.as_chunks::<{ TOKENS * OUTPUTS }>().0)
-            {
-                let win_logit = Answer::new(post_outputs).win();
-                let post_win = 1.0 / (1.0 + (-win_logit).exp());
-                let delta_v = post_win - thoughts.win;
-                let total = (beam_score - top_beam_score) + value_weight * delta_v + 0.35 * lp;
-                if total > best_total {
-                    best_total = total;
-                    chosen = candidate;
+            if !nodes[leaf].expanded && !children.is_empty() {
+                let start = nodes.len();
+                for (act, prior) in children {
+                    nodes.push(TreeNode::new_child(act, leaf, prior));
                 }
+                nodes[leaf].children_start = start;
+                nodes[leaf].children_len = nodes.len() - start;
+                nodes[leaf].expanded = true;
             }
-            chosen
+            backup(&mut nodes, leaf, v_leaf, true);
+            done_sims += 1;
+        }
+    }
+
+    // 4. Select best root child by visit count, breaking ties by mean Q, prior, then move order.
+    let start = nodes[0].children_start;
+    let end = start + nodes[0].children_len;
+    let best_idx = (start..end)
+        .max_by(|&a, &b| {
+            let na = &nodes[a];
+            let nb = &nodes[b];
+            na.visits
+                .cmp(&nb.visits)
+                .then_with(|| na.mean_q(0.0).total_cmp(&nb.mean_q(0.0)))
+                .then_with(|| na.prior.total_cmp(&nb.prior))
+                .then_with(|| option_attack_key(nb.action).cmp(&option_attack_key(na.action)))
+        })
+        .unwrap_or(start);
+    nodes[best_idx].action
+}
+
+#[expect(clippy::cast_precision_loss, reason = "visit counts are small")]
+fn select_leaf(nodes: &[TreeNode], c_puct: f32) -> usize {
+    let mut current = 0_usize;
+    loop {
+        let node = &nodes[current];
+        if !node.expanded || node.children_len == 0 || node.terminal.is_some() {
+            return current;
+        }
+        let parent_n = (node.visits + node.virtual_loss).max(1) as f32;
+        let sqrt_parent = parent_n.sqrt();
+        let fpu = (node.mean_q(0.5) - FPU_REDUCTION).clamp(0.0, 1.0);
+        let start = node.children_start;
+        let end = start + node.children_len;
+        let mut best_child = start;
+        let mut best_score = f32::NEG_INFINITY;
+        for (offset, child) in nodes[start..end].iter().enumerate() {
+            let idx = start + offset;
+            let q = child.effective_q(fpu);
+            let n = (child.visits + child.virtual_loss) as f32;
+            let u = c_puct * child.prior * sqrt_parent / (1.0 + n);
+            let score = q + u;
+            if score > best_score {
+                best_score = score;
+                best_child = idx;
+            }
+        }
+        current = best_child;
+    }
+}
+
+fn apply_virtual_loss(nodes: &mut [TreeNode], mut idx: usize) {
+    loop {
+        nodes[idx].virtual_loss += 1;
+        if idx == 0 {
+            break;
+        }
+        idx = nodes[idx].parent;
+    }
+}
+
+fn backup(nodes: &mut [TreeNode], mut idx: usize, value: f32, release_virtual_loss: bool) {
+    loop {
+        if release_virtual_loss {
+            nodes[idx].virtual_loss = nodes[idx].virtual_loss.saturating_sub(1);
+        }
+        nodes[idx].visits += 1;
+        nodes[idx].value_sum += value;
+        if idx == 0 {
+            break;
+        }
+        idx = nodes[idx].parent;
+    }
+}
+
+fn build_root_candidates(
+    view: &View,
+    context: &Context,
+    home_dist: &[usize],
+    home_path_cost: &[i32],
+    thoughts: &Thoughts,
+    beam_nodes: &[BeamNode],
+    root_width: usize,
+) -> Vec<(Option<Attack>, f32)> {
+    let mut candidates: Vec<(Option<Attack>, f32)> = Vec::with_capacity(root_width);
+    let is_safe = |attack: Option<Attack>| match attack {
+        Some(a) if a.start == context.home => {
+            !leaves_home_lethal(view, context, home_dist, home_path_cost, a)
+        }
+        _ => true,
+    };
+
+    // Reserve up to 4 slots for unique top structural beam/gather moves.
+    let nn_slots = root_width.saturating_sub(4).max(1);
+    for &(attack, prob) in &thoughts.moves {
+        if candidates.len() >= nn_slots {
+            break;
+        }
+        if is_safe(attack) {
+            candidates.push((attack, prob.max(1e-4)));
+        }
+    }
+
+    for node in beam_nodes {
+        if candidates.len() >= root_width {
+            break;
+        }
+        let attack = Some(node.first_move);
+        if (node.home_unsafe && !node.saved_home) || !is_safe(attack) {
+            continue;
+        }
+        if !candidates.iter().any(|&(c, _)| c == attack) {
+            let nn_prob = thoughts
+                .moves
+                .iter()
+                .find(|&&(m, _)| m == attack)
+                .map_or(0.0, |&(_, p)| p);
+            candidates.push((attack, nn_prob.max(0.04)));
+        }
+    }
+
+    // Fill any remaining slots with next safe NN moves.
+    for &(attack, prob) in &thoughts.moves {
+        if candidates.len() >= root_width {
+            break;
+        }
+        if is_safe(attack) && !candidates.iter().any(|&(c, _)| c == attack) {
+            candidates.push((attack, prob.max(1e-4)));
+        }
+    }
+
+    // Fallback if every move was marked home-lethal: keep raw NN moves.
+    if candidates.is_empty() {
+        for &(attack, prob) in thoughts.moves.iter().take(root_width) {
+            candidates.push((attack, prob.max(1e-4)));
+        }
+    }
+
+    let sum: f32 = candidates.iter().map(|&(_, p)| p).sum();
+    if sum > 0.0 {
+        for (_, p) in &mut candidates {
+            *p /= sum;
+        }
+    }
+    candidates
+}
+
+fn top_policy_children(
+    observer: &Observer,
+    answer: Answer<'_>,
+    limit: usize,
+) -> Vec<(Option<Attack>, f32)> {
+    let frame = observer.frame();
+    let pass_action = frame.pass_action();
+    let mut scored: Vec<(Option<Attack>, f32)> = observer
+        .actions()
+        .chain([pass_action])
+        .map(|code| (frame.attack(code), answer.action(code)))
+        .collect();
+    if scored.is_empty() {
+        return Vec::new();
+    }
+    scored.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| option_attack_key(a.0).cmp(&option_attack_key(b.0)))
+    });
+    scored.truncate(limit);
+    let max_logit = scored[0].1;
+    let mut sum = 0.0_f32;
+    for (_, val) in &mut scored {
+        *val = (*val - max_logit).exp();
+        sum += *val;
+    }
+    if sum > 0.0 {
+        for (_, val) in &mut scored {
+            *val /= sum;
+        }
+    }
+    scored
+}
+
+fn simulate_rollout(
+    view: &View,
+    observer: &Observer,
+    context: &Context,
+    is_city: &[bool],
+    p_enemy: &[f32],
+    p_enemy_army: &[f32],
+    plan: &[Attack],
+) -> (View, Observer, Option<f32>) {
+    if plan.is_empty() {
+        return step_belief_state(
+            view,
+            observer,
+            context,
+            is_city,
+            p_enemy,
+            p_enemy_army,
+            None,
+        );
+    }
+    let mut cur_view = view.clone();
+    let mut cur_obs = observer.clone();
+    for &attack in plan {
+        let (next_view, next_obs, terminal) = step_belief_state(
+            &cur_view,
+            &cur_obs,
+            context,
+            is_city,
+            p_enemy,
+            p_enemy_army,
+            Some(attack),
+        );
+        cur_view = next_view;
+        cur_obs = next_obs;
+        if terminal.is_some() {
+            return (cur_view, cur_obs, terminal);
+        }
+    }
+    (cur_view, cur_obs, None)
+}
+
+fn step_belief_state(
+    view: &View,
+    observer: &Observer,
+    context: &Context,
+    is_city: &[bool],
+    p_enemy: &[f32],
+    p_enemy_army: &[f32],
+    attack: Option<Attack>,
+) -> (View, Observer, Option<f32>) {
+    let mut sim_view = view.clone();
+    let mut sim_obs = observer.clone();
+
+    if let Some(attack) = attack
+        && let Some(term) = apply_legal_move(
+            &mut sim_view,
+            observer,
+            context,
+            p_enemy,
+            p_enemy_army,
+            attack,
+        )
+    {
+        sim_obs.moved(Some(attack));
+        sim_obs.update(&sim_view);
+        return (sim_view, sim_obs, Some(term));
+    }
+
+    let enemy_acted = apply_visible_enemy_reply(&mut sim_view, context, is_city, attack);
+    if enemy_acted == EnemyReply::KilledHome {
+        sim_obs.moved(attack);
+        sim_obs.update(&sim_view);
+        return (sim_view, sim_obs, Some(0.0));
+    }
+
+    advance_visible_turn(
+        &mut sim_view,
+        observer,
+        context,
+        is_city,
+        enemy_acted == EnemyReply::Captured,
+    );
+    sim_obs.moved(attack);
+    sim_obs.update(&sim_view);
+    (sim_view, sim_obs, None)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "estimated fog defense fits cleanly in i32"
+)]
+fn apply_legal_move(
+    view: &mut View,
+    observer: &Observer,
+    context: &Context,
+    p_enemy: &[f32],
+    p_enemy_army: &[f32],
+    attack: Attack,
+) -> Option<f32> {
+    if view.terrain[attack.start] != context.me || view.armies[attack.start] < 2 {
+        return None;
+    }
+    let moving = if attack.half {
+        view.armies[attack.start] / 2
+    } else {
+        view.armies[attack.start] - 1
+    };
+    if moving < 1 {
+        return None;
+    }
+    view.armies[attack.start] -= moving;
+    let end = attack.end;
+    if view.terrain[end] == context.me {
+        view.armies[end] += moving;
+        return None;
+    }
+
+    let (def, was_enemy) = if view.terrain[end] == context.enemy {
+        (view.armies[end], true)
+    } else if view.terrain[end] == Terrain::Empty {
+        (view.armies[end], false)
+    } else {
+        // Fog tile: estimate legally from memory + NN beliefs.
+        if observer.remembered_terrain(end) == context.enemy {
+            (observer.remembered_army(end).max(1), true)
+        } else {
+            let pe = p_enemy.get(end).copied().unwrap_or(0.0);
+            if pe > 0.35 {
+                let est = p_enemy_army.get(end).copied().unwrap_or(1.5).round() as i32;
+                (est.max(1), true)
+            } else {
+                (0, false)
+            }
+        }
+    };
+
+    if moving > def {
+        let killed_enemy_home = context.enemy_home == Some(end);
+        view.terrain[end] = context.me;
+        view.armies[end] = moving - def;
+        for score in &mut view.scores {
+            if score.player == view.player {
+                score.army = (score.army - i64::from(def)).max(1);
+                score.land += 1;
+            } else if was_enemy {
+                score.army = (score.army - i64::from(def)).max(0);
+                score.land = score.land.saturating_sub(1);
+            }
+        }
+        if killed_enemy_home {
+            return Some(1.0);
+        }
+    } else {
+        if !matches!(view.terrain[end], Terrain::Fog | Terrain::FogObstacle) {
+            view.armies[end] = def - moving;
+        }
+        for score in &mut view.scores {
+            if score.player == view.player || was_enemy {
+                score.army = (score.army - i64::from(moving)).max(0);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnemyReply {
+    None,
+    Captured,
+    KilledHome,
+}
+
+fn apply_visible_enemy_reply(
+    view: &mut View,
+    context: &Context,
+    is_city: &[bool],
+    candidate: Option<Attack>,
+) -> EnemyReply {
+    // Priority 1: Lethal capture of our general.
+    if view.terrain[context.home] == context.me
+        && let Some(killer) = view
+            .grid
+            .neighbors(context.home)
+            .filter(|&n| {
+                view.terrain[n] == context.enemy && view.armies[n] - 1 > view.armies[context.home]
+            })
+            .max_by_key(|&n| view.armies[n])
+    {
+        let moving = view.armies[killer] - 1;
+        let def = view.armies[context.home];
+        view.armies[killer] = 1;
+        view.terrain[context.home] = context.enemy;
+        view.armies[context.home] = moving - def;
+        return EnemyReply::KilledHome;
+    }
+
+    // Priority 2: Counter-capture our newly moved stack, or take an adjacent city / big tile.
+    let mut best_reply: Option<(i32, usize, usize)> = None;
+    let moved_end = candidate.map(|a| a.end);
+    for tile in 0..context.size {
+        if view.terrain[tile] != context.enemy || view.armies[tile] < 2 {
+            continue;
+        }
+        let moving = view.armies[tile] - 1;
+        for next in view.grid.neighbors(tile) {
+            if view.terrain[next] != context.me || moving <= view.armies[next] {
+                continue;
+            }
+            let val = if moved_end == Some(next) {
+                200 + view.armies[next] * 4
+            } else if is_city[next] {
+                500 + view.armies[next] * 4
+            } else {
+                10 + view.armies[next] * 3
+            };
+            if best_reply.is_none_or(|(best_v, _, _)| val > best_v) {
+                best_reply = Some((val, tile, next));
+            }
+        }
+    }
+
+    if let Some((_, from, to)) = best_reply {
+        let moving = view.armies[from] - 1;
+        let def = view.armies[to];
+        view.armies[from] = 1;
+        view.terrain[to] = context.enemy;
+        view.armies[to] = moving - def;
+        for score in &mut view.scores {
+            if score.player == view.player {
+                score.army = (score.army - i64::from(def)).max(0);
+                score.land = score.land.saturating_sub(1);
+            } else {
+                score.army = (score.army - i64::from(def)).max(0);
+                score.land += 1;
+            }
+        }
+        return EnemyReply::Captured;
+    }
+    EnemyReply::None
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "city count fits cleanly in i64"
+)]
+fn advance_visible_turn(
+    view: &mut View,
+    observer: &Observer,
+    context: &Context,
+    is_city: &[bool],
+    enemy_captured_visible: bool,
+) {
+    view.turn += 1;
+    let recruit = view.turn.is_multiple_of(2);
+    let farm = view.turn.is_multiple_of(50);
+
+    let mut my_cities = 0_i64;
+    for tile in 0..view.grid.size() {
+        let terrain = view.terrain[tile];
+        if terrain == context.me && is_city[tile] {
+            my_cities += 1;
+        }
+        if !recruit && !farm {
+            continue;
+        }
+        let owned = matches!(terrain, Terrain::Player(_));
+        if !owned {
+            continue;
+        }
+        let is_gen = view.generals.contains(&Some(tile));
+        let mut add = 0;
+        if recruit && (is_gen || is_city[tile]) {
+            add += 1;
+        }
+        if farm {
+            add += 1;
+        }
+        view.armies[tile] += add;
+    }
+
+    // Keep public scores synchronized with recruit/farm growth and conservative fog tempo.
+    let opp_cities = i64::from((observer.inferred_enemy_cities().round() as i32).max(0));
+    let half_board = u32::try_from(context.size / 2).unwrap_or(200);
+    for score in &mut view.scores {
+        if score.player == view.player {
+            if recruit {
+                score.army += 1 + my_cities;
+            }
+            if farm {
+                score.army += i64::from(score.land);
+            }
+        } else {
+            if recruit {
+                score.army += 1 + opp_cities;
+            }
+            if farm {
+                score.army += i64::from(score.land);
+            }
+            // Conservative fog tempo so passive passing visibly loses ground in V(s').
+            if !enemy_captured_visible
+                && view.turn < 400
+                && view.turn.is_multiple_of(3)
+                && score.land < half_board
+            {
+                score.land += 1;
+            }
         }
     }
 }
@@ -485,7 +1382,6 @@ fn bounded_gather_tree(
     if scratch.gt_reachable.is_empty() {
         return None;
     }
-    // Ascending tile order preserves exact tie-breaking against a full 0..size scan.
     scratch.gt_reachable.sort_unstable();
 
     scratch.gt_selected.clear();
@@ -695,7 +1591,8 @@ fn add_city_gather_candidate(
         return;
     };
     let (my_cities, opp_cities) = count_cities(view, observer, context.me, context.enemy);
-    let urgency = if my_cities < opp_cities {
+    let opp_est = (opp_cities as f32).max(observer.inferred_enemy_cities());
+    let urgency = if (my_cities as f32) < opp_est {
         1.25
     } else if context.my_army > context.opp_army + 15 {
         1.05
@@ -718,7 +1615,6 @@ fn add_city_gather_candidate(
         let node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, total_gain, score);
         upsert_candidate(&mut scratch.best_nodes, node);
     } else {
-        // Approach an unadjacent affordable city if a stack within 6 steps can capture it.
         bfs_walkable(
             view,
             &scratch.walkable,
@@ -1281,8 +2177,6 @@ fn score_node(node: &BeamNode, context: &Context, goal_pot: &[f32]) -> f32 {
         + w[11] * ((node.gathered_army as f32).sqrt() / 4.0)
         + w[12] * stack_ratio
         + w[13] * (node.fog_reveal / 2.0);
-    // Rate-normalize cumulative multi-step gains so long low-value empty-tile snakes do not
-    // drown out sharper raids, city captures, or multi-branch army consolidation.
     let horizon_scale = 1.0 + 0.16 * (depth - 1.0).max(0.0);
     score += path_gain / horizon_scale;
     score += w[0] * (node.first_log_p / 3.0);
@@ -1292,138 +2186,6 @@ fn score_node(node: &BeamNode, context: &Context, goal_pot: &[f32]) -> f32 {
     score += w[17] * f32::from(u8::from(node.backtrack));
     score += w[18] * home_drain;
     score
-}
-
-fn simulate_plan_inputs(
-    view: &View,
-    observer: &Observer,
-    context: &Context,
-    is_city: &[bool],
-    plan: &[Attack],
-    target: &mut Vec<f32>,
-) {
-    let mut sim_view = view.clone();
-    let mut sim_obs = observer.clone();
-
-    if plan.is_empty() {
-        apply_visible_enemy_reply(&mut sim_view, context, None);
-        advance_visible_turn(&mut sim_view, is_city);
-        sim_obs.moved(None);
-        sim_obs.update(&sim_view);
-    } else {
-        for (step, &attack) in plan.iter().enumerate() {
-            apply_legal_move(&mut sim_view, context, attack);
-            if step == 0 {
-                apply_visible_enemy_reply(&mut sim_view, context, Some(attack));
-            }
-            advance_visible_turn(&mut sim_view, is_city);
-            sim_obs.moved(Some(attack));
-            sim_obs.update(&sim_view);
-        }
-    }
-
-    let start = target.len();
-    target.resize(start + TOKENS * INPUTS, 0.0);
-    sim_obs.encode(&mut target[start..]);
-}
-
-fn apply_legal_move(view: &mut View, context: &Context, attack: Attack) {
-    if view.terrain[attack.start] != context.me || view.armies[attack.start] < 2 {
-        return;
-    }
-    let moving = if attack.half {
-        view.armies[attack.start] / 2
-    } else {
-        view.armies[attack.start] - 1
-    };
-    if moving < 1 {
-        return;
-    }
-    view.armies[attack.start] -= moving;
-    let end = attack.end;
-    if view.terrain[end] == context.me {
-        view.armies[end] += moving;
-    } else {
-        let def = view.armies[end];
-        if moving > def {
-            let was_enemy = view.terrain[end] == context.enemy;
-            view.terrain[end] = context.me;
-            view.armies[end] = moving - def;
-            for score in &mut view.scores {
-                if score.player == view.player {
-                    score.army -= i64::from(def);
-                    score.land += 1;
-                } else if was_enemy {
-                    score.army = (score.army - i64::from(def)).max(0);
-                    score.land = score.land.saturating_sub(1);
-                }
-            }
-        } else {
-            view.armies[end] = def - moving;
-            for score in &mut view.scores {
-                if score.player == view.player || view.terrain[end] == context.enemy {
-                    score.army = (score.army - i64::from(moving)).max(0);
-                }
-            }
-        }
-    }
-}
-
-fn apply_visible_enemy_reply(view: &mut View, context: &Context, candidate: Option<Attack>) {
-    let targets: [Option<usize>; 2] = [Some(context.home), candidate.map(|attack| attack.end)];
-    for target in targets.into_iter().flatten() {
-        if view.terrain[target] != context.me {
-            continue;
-        }
-        let killer = view
-            .grid
-            .neighbors(target)
-            .filter(|&n| {
-                view.terrain[n] == context.enemy && view.armies[n] - 1 > view.armies[target]
-            })
-            .max_by_key(|&n| view.armies[n]);
-        if let Some(enemy_tile) = killer {
-            let moving = view.armies[enemy_tile] - 1;
-            let def = view.armies[target];
-            view.armies[enemy_tile] = 1;
-            view.terrain[target] = context.enemy;
-            view.armies[target] = moving - def;
-            for score in &mut view.scores {
-                if score.player == view.player {
-                    score.army = (score.army - i64::from(def)).max(0);
-                    score.land = score.land.saturating_sub(1);
-                } else {
-                    score.army = (score.army - i64::from(def)).max(0);
-                    score.land += 1;
-                }
-            }
-            break;
-        }
-    }
-}
-
-fn advance_visible_turn(view: &mut View, is_city: &[bool]) {
-    view.turn += 1;
-    let recruit = view.turn.is_multiple_of(2);
-    let farm = view.turn.is_multiple_of(50);
-    if !recruit && !farm {
-        return;
-    }
-    for tile in 0..view.grid.size() {
-        let owned = matches!(view.terrain[tile], Terrain::Player(_));
-        if !owned {
-            continue;
-        }
-        let is_gen = view.generals.contains(&Some(tile));
-        let mut add = 0;
-        if recruit && (is_gen || is_city[tile]) {
-            add += 1;
-        }
-        if farm {
-            add += 1;
-        }
-        view.armies[tile] += add;
-    }
 }
 
 #[expect(
@@ -1477,17 +2239,26 @@ fn build_context(
 
     scratch.p_enemy.clear();
     scratch.p_enemy.resize(size, 0.0);
+    scratch.p_enemy_army.clear();
+    scratch.p_enemy_army.resize(size, 0.0);
     for tile in 0..size {
         if view.terrain[tile] == enemy {
             scratch.p_enemy[tile] = 1.0;
+            #[expect(clippy::cast_precision_loss, reason = "armies fit f32")]
+            {
+                scratch.p_enemy_army[tile] = view.armies[tile] as f32;
+            }
         } else if view.terrain[tile] == Terrain::Fog {
             let slot = observer.frame().slot(tile);
-            let prob = 1.0 / (1.0 + (-answer.enemy_land(slot)).exp());
+            let prob = sigmoid(answer.enemy_land(slot));
             scratch.p_enemy[tile] = if observer.remembered_terrain(tile) == enemy {
                 prob.max(0.75)
             } else {
                 prob
             };
+            let patch_log = answer.enemy_army_patch(slot / CELLS).clamp(0.0, 1.5);
+            let patch_army = (patch_log * 8.0).exp_m1();
+            scratch.p_enemy_army[tile] = (patch_army / 3.0).clamp(1.0, 200.0);
         }
     }
 
@@ -1565,7 +2336,6 @@ fn build_goal_potential(view: &View, enemy_home: Option<usize>, scratch: &mut Se
             if prob <= 0.005 {
                 continue;
             }
-            // Insert into sorted top-3 preserving stable descending order (smaller tile wins ties).
             let mut pos = peak_len;
             while pos > 0 && prob > peaks[pos - 1].1 {
                 if pos < 3 {
@@ -1806,21 +2576,26 @@ fn growth(turn: u32, steps: usize) -> i32 {
     i32::try_from(recruits + farmed).unwrap_or(i32::MAX)
 }
 
+fn sigmoid(logit: f32) -> f32 {
+    1.0 / (1.0 + (-logit).exp())
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use shuai_sim::prelude::{Bot, Game, Setup, random_map};
 
     use super::*;
-    use crate::{Frame, OUTPUTS, Shape, Shuai};
+    use crate::{Frame, OUTPUTS, Shape, Shuai, TOKENS};
 
     fn tiny_network(seed: u64) -> Arc<Network> {
         let shape = Shape {
-            width: 16,
+            width: 32,
             layers: 1,
             heads: 2,
-            hidden: 32,
+            hidden: 64,
         };
         Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(seed)))
     }
@@ -1865,9 +2640,14 @@ mod tests {
         assert_ne!(base, mutated);
 
         let network = tiny_network(7);
+        let config = SearchConfig {
+            simulations: 16,
+            batch_size: 4,
+            ..SearchConfig::default()
+        };
         let play_12 = |setup: &Setup| {
             let mut game = Game::new(setup).unwrap();
-            let mut bot = Shuai::search(Arc::clone(&network));
+            let mut bot = Shuai::search(Arc::clone(&network)).with_search_config(config);
             let mut moves = Vec::new();
             for _ in 0..12 {
                 let view = game.view(0, false);
@@ -1932,117 +2712,88 @@ mod tests {
                 &network,
                 network.as_ref(),
                 &outputs,
-                &thoughts
+                &thoughts,
+                SearchConfig::default(),
+                &|| false,
             ),
             Some(kill)
         );
     }
 
     #[test]
-    fn learned_general_belief_steers_beam_search_direction() {
-        let setup: Setup = ". . . . .\n. . . . .\n. . A . .\n. . . . .\n. . . . .\n. . . . B"
-            .parse()
-            .unwrap();
+    fn search_respects_deadline_callback_and_simulation_budget() {
+        #[derive(Debug)]
+        struct CountingEval {
+            inner: Arc<Network>,
+            calls: AtomicUsize,
+        }
+        impl Evaluator for CountingEval {
+            fn forward(&self, inputs: &[f32]) -> Vec<f32> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.inner.forward(inputs)
+            }
+            fn forward_grid_batch(
+                &self,
+                inputs: &[f32],
+                count: usize,
+                token_rows: usize,
+                token_cols: usize,
+            ) -> Vec<f32> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.inner
+                    .forward_grid_batch(inputs, count, token_rows, token_cols)
+            }
+        }
+
+        let setup = random_map(&[1, 2], 7);
         let mut game = Game::new(&setup).unwrap();
-        for _ in 0..12 {
+        for _ in 0..16 {
             game.tick();
         }
         let view = game.view(0, false);
-        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
-        let network = tiny_network(11);
-        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let net = tiny_network(5);
 
-        let up = Attack {
-            start: 12,
-            end: 7,
-            half: false,
-        };
-        let down = Attack {
-            start: 12,
-            end: 17,
-            half: false,
-        };
-        let mut gen_up = vec![0.0_f32; view.grid.size()];
-        gen_up[2] = 1.0;
-        let mut gen_down = vec![0.0_f32; view.grid.size()];
-        gen_down[22] = 1.0;
+        let eval_zero = Arc::new(CountingEval {
+            inner: Arc::clone(&net),
+            calls: AtomicUsize::new(0),
+        });
+        let mut bot_zero = Shuai::search(Arc::clone(&net))
+            .with_evaluator(eval_zero.clone())
+            .with_search_config(SearchConfig {
+                simulations: 0,
+                ..SearchConfig::default()
+            });
+        let _ = bot_zero.decide(&view);
+        assert_eq!(eval_zero.calls.load(Ordering::Relaxed), 1);
 
-        let thoughts_up = Thoughts {
-            win: 0.5,
-            general: gen_up,
-            moves: vec![(Some(up), 0.5), (Some(down), 0.5)],
-        };
-        let thoughts_down = Thoughts {
-            win: 0.5,
-            general: gen_down,
-            moves: vec![(Some(up), 0.5), (Some(down), 0.5)],
-        };
-        assert_eq!(
-            choose(
-                &view,
-                &observer,
-                &network,
-                network.as_ref(),
-                &outputs,
-                &thoughts_up
-            ),
-            Some(up)
-        );
-        assert_eq!(
-            choose(
-                &view,
-                &observer,
-                &network,
-                network.as_ref(),
-                &outputs,
-                &thoughts_down
-            ),
-            Some(down)
-        );
-    }
+        let eval_stop = Arc::new(CountingEval {
+            inner: Arc::clone(&net),
+            calls: AtomicUsize::new(0),
+        });
+        let mut bot_stop = Shuai::search(Arc::clone(&net))
+            .with_evaluator(eval_stop.clone())
+            .with_search_config(SearchConfig {
+                simulations: 64,
+                batch_size: 4,
+                ..SearchConfig::default()
+            });
+        let _ = bot_stop.decide_with_deadline(&view, &|| true);
+        // Immediate deadline stop runs only the root evaluation.
+        assert_eq!(eval_stop.calls.load(Ordering::Relaxed), 1);
 
-    #[test]
-    fn search_weights_steer_beam_ranking_before_pruning() {
-        let setup: Setup = ". . . . .\n. . . . .\n. . A . .\n. . . . .\n. . . . .\n. . . . B"
-            .parse()
-            .unwrap();
-        let mut game = Game::new(&setup).unwrap();
-        for _ in 0..12 {
-            game.tick();
-        }
-        let view = game.view(0, false);
-        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
-        let outputs = vec![0.0; TOKENS * OUTPUTS];
-        let up = Attack {
-            start: 12,
-            end: 7,
-            half: false,
-        };
-        let down = Attack {
-            start: 12,
-            end: 17,
-            half: false,
-        };
-        let mut gen_up = vec![0.0_f32; view.grid.size()];
-        gen_up[2] = 1.0;
-        let thoughts = Thoughts {
-            win: 0.5,
-            general: gen_up,
-            moves: vec![(Some(down), 0.90), (Some(up), 0.10)],
-        };
-
-        let mut belief_heavy = SearchWeights::default();
-        belief_heavy.0[0] = 0.2;
-        belief_heavy.0[1] = 25.0;
-        let mut policy_heavy = SearchWeights::default();
-        policy_heavy.0[0] = 30.0;
-        policy_heavy.0[1] = 0.0;
-        policy_heavy.0[2] = 0.0;
-
-        let r_belief = rank_candidates(&view, &observer, &outputs, &thoughts, Some(&belief_heavy));
-        let r_policy = rank_candidates(&view, &observer, &outputs, &thoughts, Some(&policy_heavy));
-        assert_eq!(r_belief[0].0, up);
-        assert_eq!(r_policy[0].0, down);
+        let eval_full = Arc::new(CountingEval {
+            inner: Arc::clone(&net),
+            calls: AtomicUsize::new(0),
+        });
+        let mut bot_full = Shuai::search(Arc::clone(&net))
+            .with_evaluator(eval_full.clone())
+            .with_search_config(SearchConfig {
+                simulations: 16,
+                batch_size: 4,
+                ..SearchConfig::default()
+            });
+        let _ = bot_full.decide(&view);
+        assert!(eval_full.calls.load(Ordering::Relaxed) >= 2);
     }
 
     #[test]

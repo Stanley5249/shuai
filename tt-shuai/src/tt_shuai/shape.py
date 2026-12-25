@@ -10,7 +10,7 @@ from safetensors.torch import save_file
 import torch
 
 TOKENS = 64
-INPUTS = 320
+INPUTS = 512
 OUTPUTS = 96
 EPSILON = 1e-6
 TILE = 32
@@ -158,6 +158,8 @@ def save_safetensors(
     if search_weights is not None:
         matrices["search.weights"] = search_weights.float().contiguous()
     metadata = {
+        "format": "v2",
+        "inputs": str(INPUTS),
         "width": str(shape.width),
         "layers": str(shape.layers),
         "heads": str(shape.heads),

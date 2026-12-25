@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use rayon::prelude::*;
-use shuai_net::{Answer, Network, PASS, SearchWeights, Thoughts, rank_candidates};
+use serde::{Deserialize, Serialize};
+use shuai_net::{
+    Answer, Network, PASS, SearchWeights, SelfPlayCandidate, Thoughts, propose_selfplay_candidates,
+};
 use shuai_sim::opening::{Opening, ROUND};
 use shuai_sim::prelude::*;
 
@@ -20,7 +23,7 @@ use crate::loss::{Lesson, Truth, logits, sigmoid, softmax};
 use crate::optimizer::Optimizer;
 use crate::profile::{RoundProfile, TableTiming};
 use crate::save;
-use crate::seat::Seat;
+use crate::seat::{Seat, encode_observer};
 
 mod checkpoint;
 
@@ -34,24 +37,38 @@ const BATCHES_PER_ROUND: usize = 32;
 const BUFFER_CAPACITY: usize = 4096;
 /// Concurrent episode readers for fast decorrelated batch generation.
 const READERS: usize = 2 * BOARDS;
+/// Default number of candidates evaluated on N300d per non-trivial self-play decision.
+const DEFAULT_SP_CANDIDATES: usize = 4;
+/// Multi-step belief rollout horizon for each self-play candidate.
+const ROLLOUT_STEPS: usize = 2;
+/// Scale converting search Q-value advantage into Gumbel-Zero improved policy logits.
+const Q_SCALE: f32 = 8.0;
 /// Per-turn discount for terminal win targets so faster wins rank higher.
 const GAMMA: f32 = 0.998;
-/// Peak learning rate for AlphaZero-style search-guided self-play.
+/// Peak learning rate for Gumbel-Zero search-guided self-play.
 const PEAK_RATE: f32 = 4e-4;
 const WARMUP_STEPS: f32 = 32.0;
 const ENTROPY_WEIGHT: f32 = 0.003;
-const WIN_WEIGHT: f32 = 0.5;
-const LOSER_POLICY_WEIGHT: f32 = 0.15;
+const WIN_WEIGHT: f32 = 0.75;
+const LOSER_POLICY_WEIGHT: f32 = 0.35;
 const MOST_GRADIENT: f32 = 0.5;
 const AVERAGE_KEEP: f32 = 0.995;
 const EXAM: Duration = Duration::from_mins(20);
 const SAVE: usize = 10;
+
+/// Compact search-improved soft policy target stored in map coordinates so episode replay
+/// can apply fresh dihedral/translation frame augmentations cleanly.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PolicyTarget {
+    entries: Vec<(Option<Attack>, u8)>,
+}
 
 struct Episode {
     origin: checkpoint::Origin,
     setup: Setup,
     warmup: u32,
     moves: [Vec<Option<Attack>>; 2],
+    policies: [Vec<PolicyTarget>; 2],
     winner: usize,
     total_turns: u32,
     tier: Tier,
@@ -67,6 +84,7 @@ struct Table {
     seats: [Seat; 2],
     openings: [Option<(Opening, usize)>; 2],
     moves: [Vec<Option<Attack>>; 2],
+    policies: [Vec<PolicyTarget>; 2],
     temps: [f32; 2],
     rng: Rng,
 }
@@ -95,8 +113,8 @@ impl Table {
         };
         // Vary search temperature across seats so games stay diverse without seat bias.
         let temps = match rng.u8(0..3) {
-            0 => [0.35, 1.0],
-            1 => [1.0, 0.35],
+            0 => [0.40, 0.90],
+            1 => [0.90, 0.40],
             _ => [0.65, 0.65],
         };
         Self {
@@ -109,6 +127,7 @@ impl Table {
             seats,
             openings,
             moves: [Vec::with_capacity(256), Vec::with_capacity(256)],
+            policies: [Vec::with_capacity(256), Vec::with_capacity(256)],
             temps,
             rng,
         }
@@ -118,6 +137,7 @@ impl Table {
 struct Sample {
     actions: Vec<u16>,
     choice: usize,
+    soft_targets: Vec<(usize, f32)>,
     won: bool,
     target_win: f32,
     truth: Truth,
@@ -161,12 +181,38 @@ impl EpisodeReader {
         self.seat.encode(inputs);
         let actions = self.seat.actions();
         let played = self.episode.moves[self.seat.player][self.step];
-        let action_code = played.map_or(PASS, |attack| {
-            self.seat.observer.frame().action(attack).unwrap_or(PASS)
-        });
+        let frame = self.seat.observer.frame();
+        let action_code = played.map_or(PASS, |attack| frame.action(attack).unwrap_or(PASS));
         let choice = actions
             .iter()
             .position(|&code| usize::from(code) == action_code);
+
+        // Map stored soft search policy targets through this reader's augmented frame.
+        let mut soft_targets = Vec::new();
+        if let Some(policy) = self.episode.policies[self.seat.player].get(self.step)
+            && !policy.entries.is_empty()
+        {
+            let mut sum = 0.0_f32;
+            for &(attack, weight_q) in &policy.entries {
+                if weight_q == 0 {
+                    continue;
+                }
+                let code = attack.map_or(PASS, |a| frame.action(a).unwrap_or(PASS));
+                if let Some(pos) = actions.iter().position(|&c| usize::from(c) == code) {
+                    let w = f32::from(weight_q);
+                    soft_targets.push((pos, w));
+                    sum += w;
+                }
+            }
+            if sum > 0.0 {
+                for (_, w) in &mut soft_targets {
+                    *w /= sum;
+                }
+            } else {
+                soft_targets.clear();
+            }
+        }
+
         let won = self.seat.player == self.episode.winner;
         let turns_left = self.episode.total_turns.saturating_sub(self.game.turn());
         #[expect(clippy::cast_possible_wrap, reason = "turn counts are below 2000")]
@@ -199,6 +245,7 @@ impl EpisodeReader {
         choice.map(|choice| Sample {
             actions,
             choice,
+            soft_targets,
             won,
             target_win,
             truth,
@@ -300,8 +347,16 @@ pub enum Budget {
     Time(Duration),
 }
 
-/// Improves a network from random initialization via search-guided self-play (Expert Iteration)
-/// with a completed-episode replay buffer so full games receive exact terminal win/loss labels.
+fn sp_candidates_from_env() -> Result<usize, Box<dyn Error>> {
+    match std::env::var("SHUAI_SP_CANDIDATES") {
+        Ok(raw) => Ok(raw.parse::<usize>()?.clamp(1, 8)),
+        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_SP_CANDIDATES),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Improves a network from random initialization via batched Gumbel-Zero search-guided
+/// self-play on N300d, with exact round-boundary checkpointing and resume equivalence.
 #[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
 pub fn practice(
     python: &str,
@@ -315,6 +370,7 @@ pub fn practice(
     if checkpoint.as_deref() == Some(output) || resume.as_deref() == Some(output) {
         return Err("use separate paths for inference weights and training state".into());
     }
+    let sp_candidates = sp_candidates_from_env()?;
     let run_seed = rng.get_seed();
     let shape = first.shape();
     let mut device = Device::start(python, shape, first.weights())?;
@@ -327,7 +383,7 @@ pub fn practice(
     let (mut tables, mut buffer, mut readers) = if let Some(path) = &resume
         && matches!(budget, Budget::Rounds(_))
     {
-        let state = checkpoint::load(path, budget, run_seed)?;
+        let state = checkpoint::load(path, budget, run_seed, shape, sp_candidates)?;
         opt_steps = device.load_checkpoint(path)?;
         if opt_steps != state.schedule.updates {
             return Err("optimizer step mismatch".into());
@@ -372,6 +428,7 @@ pub fn practice(
                 &mut device,
                 &mut tables,
                 progress,
+                sp_candidates,
                 search_weights.as_ref(),
                 &mut buffer,
                 &mut finished,
@@ -434,7 +491,7 @@ pub fn practice(
         let truncated = finished.len() - decisive;
         let denom = sum.boards.max(1.0);
         println!(
-            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches, buf {}, loss {:.3}, top1 {:.1}%, ent {:.2}, win_mse {:.3}, gen {:.1}%, {decisive}d/{truncated}t [{tier_summary}]",
+            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches (upd {opt_steps}), buf {}, loss {:.3}, top1 {:.1}%, ent {:.2}, win_mse {:.3}, gen {:.1}%, {decisive}d/{truncated}t [{tier_summary}]",
             started.elapsed().as_secs_f32(),
             played,
             round_start.elapsed().as_secs_f32() - played,
@@ -463,6 +520,8 @@ pub fn practice(
             match budget {
                 Budget::Rounds(total) => {
                     let state = checkpoint::State::capture(
+                        shape,
+                        sp_candidates,
                         &tables,
                         &buffer,
                         &readers,
@@ -529,21 +588,30 @@ fn format_tiers(finished: &[Finished]) -> String {
         .join(" ")
 }
 
+enum SeatPlan {
+    Immediate(Option<Attack>),
+    Candidates(Vec<SelfPlayCandidate>),
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "keeps turn encoding, inference, search, and phase timing together"
+    clippy::too_many_arguments,
+    reason = "keeps root eval, batched Gumbel candidate eval, move selection, and stepping together"
 )]
 fn play_turn(
     device: &mut Device,
     tables: &mut [Table],
     progress: f32,
-    search_weights: Option<&SearchWeights>,
+    sp_candidates: usize,
+    _search_weights: Option<&SearchWeights>,
     buffer: &mut VecDeque<Arc<Episode>>,
     finished: &mut Vec<Finished>,
     profile: &mut RoundProfile,
 ) -> Result<(), Box<dyn Error>> {
     let turn_t0 = profile.now();
     let profiling = profile.enabled;
+
+    // 1. Encode all 1024 active seats and run ONE root forward pass on N300d.
     (tables.par_iter())
         .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
         .for_each(|(table, target)| {
@@ -556,28 +624,112 @@ fn play_turn(
             }
         });
     let encode_ns = RoundProfile::elapsed_ns(turn_t0);
+
     let ipc_t0 = profile.now();
-    let outputs = device.answer()?;
+    let root_outputs = device.answer()?;
     let ipc_answer_ns = RoundProfile::elapsed_ns(ipc_t0);
+
     let decide_t0 = profile.now();
-    let completed: Vec<(Option<Episode>, Option<Finished>, TableTiming)> = (tables.par_iter_mut())
-        .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
+    // 2. Propose Gumbel-Top-K + structural candidates in parallel across tables.
+    let mut plans: Vec<[SeatPlan; 2]> = (tables.par_iter_mut())
+        .zip(root_outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
         .map(|(table, outputs)| {
+            [0, 1].map(|player| {
+                let slice = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
+                propose_seat_plan(table, player, slice, sp_candidates)
+            })
+        })
+        .collect();
+
+    // 3. Collect all non-terminal post-states that need batched NN value evaluation on N300d.
+    let mut eval_refs: Vec<(usize, usize, usize)> = Vec::new();
+    for (t_idx, pair) in plans.iter().enumerate() {
+        for (p_idx, plan) in pair.iter().enumerate() {
+            if let SeatPlan::Candidates(cands) = plan
+                && cands.len() > 1
+            {
+                for (c_idx, cand) in cands.iter().enumerate() {
+                    if cand.terminal.is_none() {
+                        eval_refs.push((t_idx, p_idx, c_idx));
+                    }
+                }
+            }
+        }
+    }
+
+    // Evaluate all queued candidate post-states in synchronized batches of BOARDS on N300d.
+    let mut eval_values: Vec<f32> = vec![0.5; eval_refs.len()];
+    for (chunk_idx, chunk) in eval_refs.chunks(BOARDS).enumerate() {
+        let base = chunk_idx * BOARDS;
+        let dev_inputs = device.inputs();
+        (chunk.par_iter())
+            .zip(dev_inputs.par_chunks_exact_mut(BOARD_INPUTS))
+            .for_each(|(&(t_idx, p_idx, c_idx), dst)| {
+                if let SeatPlan::Candidates(cands) = &plans[t_idx][p_idx] {
+                    encode_observer(&cands[c_idx].post_observer, dst);
+                }
+            });
+        // Zero trailing unused slots for strict determinism.
+        if chunk.len() < BOARDS {
+            dev_inputs[chunk.len() * BOARD_INPUTS..].fill(Bf16::default());
+        }
+        let post_outputs = device.answer()?;
+        let out_slice = &mut eval_values[base..base + chunk.len()];
+        (out_slice.par_iter_mut())
+            .zip(post_outputs.par_chunks_exact(BOARD_OUTPUTS))
+            .for_each(|(v_slot, raw_out)| {
+                let mut sum = 0.0_f32;
+                for token in 0..shuai_net::TOKENS {
+                    // WINNING is slot 91 of each token.
+                    let val: f32 = raw_out[token * shuai_net::OUTPUTS + 91].into();
+                    sum += val;
+                }
+                *v_slot = sigmoid(sum * Answer::SHARE);
+            });
+    }
+
+    // Scatter evaluated NN values back into per-seat candidate Q-value tables.
+    let mut cand_v_nn: Vec<[Vec<f32>; 2]> = plans
+        .iter()
+        .map(|pair| {
+            std::array::from_fn(|p| match &pair[p] {
+                SeatPlan::Immediate(_) => Vec::new(),
+                SeatPlan::Candidates(cands) => vec![0.5; cands.len()],
+            })
+        })
+        .collect();
+    for (&(t_idx, p_idx, c_idx), &v_nn) in eval_refs.iter().zip(&eval_values) {
+        cand_v_nn[t_idx][p_idx][c_idx] = v_nn;
+    }
+
+    // Smoothly anneal static bootstrap blend from 0.55 (early random weights) down to 0.15
+    // so learned V_nn dominates self-play while round 1 still produces decisive games.
+    let static_w = (0.55 - 0.40 * progress).clamp(0.15, 0.55);
+
+    // 4. Select moves from Gumbel-Zero improved policy and advance all 512 games in parallel.
+    let completed: Vec<(Option<Episode>, Option<Finished>, TableTiming)> = (tables.par_iter_mut())
+        .zip(plans.par_iter_mut())
+        .zip(cand_v_nn.par_iter())
+        .map(|((table, pair), v_pair)| {
             let table_t0 = profiling.then(Instant::now);
             let mut timing = TableTiming::default();
-            let attacks = [0, 1].map(|player| {
-                let slice = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
-                decide_search(
-                    table,
-                    player,
-                    slice,
-                    search_weights,
-                    profiling.then_some(&mut timing),
-                )
-            });
-            let tick_t0 = profiling.then(Instant::now);
-            for (player, attack) in attacks.into_iter().enumerate() {
+            let turn = table.game.turn();
+            let mut chosen = [None; 2];
+            for player in 0..2 {
+                let (attack, target) = select_from_plan(
+                    &pair[player],
+                    &v_pair[player],
+                    static_w,
+                    table.temps[player],
+                    turn,
+                    &mut table.rng,
+                );
+                chosen[player] = attack;
                 table.moves[player].push(attack);
+                table.policies[player].push(target);
+            }
+            let tick_t0 = profiling.then(Instant::now);
+            for (player, attack) in chosen.into_iter().enumerate() {
                 table.seats[player].observer.moved(attack);
                 push(&mut table.game, player, attack);
             }
@@ -607,6 +759,10 @@ fn play_turn(
                 moves: [
                     std::mem::take(&mut table.moves[0]),
                     std::mem::take(&mut table.moves[1]),
+                ],
+                policies: [
+                    std::mem::take(&mut table.policies[0]),
+                    std::mem::take(&mut table.policies[1]),
                 ],
                 winner: usize::from(team - 1),
                 total_turns: table.game.turn(),
@@ -654,18 +810,12 @@ fn play_turn(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "keeps opening check, policy decode, search ranking, and sampling together"
-)]
-fn decide_search(
+fn propose_seat_plan(
     table: &mut Table,
     player: usize,
     raw_outputs: &[Bf16],
-    search_weights: Option<&SearchWeights>,
-    mut timing: Option<&mut TableTiming>,
-) -> Option<Attack> {
-    let open_t0 = timing.as_ref().map(|_| Instant::now());
+    sp_candidates: usize,
+) -> SeatPlan {
     let view = table.game.view(player, false);
     if let Some((plan, next_idx)) = &mut table.openings[player] {
         let turn = view.turn as usize;
@@ -680,22 +830,14 @@ fn decide_search(
         {
             if step.turn == turn && view.terrain[step.start] == me && view.armies[step.start] >= 2 {
                 *next_idx += 1;
-                if let Some(timing) = timing.as_deref_mut() {
-                    timing.opening_ns += RoundProfile::elapsed_ns(open_t0);
-                    timing.opening_calls += 1;
-                }
-                return Some(Attack {
+                return SeatPlan::Immediate(Some(Attack {
                     start: step.start,
                     end: step.end,
                     half: step.half,
-                });
+                }));
             }
             if step.turn > turn {
-                if let Some(timing) = timing.as_deref_mut() {
-                    timing.opening_ns += RoundProfile::elapsed_ns(open_t0);
-                    timing.opening_calls += 1;
-                }
-                return None;
+                return SeatPlan::Immediate(None);
             }
         }
         table.openings[player] = None;
@@ -705,8 +847,7 @@ fn decide_search(
         static OUTPUT_BUF: RefCell<Vec<f32>> = RefCell::new(vec![0.0; BOARD_OUTPUTS]);
     }
 
-    let thoughts_t0 = timing.as_ref().map(|_| Instant::now());
-    let (actions, chances, top_raw_move, ranked) = OUTPUT_BUF.with_borrow_mut(|outputs| {
+    OUTPUT_BUF.with_borrow_mut(|outputs| {
         for (dst, &number) in outputs.iter_mut().zip(raw_outputs) {
             *dst = number.into();
         }
@@ -715,16 +856,9 @@ fn decide_search(
         let actions = seat.actions();
         let chances = softmax(&logits(answer, &actions));
 
-        let mut best_chance = f32::NEG_INFINITY;
-        let mut top_raw_move = None;
         let mut moves: Vec<(Option<Attack>, f32)> = Vec::with_capacity(actions.len());
         for (&code, &chance) in actions.iter().zip(&chances) {
-            let attack = seat.observer.frame().attack(code.into());
-            if chance > best_chance {
-                best_chance = chance;
-                top_raw_move = attack;
-            }
-            moves.push((attack, chance));
+            moves.push((seat.observer.frame().attack(code.into()), chance));
         }
 
         let general = if seat.observer.enemy_home().is_some() {
@@ -746,55 +880,91 @@ fn decide_search(
             general,
             moves,
         };
-        if let Some(timing) = timing.as_deref_mut() {
-            timing.thoughts_ns += RoundProfile::elapsed_ns(thoughts_t0);
+        let cands = propose_selfplay_candidates(
+            &view,
+            &seat.observer,
+            outputs,
+            &thoughts,
+            sp_candidates,
+            ROLLOUT_STEPS,
+            &mut table.rng,
+        );
+        if cands.is_empty() {
+            SeatPlan::Immediate(None)
+        } else {
+            SeatPlan::Candidates(cands)
         }
+    })
+}
 
-        let rank_t0 = timing.as_ref().map(|_| Instant::now());
-        let ranked = rank_candidates(&view, &seat.observer, outputs, &thoughts, search_weights);
-        if let Some(timing) = timing {
-            timing.rank_ns += RoundProfile::elapsed_ns(rank_t0);
-            timing.search_calls += 1;
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "quantized policy probabilities are in 0..=255"
+)]
+fn select_from_plan(
+    plan: &SeatPlan,
+    v_nn_vals: &[f32],
+    static_w: f32,
+    base_temp: f32,
+    turn: u32,
+    rng: &mut Rng,
+) -> (Option<Attack>, PolicyTarget) {
+    match plan {
+        SeatPlan::Immediate(attack) => (*attack, PolicyTarget::default()),
+        SeatPlan::Candidates(cands) => {
+            if cands.len() == 1 {
+                return (cands[0].attack, PolicyTarget::default());
+            }
+            let q_vals: Vec<f32> = cands
+                .iter()
+                .zip(v_nn_vals)
+                .map(|(c, &v_nn)| {
+                    c.terminal
+                        .unwrap_or((1.0 - static_w) * v_nn + static_w * c.static_eval)
+                })
+                .collect();
+            let q_mean = q_vals.iter().sum::<f32>() / q_vals.len() as f32;
+            let improved_logits: Vec<f32> = cands
+                .iter()
+                .zip(&q_vals)
+                .map(|(c, &q)| c.root_logit + Q_SCALE * (q - q_mean))
+                .collect();
+            let pi_improved = softmax(&improved_logits);
+            let entries: Vec<(Option<Attack>, u8)> = cands
+                .iter()
+                .zip(&pi_improved)
+                .map(|(c, &p)| (c.attack, (p * 255.0).round().clamp(0.0, 255.0) as u8))
+                .collect();
+
+            // Anneal within-game sampling temperature so late games ruthlessly convert wins.
+            let eff_temp = if turn >= 350 {
+                (base_temp * 0.15).max(0.08)
+            } else if turn >= 150 {
+                (base_temp * 0.50).max(0.15)
+            } else {
+                base_temp
+            };
+            let max_imp = improved_logits
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let scaled: Vec<f32> = improved_logits
+                .iter()
+                .map(|&l| (l - max_imp) / eff_temp)
+                .collect();
+            let sample_probs = softmax(&scaled);
+            let mut rest = rng.f32();
+            let picked = sample_probs
+                .iter()
+                .position(|&p| {
+                    rest -= p;
+                    rest < 0.0
+                })
+                .unwrap_or(0);
+            (cands[picked].attack, PolicyTarget { entries })
         }
-        (actions, chances, top_raw_move, ranked)
-    });
-    let seat = &table.seats[player];
-    if ranked.is_empty() {
-        return top_raw_move;
     }
-    // Always execute forced kills or lethal home saves immediately.
-    if ranked[0].1 >= 300.0 {
-        return Some(ranked[0].0);
-    }
-    // Occasional raw-policy exploration broadens off-beam state coverage.
-    if table.rng.f32() < 0.08 {
-        let mut rest = table.rng.f32();
-        let choice = chances
-            .iter()
-            .position(|chance| {
-                rest -= chance;
-                rest < 0.0
-            })
-            .unwrap_or(chances.len() - 1);
-        return seat.observer.frame().attack(actions[choice].into());
-    }
-
-    let temp = table.temps[player];
-    let top_k = ranked.len().min(6);
-    let scaled: Vec<f32> = ranked[..top_k]
-        .iter()
-        .map(|&(_, score)| (score - ranked[0].1) / temp)
-        .collect();
-    let probs = softmax(&scaled);
-    let mut rest = table.rng.f32();
-    let picked = probs
-        .iter()
-        .position(|p| {
-            rest -= p;
-            rest < 0.0
-        })
-        .unwrap_or(0);
-    Some(ranked[picked].0)
 }
 
 fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> BatchMetrics {
@@ -814,23 +984,50 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
             let entropy = -(chances.iter().zip(&logs))
                 .map(|(p, log)| p * log)
                 .sum::<f32>();
-            for (index, (&action, (&chance, &log))) in sample
-                .actions
-                .iter()
-                .zip(chances.iter().zip(&logs))
-                .enumerate()
-            {
-                let chosen = f32::from(u8::from(index == sample.choice));
-                let slope = weight * (chance - chosen) + ENTROPY_WEIGHT * chance * (log + entropy);
-                lesson.push_action(action.into(), slope);
+
+            let mut policy_loss = 0.0_f32;
+            if sample.soft_targets.is_empty() {
+                for (index, (&action, (&chance, &log))) in sample
+                    .actions
+                    .iter()
+                    .zip(chances.iter().zip(&logs))
+                    .enumerate()
+                {
+                    let chosen = f32::from(u8::from(index == sample.choice));
+                    let slope =
+                        weight * (chance - chosen) + ENTROPY_WEIGHT * chance * (log + entropy);
+                    lesson.push_action(action.into(), slope);
+                }
+                policy_loss = -logs[sample.choice];
+            } else {
+                // Soft cross-entropy against Gumbel-Zero search-improved distribution.
+                for (index, (&action, (&chance, &log))) in sample
+                    .actions
+                    .iter()
+                    .zip(chances.iter().zip(&logs))
+                    .enumerate()
+                {
+                    let target_p = sample
+                        .soft_targets
+                        .iter()
+                        .find(|&&(pos, _)| pos == index)
+                        .map_or(0.0, |&(_, p)| p);
+                    let slope =
+                        weight * (chance - target_p) + ENTROPY_WEIGHT * chance * (log + entropy);
+                    lesson.push_action(action.into(), slope);
+                    if target_p > 0.0 {
+                        policy_loss -= target_p * log;
+                    }
+                }
             }
+
             let win_error = lesson.learn_win(sample.target_win, WIN_WEIGHT);
             let general = lesson.learn_truth(&sample.truth);
             lesson.finish(share, slopes);
             let best = (0..chances.len()).max_by(|&a, &b| chances[a].total_cmp(&chances[b]));
             BatchMetrics {
                 boards: 1.0,
-                policy_loss: -logs[sample.choice],
+                policy_loss,
                 top1: f32::from(u8::from(best == Some(sample.choice))),
                 entropy,
                 win_error,

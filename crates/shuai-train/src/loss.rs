@@ -6,6 +6,7 @@ use crate::device::BOARD_OUTPUTS;
 /// How much finding the hidden general counts, compared with the move.
 const GENERAL_WEIGHT: f32 = 0.1;
 const LAND_WEIGHT: f32 = 0.1;
+const ARMY_PATCH_WEIGHT: f32 = 0.05;
 const SLOTS: usize = TOKENS * CELLS;
 
 /// What the network should have known about a position, although the player could not.
@@ -15,6 +16,8 @@ pub struct Truth {
     pub general: usize,
     /// The slots that the opponent owns.
     pub land: Vec<u16>,
+    /// Scaled log total enemy army (`ln(1 + army) / 8.0`) per `3x3` token patch.
+    pub enemy_army_patch: [f32; TOKENS],
 }
 
 /// The network's answers for one board, and the gradient of the loss for them.
@@ -56,8 +59,8 @@ impl Lesson {
         error * error
     }
 
-    /// Learns what the fog hid. Returns the chance that the old answer gave to the
-    /// general's slot.
+    /// Learns what the fog hid (general, enemy land, and per-patch enemy army).
+    /// Returns the chance that the old answer gave to the general's slot.
     pub fn learn_truth(&mut self, truth: &Truth) -> f32 {
         let logits: Vec<f32> = (0..SLOTS).map(|slot| self.answer().general(slot)).collect();
         let chances = softmax(&logits);
@@ -72,6 +75,11 @@ impl Lesson {
         }
         for &slot in &truth.land {
             self.slopes[Answer::land_output(slot.into())] -= share;
+        }
+        let army_share = ARMY_PATCH_WEIGHT / 64.0;
+        for (token, &target) in truth.enemy_army_patch.iter().enumerate() {
+            let pred = self.answer().enemy_army_patch(token);
+            self.slopes[Answer::enemy_army_output(token)] = army_share * (pred - target);
         }
         chances[truth.general]
     }

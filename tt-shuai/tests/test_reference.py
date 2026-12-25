@@ -25,8 +25,8 @@ SMALL_SHAPE = Shape(width=32, layers=2, heads=2, hidden=64)
 
 
 def test_default_shape_counts():
-    assert DEFAULT_SHAPE.size() == 4_055_040
-    assert DEFAULT_SHAPE.tiles() == 3_960
+    assert DEFAULT_SHAPE.size() == 4_104_192
+    assert DEFAULT_SHAPE.tiles() == 4_008
     assert len(DEFAULT_SHAPE.matrices()) == 27
 
 
@@ -41,12 +41,17 @@ def test_safetensors_roundtrip_and_repo_checkpoint(tmp_path: Path):
     assert loaded_search is not None
     assert torch.equal(loaded_search, search)
 
-    # Verify compatibility with the real checkpoint if present in the repo checkout.
+    # Verify compatibility with the real checkpoint if present and matching v2 format.
     repo_ckpt = Path(__file__).resolve().parents[2] / "networks" / "shuai.safetensors"
     if repo_ckpt.exists():
-        shape, repo_weights, _ = load_safetensors(repo_ckpt)
-        assert shape == DEFAULT_SHAPE
-        assert repo_weights.numel() == DEFAULT_SHAPE.size()
+        from safetensors import safe_open
+
+        with safe_open(str(repo_ckpt), framework="pt", device="cpu") as handle:
+            meta = handle.metadata() or {}
+        if meta.get("inputs") == str(INPUTS):
+            shape, repo_weights, _ = load_safetensors(repo_ckpt)
+            assert shape == DEFAULT_SHAPE
+            assert repo_weights.numel() == DEFAULT_SHAPE.size()
 
 
 def test_reference_forward_matches_autograd():

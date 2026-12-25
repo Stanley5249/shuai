@@ -97,18 +97,22 @@ def test_adamw_ema_kernel_matches_cpu_reference(mesh: ttnn.MeshDevice):
     assert (got_m - ref.first).norm() / ref.first.norm() < 1e-4
     assert (got_v - ref.second).norm() / ref.second.norm() < 1e-3
 
-    # Verify BF16 working weights match `p` converted to BF16.
+    # Verify BF16 working weights match `p` converted to BF16 (allowing 1-ULP midpoint tie differences).
     p_mats = unflatten_weights(shape, got_p)
     for name, mat in p_mats.items():
-        got_w = first(w_bf16[name]).float()[0, 0]
-        assert torch.allclose(got_w, mat.to(torch.bfloat16).float(), atol=1e-6)
+        got_w = first(w_bf16[name]).to(torch.bfloat16)[0, 0]
+        exp_w = mat.to(torch.bfloat16)
+        ulp_diff = (got_w.view(torch.int16) - exp_w.view(torch.int16)).abs()
+        assert int(ulp_diff.max().item()) <= 1
 
     # Verify `state_to_bf16` switches active BF16 weights to `avg`.
     state_to_bf16(layout, avg, w_bf16)
     avg_mats = unflatten_weights(shape, got_avg)
     for name, mat in avg_mats.items():
-        got_w = first(w_bf16[name]).float()[0, 0]
-        assert torch.allclose(got_w, mat.to(torch.bfloat16).float(), atol=1e-6)
+        got_w = first(w_bf16[name]).to(torch.bfloat16)[0, 0]
+        exp_w = mat.to(torch.bfloat16)
+        ulp_diff = (got_w.view(torch.int16) - exp_w.view(torch.int16)).abs()
+        assert int(ulp_diff.max().item()) <= 1
 
 
 def test_full_model_forward_backward_multistep_and_resume(

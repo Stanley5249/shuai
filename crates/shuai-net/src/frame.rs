@@ -3,12 +3,19 @@ use shuai_sim::prelude::{Attack, Grid};
 
 use crate::{CELLS, PATCH, SIDE};
 
-/// Where a map lies on the network's board, and how it is turned.
+/// Fast-path token grid dimension along one side (`24 / 3 = 8`).
+pub const FAST_TOKEN_SIDE: usize = SIDE / PATCH;
+
+/// Where a map lies on the network's token grid, and how it is turned.
 ///
-/// The rules are the same for a turned map, so training shows each game turned at random.
+/// Maps up to `24x24` use the exact `8x8 = 64` token fast path. Larger maps (such as
+/// `32x32` or `50x50+`) scale dynamically to `ceil(H / 3) x ceil(W / 3)` tokens without
+/// fixed large-board padding.
 #[derive(Debug, Clone)]
 pub struct Frame {
     grid: Grid,
+    token_rows: usize,
+    token_cols: usize,
     /// The slot of each tile, which counts the cells of the first token, then the next.
     slots: Vec<usize>,
     /// The tile in each slot.
@@ -18,30 +25,66 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Puts a map in the top left corner, or returns `None` if it is larger than the board.
+    /// Places a map in the top-left corner of the fast `24x24` board when it fits, or on
+    /// the smallest `PATCH`-aligned token grid that holds it.
+    ///
+    /// Returns `None` only for empty grids or maps whose action space exceeds `u16::MAX`
+    /// (above `90x90` tiles).
     #[must_use]
     pub fn new(grid: Grid) -> Option<Self> {
-        (grid.width.max(grid.height) <= SIDE).then(|| Self::place(grid, [false; 3], (0, 0)))
+        if grid.width == 0 || grid.height == 0 {
+            return None;
+        }
+        let (token_rows, token_cols) = token_grid_for(grid.height, grid.width);
+        let actions = token_rows
+            .checked_mul(token_cols)?
+            .checked_mul(CELLS)?
+            .checked_mul(8)?;
+        if actions > usize::from(u16::MAX) {
+            return None;
+        }
+        Some(Self::place(
+            grid,
+            [false; 3],
+            (0, 0),
+            token_rows,
+            token_cols,
+        ))
     }
 
-    /// Turns a map at random and puts it anywhere on the board.
+    /// Turns a map at random and places it anywhere on its token board.
     ///
     /// # Panics
-    /// Panics if the map is larger than the board.
+    /// Panics if the map is empty or too large for `u16` action codes.
     #[must_use]
     pub fn random(grid: Grid, rng: &mut Rng) -> Self {
+        assert!(grid.width > 0 && grid.height > 0, "map must be non-empty");
         let turns = [rng.bool(), rng.bool(), rng.bool()];
         let (height, width) = turned_size(grid, turns[0]);
-        let mut start = |size: usize| usize::from(rng.u8(..)) % (SIDE - size + 1);
-        let corner = (start(height), start(width));
-        Self::place(grid, turns, corner)
+        let (token_rows, token_cols) = token_grid_for(height, width);
+        let board_h = token_rows * PATCH;
+        let board_w = token_cols * PATCH;
+        let mut start = |board: usize, size: usize| usize::from(rng.u8(..)) % (board - size + 1);
+        let corner = (start(board_h, height), start(board_w, width));
+        Self::place(grid, turns, corner, token_rows, token_cols)
     }
 
-    fn place(grid: Grid, turns: [bool; 3], corner: (usize, usize)) -> Self {
+    fn place(
+        grid: Grid,
+        turns: [bool; 3],
+        corner: (usize, usize),
+        token_rows: usize,
+        token_cols: usize,
+    ) -> Self {
         let [transposed, upside_down, mirrored] = turns;
         let (height, width) = turned_size(grid, transposed);
-        assert!(height <= SIDE && width <= SIDE, "the map fits on the board");
-        let mut tiles = vec![None; SIDE * SIDE];
+        let board_h = token_rows * PATCH;
+        let board_w = token_cols * PATCH;
+        assert!(
+            height + corner.0 <= board_h && width + corner.1 <= board_w,
+            "the map fits on the token board"
+        );
+        let mut tiles = vec![None; token_rows * token_cols * CELLS];
         let slots = (0..grid.size())
             .map(|tile| {
                 let (mut row, mut column) = grid.position(tile);
@@ -55,7 +98,7 @@ impl Frame {
                     column = width - 1 - column;
                 }
                 let (row, column) = (row + corner.0, column + corner.1);
-                let token = row / PATCH * (SIDE / PATCH) + column / PATCH;
+                let token = row / PATCH * token_cols + column / PATCH;
                 let slot = token * CELLS + row % PATCH * PATCH + column % PATCH;
                 tiles[slot] = Some(tile);
                 slot
@@ -68,6 +111,8 @@ impl Frame {
         });
         Self {
             grid,
+            token_rows,
+            token_cols,
             slots,
             tiles,
             turned,
@@ -78,6 +123,30 @@ impl Frame {
     #[must_use]
     pub fn grid(&self) -> Grid {
         self.grid
+    }
+
+    /// Returns `(token_rows, token_cols)` for this frame (`(8, 8)` on the `24x24` fast path).
+    #[must_use]
+    pub fn token_grid(&self) -> (usize, usize) {
+        (self.token_rows, self.token_cols)
+    }
+
+    /// Returns the number of tokens (`token_rows * token_cols`, 64 on `24x24`).
+    #[must_use]
+    pub fn tokens(&self) -> usize {
+        self.token_rows * self.token_cols
+    }
+
+    /// Returns whether this frame uses the fast `24x24` (`8x8` tokens) layout.
+    #[must_use]
+    pub fn is_fast_board(&self) -> bool {
+        self.token_rows == FAST_TOKEN_SIDE && self.token_cols == FAST_TOKEN_SIDE
+    }
+
+    /// Returns the pass action code for this frame (`tokens * CELLS * 8`).
+    #[must_use]
+    pub fn pass_action(&self) -> usize {
+        self.tokens() * CELLS * 8
     }
 
     /// Returns the slot of a tile.
@@ -117,6 +186,14 @@ impl Frame {
     }
 }
 
+fn token_grid_for(height: usize, width: usize) -> (usize, usize) {
+    if height <= SIDE && width <= SIDE {
+        (FAST_TOKEN_SIDE, FAST_TOKEN_SIDE)
+    } else {
+        (height.div_ceil(PATCH), width.div_ceil(PATCH))
+    }
+}
+
 fn turned_size(grid: Grid, transposed: bool) -> (usize, usize) {
     if transposed {
         (grid.width, grid.height)
@@ -150,6 +227,7 @@ mod tests {
         let mut rng = Rng::with_seed(1);
         for _ in 0..50 {
             let frame = Frame::random(grid, &mut rng);
+            assert!(frame.is_fast_board());
             for start in 0..grid.size() {
                 for end in grid.neighbors(start) {
                     let attack = Attack {
@@ -159,27 +237,60 @@ mod tests {
                     };
                     let action = frame.action(attack).unwrap();
                     assert_eq!(frame.attack(action), Some(attack));
-                    // The board's direction leads to the slot where the target lies.
                     let direction = action / 2 % 4;
                     assert_eq!(frame.around(start)[direction], Some(end));
-                    assert_eq!(step(frame.slot(start), direction), frame.slot(end));
+                    assert_eq!(
+                        step(frame.slot(start), direction, frame.token_cols),
+                        frame.slot(end)
+                    );
                 }
             }
         }
     }
 
-    fn step(slot: usize, direction: usize) -> usize {
+    #[test]
+    fn large_boards_scale_dynamically_beyond_24x24() {
+        for (width, height, exp_rows, exp_cols) in [
+            (24, 24, 8, 8),
+            (32, 32, 11, 11),
+            (50, 50, 17, 17),
+            (54, 48, 16, 18),
+        ] {
+            let grid = Grid { width, height };
+            let frame = Frame::new(grid).expect("supported board size");
+            assert_eq!(frame.token_grid(), (exp_rows, exp_cols));
+            assert_eq!(frame.tokens(), exp_rows * exp_cols);
+            assert_eq!(frame.attack(frame.pass_action()), None);
+            for start in [0, grid.size() / 2, grid.size() - 1] {
+                for end in grid.neighbors(start) {
+                    let attack = Attack {
+                        start,
+                        end,
+                        half: true,
+                    };
+                    let action = frame.action(attack).unwrap();
+                    assert!(action < frame.pass_action());
+                    assert_eq!(frame.attack(action), Some(attack));
+                    let direction = action / 2 % 4;
+                    assert_eq!(
+                        step(frame.slot(start), direction, frame.token_cols),
+                        frame.slot(end)
+                    );
+                }
+            }
+        }
+    }
+
+    fn step(slot: usize, direction: usize, token_cols: usize) -> usize {
         let (token, cell) = (slot / CELLS, slot % CELLS);
-        let row = token / (SIDE / PATCH) * PATCH + cell / PATCH;
-        let column = token % (SIDE / PATCH) * PATCH + cell % PATCH;
+        let row = token / token_cols * PATCH + cell / PATCH;
+        let column = token % token_cols * PATCH + cell % PATCH;
         let (row, column) = [
             (row.wrapping_sub(1), column),
             (row + 1, column),
             (row, column.wrapping_sub(1)),
             (row, column + 1),
         ][direction];
-        (row / PATCH * (SIDE / PATCH) + column / PATCH) * CELLS
-            + row % PATCH * PATCH
-            + column % PATCH
+        (row / PATCH * token_cols + column / PATCH) * CELLS + row % PATCH * PATCH + column % PATCH
     }
 }

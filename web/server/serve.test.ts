@@ -14,7 +14,7 @@ let workDir: string;
 /** Builds a minimal valid safetensors file for Shuai (width=4, layers=1, heads=1, hidden=4). */
 function tinyNetwork(): Uint8Array {
   const [width, layers, heads, hidden] = [4, 1, 1, 4];
-  const [tokens, inputs, outputs] = [64, 320, 96];
+  const [tokens, inputs, outputs] = [64, 512, 96];
   const matrices: [string, [number, number]][] = [
     ["embed", [inputs, width]],
     ["place", [tokens, width]],

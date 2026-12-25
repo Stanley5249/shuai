@@ -5,6 +5,7 @@ use fastrand::Rng;
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 use thiserror::Error;
 
+use crate::frame::FAST_TOKEN_SIDE;
 use crate::{INPUTS, OUTPUTS, SEARCH_WEIGHTS, SearchWeights, TOKENS};
 
 /// Keeps the norm of a token without numbers finite.
@@ -68,15 +69,15 @@ impl Shape {
     }
 }
 
-/// Evaluates one or more encoded board inputs (`TOKENS * INPUTS` floats per board).
+/// Evaluates one or more encoded board inputs (`tokens * INPUTS` floats per board).
 ///
 /// [`Network`] provides the default CPU implementation. Native hosts can supply an accelerator
 /// backend without introducing I/O into `shuai-net`, keeping WebAssembly builds intact.
 pub trait Evaluator: Send + Sync + std::fmt::Debug {
-    /// Runs a forward pass on one board (`inputs.len() == TOKENS * INPUTS`).
+    /// Runs a forward pass on one fast-path `24x24` board (`inputs.len() == TOKENS * INPUTS`).
     fn forward(&self, inputs: &[f32]) -> Vec<f32>;
 
-    /// Runs a forward pass on `count` boards packed contiguously.
+    /// Runs a forward pass on `count` fast-path `24x24` boards packed contiguously.
     fn forward_batch(&self, inputs: &[f32], count: usize) -> Vec<f32> {
         let board_in = TOKENS * INPUTS;
         assert_eq!(inputs.len(), count * board_in);
@@ -86,11 +87,44 @@ pub trait Evaluator: Send + Sync + std::fmt::Debug {
         }
         out
     }
+
+    /// Runs a forward pass on `count` boards with arbitrary token grid `(token_rows, token_cols)`.
+    ///
+    /// Fast-path `24x24` boards pass `(8, 8)`. Larger maps (`32x32`, `50x50+`) pass their
+    /// dynamic token grid and interpolate the `8x8` positional embedding.
+    fn forward_grid_batch(
+        &self,
+        inputs: &[f32],
+        count: usize,
+        token_rows: usize,
+        token_cols: usize,
+    ) -> Vec<f32> {
+        if token_rows == FAST_TOKEN_SIDE && token_cols == FAST_TOKEN_SIDE {
+            return self.forward_batch(inputs, count);
+        }
+        panic!(
+            "evaluator does not support dynamic token grid {token_rows}x{token_cols}; use Network or a grid-aware backend"
+        );
+    }
 }
 
 impl Evaluator for Network {
     fn forward(&self, inputs: &[f32]) -> Vec<f32> {
         Self::forward(self, inputs)
+    }
+
+    fn forward_batch(&self, inputs: &[f32], count: usize) -> Vec<f32> {
+        self.forward_grid_batch(inputs, count, FAST_TOKEN_SIDE, FAST_TOKEN_SIDE)
+    }
+
+    fn forward_grid_batch(
+        &self,
+        inputs: &[f32],
+        count: usize,
+        token_rows: usize,
+        token_cols: usize,
+    ) -> Vec<f32> {
+        Self::forward_grid_batch(self, inputs, count, token_rows, token_cols)
     }
 }
 
@@ -233,12 +267,13 @@ impl Network {
             hidden,
         } = self.shape;
         let header = [
-            ("width", width),
-            ("layers", layers),
-            ("heads", heads),
-            ("hidden", hidden),
+            ("format".to_owned(), "v2".to_owned()),
+            ("inputs".to_owned(), INPUTS.to_string()),
+            ("width".to_owned(), width.to_string()),
+            ("layers".to_owned(), layers.to_string()),
+            ("heads".to_owned(), heads.to_string()),
+            ("hidden".to_owned(), hidden.to_string()),
         ];
-        let header = header.map(|(name, size)| (name.to_owned(), size.to_string()));
         let bytes: Vec<u8> = self.weights.iter().flat_map(|w| w.to_le_bytes()).collect();
         let search_bytes: Vec<u8> = self
             .search
@@ -261,7 +296,7 @@ impl Network {
             .expect("the tensors have valid shapes")
     }
 
-    /// Runs the network on the [`INPUTS`] numbers of each token of one board.
+    /// Runs the network on the [`INPUTS`] numbers of each token of one `24x24` board.
     ///
     /// Returns [`OUTPUTS`] numbers for each token.
     ///
@@ -269,70 +304,178 @@ impl Network {
     /// Panics if `inputs` has another length.
     #[must_use]
     pub fn forward(&self, inputs: &[f32]) -> Vec<f32> {
-        assert_eq!(inputs.len(), TOKENS * INPUTS);
+        self.forward_grid_batch(inputs, 1, FAST_TOKEN_SIDE, FAST_TOKEN_SIDE)
+    }
+
+    /// Runs the network on one board of arbitrary token grid `(token_rows, token_cols)`.
+    ///
+    /// # Panics
+    /// Panics if `inputs.len() != token_rows * token_cols * INPUTS`.
+    #[must_use]
+    pub fn forward_grid(&self, inputs: &[f32], token_rows: usize, token_cols: usize) -> Vec<f32> {
+        self.forward_grid_batch(inputs, 1, token_rows, token_cols)
+    }
+
+    /// Runs a batched forward pass on `count` boards of token grid `(token_rows, token_cols)`.
+    ///
+    /// Packs all `count * tokens` rows into single batched `sgemm` calls per linear layer.
+    ///
+    /// # Panics
+    /// Panics if `inputs.len() != count * token_rows * token_cols * INPUTS`.
+    #[must_use]
+    pub fn forward_grid_batch(
+        &self,
+        inputs: &[f32],
+        count: usize,
+        token_rows: usize,
+        token_cols: usize,
+    ) -> Vec<f32> {
+        let tokens = token_rows * token_cols;
+        assert!(tokens > 0 && count > 0);
+        assert_eq!(inputs.len(), count * tokens * INPUTS);
         let Shape {
             width,
             heads,
             hidden,
             ..
         } = self.shape;
+        let total_rows = count * tokens;
         let mut matrices = self.ranges.iter().map(|range| &self.weights[range.clone()]);
         let mut next = || matrices.next().expect("the weights fit the shape");
 
-        let mut x = multiply(inputs, next(), TOKENS);
-        add(&mut x, next());
+        let mut x = multiply(inputs, next(), total_rows);
+        let place_raw = next();
+        let place_interp;
+        let place: &[f32] = if token_rows == FAST_TOKEN_SIDE && token_cols == FAST_TOKEN_SIDE {
+            place_raw
+        } else {
+            place_interp = interpolate_place(place_raw, token_rows, token_cols, width);
+            &place_interp
+        };
+        for board in x.chunks_exact_mut(tokens * width) {
+            add(board, place);
+        }
+
+        let mut attended = vec![0.0; total_rows * width];
+        let mut scores = vec![0.0; tokens * tokens];
         for _ in 0..self.shape.layers {
-            let mixed = multiply(&normalize(&x, width), next(), TOKENS);
-            let attended = attend(&mixed, width, heads);
-            add(&mut x, &multiply(&attended, next(), TOKENS));
-            let mut wide = multiply(&normalize(&x, width), next(), TOKENS);
-            debug_assert_eq!(wide.len(), TOKENS * hidden);
+            let mixed = multiply(&normalize(&x, width), next(), total_rows);
+            attend_batch(
+                &mixed,
+                count,
+                tokens,
+                width,
+                heads,
+                &mut scores,
+                &mut attended,
+            );
+            add(&mut x, &multiply(&attended, next(), total_rows));
+            let mut wide = multiply(&normalize(&x, width), next(), total_rows);
+            debug_assert_eq!(wide.len(), total_rows * hidden);
             for number in &mut wide {
                 *number = number.max(0.0);
             }
-            add(&mut x, &multiply(&wide, next(), TOKENS));
+            add(&mut x, &multiply(&wide, next(), total_rows));
         }
-        multiply(&normalize(&x, width), next(), TOKENS)
+        multiply(&normalize(&x, width), next(), total_rows)
     }
 }
 
-/// Lets every token read every other one. `mixed` holds queries, keys and values.
-#[expect(clippy::cast_precision_loss, reason = "a head is small")]
-fn attend(mixed: &[f32], width: usize, heads: usize) -> Vec<f32> {
-    let depth = width / heads;
-    let scale = 1.0 / (depth as f32).sqrt();
-    let mut attended = vec![0.0; TOKENS * width];
-    let mut scores = vec![0.0; TOKENS * TOKENS];
-    for head in 0..heads {
-        let [queries, keys, values] = [0, 1, 2].map(|part| &mixed[part * width + head * depth..]);
-        let row = 3 * width;
-        product(
-            [TOKENS, depth, TOKENS],
-            scale,
-            (queries, [row, 1]),
-            (keys, [1, row]),
-            (&mut scores, TOKENS),
-        );
-        for scores in scores.as_chunks_mut::<TOKENS>().0 {
-            let most = scores.iter().copied().fold(f32::MIN, f32::max);
-            let mut sum = 0.0;
-            for score in &mut *scores {
-                *score = (*score - most).exp();
-                sum += *score;
-            }
-            for score in scores {
-                *score /= sum;
+/// Bilinearly interpolates the `8x8` positional embedding grid to `token_rows x token_cols`.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "token grid dimensions are small non-negative integers"
+)]
+fn interpolate_place(
+    place: &[f32],
+    token_rows: usize,
+    token_cols: usize,
+    width: usize,
+) -> Vec<f32> {
+    let mut out = vec![0.0; token_rows * token_cols * width];
+    let src_max = (FAST_TOKEN_SIDE - 1) as f32;
+    let r_den = token_rows.saturating_sub(1).max(1) as f32;
+    let c_den = token_cols.saturating_sub(1).max(1) as f32;
+    for r in 0..token_rows {
+        let sr = (r as f32) * src_max / r_den;
+        let r0 = (sr.floor() as usize).min(FAST_TOKEN_SIDE - 1);
+        let r1 = (r0 + 1).min(FAST_TOKEN_SIDE - 1);
+        let wr = sr - r0 as f32;
+        for c in 0..token_cols {
+            let sc = (c as f32) * src_max / c_den;
+            let c0 = (sc.floor() as usize).min(FAST_TOKEN_SIDE - 1);
+            let c1 = (c0 + 1).min(FAST_TOKEN_SIDE - 1);
+            let wc = sc - c0 as f32;
+
+            let p00 = &place[(r0 * FAST_TOKEN_SIDE + c0) * width..][..width];
+            let p01 = &place[(r0 * FAST_TOKEN_SIDE + c1) * width..][..width];
+            let p10 = &place[(r1 * FAST_TOKEN_SIDE + c0) * width..][..width];
+            let p11 = &place[(r1 * FAST_TOKEN_SIDE + c1) * width..][..width];
+            let dst = &mut out[(r * token_cols + c) * width..][..width];
+            let w00 = (1.0 - wr) * (1.0 - wc);
+            let w01 = (1.0 - wr) * wc;
+            let w10 = wr * (1.0 - wc);
+            let w11 = wr * wc;
+            for i in 0..width {
+                dst[i] = w00 * p00[i] + w01 * p01[i] + w10 * p10[i] + w11 * p11[i];
             }
         }
-        product(
-            [TOKENS, TOKENS, depth],
-            1.0,
-            (&scores, [TOKENS, 1]),
-            (values, [row, 1]),
-            (&mut attended[head * depth..], width),
-        );
     }
-    attended
+    out
+}
+
+/// Runs multi-head self-attention for a batch of `count` boards with `tokens` each.
+#[expect(clippy::cast_precision_loss, reason = "a head is small")]
+fn attend_batch(
+    mixed: &[f32],
+    count: usize,
+    tokens: usize,
+    width: usize,
+    heads: usize,
+    scores: &mut [f32],
+    attended: &mut [f32],
+) {
+    let depth = width / heads;
+    let scale = 1.0 / (depth as f32).sqrt();
+    let row = 3 * width;
+    let mixed_board = tokens * row;
+    let att_board = tokens * width;
+    attended.fill(0.0);
+    for b in 0..count {
+        let board_mixed = &mixed[b * mixed_board..(b + 1) * mixed_board];
+        let board_att = &mut attended[b * att_board..(b + 1) * att_board];
+        for head in 0..heads {
+            let [queries, keys, values] =
+                [0, 1, 2].map(|part| &board_mixed[part * width + head * depth..]);
+            product(
+                [tokens, depth, tokens],
+                scale,
+                (queries, [row, 1]),
+                (keys, [1, row]),
+                (scores, tokens),
+            );
+            for row_scores in scores.chunks_exact_mut(tokens) {
+                let most = row_scores.iter().copied().fold(f32::MIN, f32::max);
+                let mut sum = 0.0;
+                for score in &mut *row_scores {
+                    *score = (*score - most).exp();
+                    sum += *score;
+                }
+                for score in row_scores {
+                    *score /= sum;
+                }
+            }
+            product(
+                [tokens, tokens, depth],
+                1.0,
+                (scores, [tokens, 1]),
+                (values, [row, 1]),
+                (&mut board_att[head * depth..], width),
+            );
+        }
+    }
 }
 
 fn normalize(x: &[f32], width: usize) -> Vec<f32> {
@@ -434,5 +577,32 @@ mod tests {
             Some(&SearchWeights::default())
         );
         Network::decode(&network.encode()[..100]).unwrap_err();
+    }
+
+    #[test]
+    fn batched_and_large_grid_forward_match_single_board() {
+        let mut rng = Rng::with_seed(9);
+        let network = Network::random(SMALL, &mut rng);
+        let b0: Vec<f32> = (0..TOKENS * INPUTS).map(|_| rng.f32()).collect();
+        let b1: Vec<f32> = (0..TOKENS * INPUTS).map(|_| rng.f32()).collect();
+        let mut both = b0.clone();
+        both.extend_from_slice(&b1);
+        let batched = Evaluator::forward_batch(&network, &both, 2);
+        let single0 = network.forward(&b0);
+        let single1 = network.forward(&b1);
+        for (a, b) in batched[..TOKENS * OUTPUTS].iter().zip(&single0) {
+            assert!((a - b).abs() < 1e-4);
+        }
+        for (a, b) in batched[TOKENS * OUTPUTS..].iter().zip(&single1) {
+            assert!((a - b).abs() < 1e-4);
+        }
+
+        // Dynamic 32x32 (11x11 tokens) and 50x50 (17x17 tokens) grids run cleanly.
+        for side in [11, 17] {
+            let big: Vec<f32> = (0..side * side * INPUTS).map(|_| rng.f32()).collect();
+            let out = network.forward_grid(&big, side, side);
+            assert_eq!(out.len(), side * side * OUTPUTS);
+            assert!(out.iter().all(|v| v.is_finite()));
+        }
     }
 }
