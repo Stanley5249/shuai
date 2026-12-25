@@ -20,14 +20,6 @@ pub struct Tally {
     pub open: usize,
 }
 
-impl Tally {
-    /// The share of won games, where a game without a winner counts half.
-    pub fn share(self) -> f64 {
-        let games = self.won + self.lost + self.open;
-        (self.won as f64 + self.open as f64 / 2.0) / games as f64
-    }
-}
-
 struct Match {
     game: Game,
     /// Which player each side is.

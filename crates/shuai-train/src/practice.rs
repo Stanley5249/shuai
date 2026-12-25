@@ -50,7 +50,7 @@ struct Table {
 
 impl Table {
     fn new(mut rng: Rng) -> Self {
-        let setup = random_map(&[1, 2], rng.u64(..));
+        let setup = random_map(&[1, 2], rng.u64((1 << 32)..));
         let game = Game::new(&setup).expect("generated maps are valid");
         let seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
         Self {
@@ -83,30 +83,39 @@ struct Task {
     goal: f32,
 }
 
+#[derive(Clone, Copy)]
+pub enum Budget {
+    Rounds(std::num::NonZeroUsize),
+    Time(Duration),
+}
+
 /// Improves a network by playing against itself.
 pub fn practice(
     python: &str,
     first: &Network,
     output: &Path,
-    time: Duration,
+    budget: Budget,
+    mut rng: Rng,
 ) -> Result<(), Box<dyn Error>> {
     let shape = first.shape();
     let mut device = Device::start(python, shape, first.weights())?;
     let mut optimizer = Optimizer::new(shape, first.weights().to_vec(), AVERAGE_KEEP);
-    let mut rng = Rng::new();
     let mut tables: Vec<Table> = (0..TABLES).map(|_| Table::new(rng.fork())).collect();
     let mut inputs = vec![Bf16::default(); TURNS * BOARDS * BOARD_INPUTS];
     let started = Instant::now();
     let mut last_exam = Instant::now();
     let mut rate = FIRST_RATE;
     for round in 1.. {
-        let done = (started.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.0);
+        let done = match budget {
+            Budget::Rounds(rounds) => round as f32 / rounds.get() as f32,
+            Budget::Time(time) => (started.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.0),
+        };
         let between = |[start, end]: [f32; 2]| start * (end / start).powf(done);
         let round_start = Instant::now();
         let mut moments = Vec::with_capacity(TURNS);
-        let mut lengths = Vec::new();
+        let mut outcomes = Vec::new();
         for inputs in inputs.as_chunks_mut::<{ BOARDS * BOARD_INPUTS }>().0 {
-            moments.push(play_turn(&mut device, &mut tables, inputs, &mut lengths)?);
+            moments.push(play_turn(&mut device, &mut tables, inputs, &mut outcomes)?);
         }
         let values = look(&mut device, &tables)?;
         let played = round_start.elapsed().as_secs_f32();
@@ -138,14 +147,14 @@ pub fn practice(
             device.load(&optimizer.weights)?;
         }
         println!(
-            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches at {rate:.1e}, change {:.4}, entropy {:.3}, {} games of {:.0} turns",
+            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches at {rate:.1e}, change {:.4}, entropy {:.3}, {} decisive, {} truncated",
             started.elapsed().as_secs_f32(),
             played,
             round_start.elapsed().as_secs_f32() - played,
             change / batches,
             entropy / batches,
-            lengths.len(),
-            f64::from(lengths.iter().sum::<u32>()) / lengths.len().max(1) as f64
+            outcomes.iter().filter(|&&decisive| decisive).count(),
+            outcomes.iter().filter(|&&decisive| !decisive).count()
         );
         if is_early {
             rate *= 0.8;
@@ -155,13 +164,14 @@ pub fn practice(
         if round % SAVE == 0 || done >= 1.0 {
             save(output, shape, &optimizer.average)?;
         }
-        if last_exam.elapsed() > EXAM || done >= 1.0 {
+        if matches!(budget, Budget::Time(_)) && (last_exam.elapsed() > EXAM || done >= 1.0) {
             let sides = [optimizer.average.as_slice(), first.weights()];
             let started = Instant::now();
             let tally = play_all(&mut device, sides, 1_000_000)?;
             println!(
-                "exam: {:.1}% against the first weights, {} open, {:.0} s",
-                100.0 * tally.share(),
+                "exam against the first weights: {} wins, {} losses, {} open, {:.0} s",
+                tally.won,
+                tally.lost,
                 tally.open,
                 started.elapsed().as_secs_f32()
             );
@@ -197,7 +207,7 @@ fn play_turn(
     device: &mut Device,
     tables: &mut [Table],
     inputs: &mut [Bf16],
-    lengths: &mut Vec<u32>,
+    outcomes: &mut Vec<bool>,
 ) -> Result<Vec<Moment>, Box<dyn Error>> {
     (tables.par_iter())
         .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
@@ -214,7 +224,7 @@ fn play_turn(
         });
     // The faster `answer` rounds differently, which would look like a change of the moves.
     let outputs = device.learn()?.outputs;
-    let turns: Vec<([Moment; 2], Option<u32>)> = (tables.par_iter_mut())
+    let turns: Vec<([Moment; 2], Option<bool>)> = (tables.par_iter_mut())
         .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
         .map(|(table, outputs)| {
             let mut moments = [0, 1].map(|player| {
@@ -245,12 +255,11 @@ fn play_turn(
                     None => moment.value,
                 });
             }
-            let length = table.game.turn();
             *table = Table::new(table.rng.fork());
-            (moments, Some(length))
+            (moments, Some(winner.is_some()))
         })
         .collect();
-    lengths.extend(turns.iter().filter_map(|(_, length)| *length));
+    outcomes.extend(turns.iter().filter_map(|(_, outcome)| *outcome));
     Ok(turns.into_iter().flat_map(|(moments, _)| moments).collect())
 }
 

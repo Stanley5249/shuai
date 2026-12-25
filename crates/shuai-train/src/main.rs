@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
+//! shuai-train self-play <seed> <output> <rounds>
 //! shuai-train practice <weights> <output> [minutes]
 //! shuai-train compare <first weights> <second weights>
 //! ```
@@ -57,14 +58,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             let time = minutes(rest.first())?;
             imitation::imitate(&python, first, Path::new(folder), Path::new(output), time)
         }
+        ["self-play", seed, output, rounds] => {
+            let mut rng = Rng::with_seed(seed.parse()?);
+            let first = Network::random(SHAPE, &mut rng);
+            practice::practice(
+                &python,
+                &first,
+                Path::new(output),
+                practice::Budget::Rounds(rounds.parse()?),
+                rng,
+            )
+        }
         ["practice", first, output, rest @ ..] => practice::practice(
             &python,
             &load(first)?,
             Path::new(output),
-            minutes(rest.first())?,
+            practice::Budget::Time(minutes(rest.first())?),
+            Rng::new(),
         ),
         ["compare", first, second] => compare::compare(&python, first, second),
-        _ => Err("use imitate, practice or compare".into()),
+        _ => Err("use imitate, self-play, practice or compare".into()),
     }
 }
 
