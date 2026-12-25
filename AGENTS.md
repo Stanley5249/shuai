@@ -18,6 +18,8 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `GENERALS_IO_ROOM=<id>` keeps the bot in one private room. Without it, every match gets a new random room.
 
+`GENERALS_IO_QUEUE=1v1` queues for the ladder of the bot server instead. The [official FAQ](https://dev.generals.io/faq) allows bots only there, under a username that starts with `[Bot]`.
+
 `GENERALS_IO_BOT=fighter` plays whole matches instead of openings. `GENERALS_IO_BOT=shuai` does so with the network in the file that `SHUAI_NETWORK` names.
 
 `just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try the real bot there instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM` to `idle`, `expander` or `fighter`, which names its opponent.
