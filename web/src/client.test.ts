@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { EMPTY, MOUNTAIN } from "./board.ts";
-import { click, move, undo } from "./cursor.ts";
+import { click, move, step, undo } from "./cursor.ts";
 import type { View } from "./sim.ts";
 import { readStart } from "./start.ts";
 import { formatTurn, parseTurn } from "./turn.ts";
@@ -18,7 +18,7 @@ const VIEW: View = {
   end: 9,
   winning_team: null,
   teams: [1, 2],
-  players: [null, "fighter"],
+  players: [null, "shuai"],
   queues: [[{ start: 1, end: 2, half: false }], []],
 };
 const at = (tile: number, half = false) => ({ player: 0, tile, half });
@@ -47,6 +47,11 @@ test.each([
   expect(move(VIEW, at(from), end)).toEqual({ cursor: at(from) });
 });
 
+test("step moves the selection without queuing an attack", () => {
+  expect(step(VIEW, at(0, true), 1)).toEqual({ cursor: at(1) });
+  expect(step(VIEW, at(1), 5)).toEqual({ cursor: at(1) });
+});
+
 test("undo returns the selection only from the end of the undone move", () => {
   expect(undo(VIEW, at(2))).toEqual(at(1));
   expect(undo(VIEW, at(0))).toEqual(at(0));
@@ -59,16 +64,16 @@ test("an address names a replay or a game", () => {
     id: "seed-5",
     map: { seed: 5 },
     players: [
-      { name: "A", team: 1, bot: null },
-      { name: "B", team: 2, bot: "fighter" },
+      { name: "You", team: 1, bot: null },
+      { name: "Shuai", team: 2, bot: "shuai" },
     ],
   });
-  expect(read("?player=idle&team=3&player=human&team=1&seed=8&map=")).toEqual({
+  expect(read("?player=shuai&team=3&player=human&team=1&seed=8&map=")).toEqual({
     id: "seed-8",
     map: { seed: 8 },
     players: [
-      { name: "A", team: 3, bot: "idle" },
-      { name: "B", team: 1, bot: null },
+      { name: "Shuai", team: 3, bot: "shuai" },
+      { name: "You", team: 1, bot: null },
     ],
   });
   expect(read("?map=A+B&seed=8")).toMatchObject({ map: { text: "A B" } });

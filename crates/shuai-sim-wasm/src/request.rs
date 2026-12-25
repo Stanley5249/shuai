@@ -82,12 +82,23 @@ pub struct Player {
     pub bot: Option<String>,
 }
 
+/// Keeps a [`Shuai`] observer synced to the shown turn so `think` never replays from turn 0
+/// on repeated queries or forward ticks.
+struct ThoughtCache {
+    player: usize,
+    /// The turn that `bot` has observed up to (its observer has watched `0..turn`).
+    turn: u32,
+    bot: Shuai,
+    thoughts: Option<Thoughts>,
+}
+
 /// The game of this module, once there is one.
 #[derive(Default)]
 pub struct Host {
     roster: Arc<Roster>,
     network: Option<Arc<Network>>,
     sandbox: Option<Sandbox>,
+    thought_cache: Option<ThoughtCache>,
     /// One per player.
     updates: Vec<Updates>,
 }
@@ -103,6 +114,7 @@ impl Host {
                 let mut roster = Roster::default();
                 Shuai::join(&mut roster, network);
                 self.roster = Arc::new(roster);
+                self.thought_cache = None;
                 json!({ "ok": null })
             }
             Err(error) => json!({ "error": error.to_string() }),
@@ -136,17 +148,34 @@ impl Host {
             Request::Bots => return Ok(json!(self.roster.names().collect::<Vec<_>>())),
             request => request,
         };
-        let sandbox = self.sandbox.as_mut().ok_or("there is no game yet")?;
         if let Request::Think { player } = request {
-            return Ok(think(sandbox, self.network.as_ref(), player));
+            let sandbox = self.sandbox.as_ref().ok_or("there is no game yet")?;
+            return Ok(think(
+                sandbox,
+                self.network.as_ref(),
+                &mut self.thought_cache,
+                player,
+            ));
         }
         if let Request::Updates = request {
+            let sandbox = self.sandbox.as_ref().ok_or("there is no game yet")?;
             let game = sandbox.game();
             let updates: Vec<_> = (self.updates.iter_mut().enumerate())
                 .map(|(player, updates)| updates.next(game, player))
                 .collect();
             return Ok(json!({ "updates": updates, "winning_team": game.winning_team() }));
         }
+        if let Request::Tick = request {
+            let sandbox = self.sandbox.as_mut().ok_or("there is no game yet")?;
+            return Ok(json!(tick_with_cache(sandbox, &mut self.thought_cache)));
+        }
+        if matches!(
+            request,
+            Request::Seek { .. } | Request::Branch | Request::Assign { .. }
+        ) {
+            self.thought_cache = None;
+        }
+        let sandbox = self.sandbox.as_mut().ok_or("there is no game yet")?;
         play(sandbox, request).map_err(|error| error.to_string())
     }
 
@@ -159,9 +188,44 @@ impl Host {
             "map": start.setup.to_string(),
         });
         self.updates = vec![Updates::default(); start.usernames.len()];
+        self.thought_cache = None;
         self.sandbox = Some(sandbox);
         shown
     }
+}
+
+fn tick_with_cache(sandbox: &mut Sandbox, cache: &mut Option<ThoughtCache>) -> Vec<Defeat> {
+    let prev = cache.as_ref().and_then(|cached| {
+        let turn = sandbox.game().turn();
+        (cached.turn == turn && !sandbox.game().is_dead(cached.player)).then(|| {
+            (
+                cached.player,
+                turn,
+                sandbox.game().view(cached.player, false),
+            )
+        })
+    });
+    let defeats = sandbox.tick();
+    let new_turn = sandbox.game().turn();
+    match (cache.as_mut(), prev) {
+        (Some(cached), Some((player, prev_turn, prev_view))) if new_turn == prev_turn + 1 => {
+            let move_made = (sandbox.game().moves().iter().rev())
+                .take_while(|step| step.turn >= prev_turn)
+                .find(|step| step.turn == prev_turn && step.player == player)
+                .map(|step| Attack {
+                    start: step.start,
+                    end: step.end,
+                    half: step.half,
+                });
+            cached.bot.watch(&prev_view, move_made);
+            cached.turn = new_turn;
+            cached.thoughts = None;
+        }
+        _ => {
+            *cache = None;
+        }
+    }
+    defeats
 }
 
 fn create(
@@ -184,7 +248,6 @@ fn create(
 
 fn play(sandbox: &mut Sandbox, request: Request) -> Result<Value, SandboxError> {
     match request {
-        Request::Tick => return Ok(json!(sandbox.tick())),
         Request::Seek { turn } => sandbox.seek(turn),
         Request::Branch => sandbox.branch(),
         Request::Assign { player, bot } => sandbox.assign(player, bot)?,
@@ -206,6 +269,7 @@ fn play(sandbox: &mut Sandbox, request: Request) -> Result<Value, SandboxError> 
         Request::Record => return Ok(json!(sandbox.record().encode())),
         Request::Create { .. }
         | Request::Open { .. }
+        | Request::Tick
         | Request::Updates
         | Request::Think { .. }
         | Request::Bots => {
@@ -215,21 +279,44 @@ fn play(sandbox: &mut Sandbox, request: Request) -> Result<Value, SandboxError> 
     Ok(Value::Null)
 }
 
-fn think(sandbox: &Sandbox, network: Option<&Arc<Network>>, player: usize) -> Value {
+fn think(
+    sandbox: &Sandbox,
+    network: Option<&Arc<Network>>,
+    cache: &mut Option<ThoughtCache>,
+    player: usize,
+) -> Value {
     let game = sandbox.game();
-    let thoughts = network.and_then(|network| {
-        if player >= game.player_count() || game.is_dead(player) {
-            return None;
-        }
-        let mut shuai = Shuai::new(Arc::clone(network));
-        sandbox.show(player, &mut shuai);
-        shuai.think(&game.view(player, false))
-    });
+    let Some(network) = network else {
+        return Value::Null;
+    };
+    if player >= game.player_count() || game.is_dead(player) {
+        return Value::Null;
+    }
+    let turn = game.turn();
+    let needs_rebuild = cache
+        .as_ref()
+        .is_none_or(|cached| cached.player != player || cached.turn != turn);
+    if needs_rebuild {
+        let mut bot = Shuai::new(Arc::clone(network));
+        sandbox.show(player, &mut bot);
+        *cache = Some(ThoughtCache {
+            player,
+            turn,
+            bot,
+            thoughts: None,
+        });
+    }
+    let cached = cache.as_mut().expect("thought cache was just filled");
+    if cached.thoughts.is_none() {
+        // Evaluate on a clone so `cached.bot` stays strictly at `0..turn` until the next tick.
+        let mut probe = cached.bot.clone();
+        cached.thoughts = probe.think(&game.view(player, false));
+    }
     let Some(Thoughts {
         win,
         general,
         moves,
-    }) = thoughts
+    }) = &cached.thoughts
     else {
         return Value::Null;
     };
@@ -289,10 +376,14 @@ mod tests {
     #[test]
     fn a_text_map_is_played_recorded_and_opened_again() {
         let mut host = Host::default();
+        assert_eq!(
+            ask(&mut host, &json!({ "type": "bots" })).unwrap(),
+            json!([])
+        );
         let mut ask = |request: Value| ask(&mut host, &request).unwrap();
         let created = ask(json!({
             "type": "create", "id": "test", "map": { "text": "A . . . B\n. . 40 . ." },
-            "players": players(&[None, Some("expander")]),
+            "players": players(&[None, None]),
         }));
         for _ in 0..4 {
             ask(json!({ "type": "tick" }));

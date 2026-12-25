@@ -205,6 +205,61 @@ td select {
   background: transparent;
 }
 
+.hud {
+  text-align: left;
+}
+
+.turn-label {
+  font-size: var(--text-button);
+  white-space: nowrap;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0 var(--space-1);
+  font-size: var(--text);
+  font-weight: bold;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: var(--line-thin) solid var(--line-color);
+}
+
+.badge.inverted {
+  color: var(--paper);
+  background: var(--accent);
+  border: 0;
+}
+
+.role-chip {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  font-size: var(--text);
+  font-weight: bold;
+}
+
+.swatch {
+  display: inline-block;
+  width: var(--size-swatch);
+  height: var(--size-swatch);
+  background: var(--player);
+  border: var(--line-thin) solid var(--line-color);
+}
+
+.muted {
+  font-size: var(--text);
+  color: var(--line-color);
+}
+
+select.role.human {
+  font-weight: bold;
+  color: var(--accent);
+}
+
+tr.you td:not(.player) {
+  font-weight: bold;
+}
+
 input[type="checkbox"] {
   width: var(--size-check);
   height: var(--size-check);

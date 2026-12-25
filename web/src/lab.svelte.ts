@@ -1,50 +1,59 @@
-import moduleUrl from "../../target/wasm32-unknown-unknown/release/shuai_sim_wasm.wasm?url";
 import * as cursors from "./cursor.ts";
 import type { Action, Cursor } from "./cursor.ts";
-import { Sim } from "./sim.ts";
+import { SimWorker } from "./sim-worker.ts";
 import type { Start, Thoughts, View } from "./sim.ts";
-import { readStart, withSeed } from "./start.ts";
+import { readStart, SHUAI, withSeed } from "./start.ts";
 
-const compiled = WebAssembly.compileStreaming(fetch(moduleUrl));
+/** Clear separation between live gameplay and replay inspection. */
+export type Mode = "play" | "replay";
 
-/** The bot `shuai` needs a file that the server may not have. */
-const network = fetch("/network").then((response) => (response.ok ? response.bytes() : undefined));
+const worker = new SimWorker();
 
-async function newSim(): Promise<Sim> {
-  return new Sim(await compiled, await network);
-}
+/** The names of the loaded bots (only `shuai` when weights are available). */
+export const bots = worker.bots();
 
-/** The names of the bots. */
-export const bots = newSim().then((sim) => sim.bots());
-
-/** One game on the page: the shown turn, who looks at it, and the user's selection. */
+/** One game on the page: explicit play/replay mode, POV fog, and human cursor. */
 export class Lab {
   readonly start: Start;
   readonly bots: string[];
   view: View;
-  /** Whose fog the board shows, or `undefined` for none. */
+  mode = $state<Mode>("play");
+  /** Whose fog the board shows, or `undefined` for omniscient view. */
   viewer = $state<number>();
   cursor = $state.raw<Cursor>();
+  /** Whether the clock is advancing (live ticks in play mode, autoplay in replay mode). */
   playing = $state(false);
-  /** What Shuai thinks of the position of one player, while the user wants to know. */
+  /** Playback speed multiplier (1x = 2 ticks/sec, matching official generals.io). */
+  speed = $state(1);
+  /** What Shuai thinks of the shown position, fetched asynchronously off the UI thread. */
   thoughts = $state.raw<Thoughts & { player: number }>();
-  readonly #sim: Sim;
   #thinks = $state(false);
+  #ticking = false;
+  #seeking = false;
+  #queuedSeek: number | undefined;
+  #thoughtKey = "";
+  #thoughtEpoch = 0;
 
-  private constructor(sim: Sim, start: Start) {
-    this.#sim = sim;
+  private constructor(start: Start, view: View, availableBots: string[], mode: Mode) {
     this.start = start;
-    this.bots = sim.bots();
-    this.view = $state.raw(sim.view());
-    if (this.view.end > 0) return;
-    const humans = this.view.players.flatMap((bot, player) => (bot === null ? [player] : []));
-    if (humans.length === 1) this.look(humans[0]);
-    this.selectHome();
+    this.bots = availableBots;
+    this.view = $state.raw(view);
+    this.mode = mode;
+    if (mode === "play") {
+      const humans = this.view.players.flatMap((bot, player) => (bot === null ? [player] : []));
+      if (humans.length === 1) this.viewer = humans[0];
+      this.selectHome();
+      this.playing = !this.isOver;
+    } else {
+      this.viewer = undefined;
+      this.playing = false;
+    }
   }
 
   /** Starts the game or opens the replay that a page address names. */
   static async load(search: string): Promise<Lab> {
-    const request = readStart(search, () => Math.floor(Math.random() * 1_000_000));
+    const availableBots = await bots;
+    const request = readStart(search, () => Math.floor(Math.random() * 1_000_000), availableBots);
     if ("replay" in request) {
       const response = await fetch(`/replays/${encodeURIComponent(request.replay)}`);
       if (!response.ok) throw new Error(await response.text());
@@ -54,76 +63,149 @@ export class Lab {
       // Reloading the page or sharing its address repeats a random map too.
       history.replaceState(null, "", withSeed(search, request.map.seed));
     }
-    const sim = await newSim();
-    return new Lab(sim, sim.create(request));
+    const humans = request.players.flatMap((player, index) => (player.bot === null ? [index] : []));
+    const viewer = humans.length === 1 ? humans[0] : undefined;
+    const { start, view, bots: loadedBots } = await worker.create(request, viewer);
+    return new Lab(start, view, loadedBots, "play");
   }
 
-  /** Opens a replay file. */
+  /** Opens a replay file in replay mode. */
   static async open(file: Uint8Array): Promise<Lab> {
-    const sim = await newSim();
-    return new Lab(sim, sim.open(file));
+    const { start, view, bots: loadedBots } = await worker.open(file);
+    return new Lab(start, view, loadedBots, "replay");
   }
 
   get isOver(): boolean {
     return this.view.winning_team !== null;
   }
 
-  /** Whether the shown turn has a next one already. */
+  /** Whether the shown turn already has later recorded turns. */
   get isPast(): boolean {
     return this.view.turn < this.view.end;
   }
 
-  /** The player that commands without a selection are for. */
+  /** The human seat controlled by keyboard/mouse commands, if any. */
   get human(): number | undefined {
     if (this.cursor) return this.cursor.player;
     const player = this.view.players.indexOf(null);
     return player < 0 ? undefined : player;
   }
 
-  /** Plays one turn, and stops at the end of what was played before. */
-  tick() {
-    const { isPast } = this;
-    this.#sim.tick();
-    this.#refresh();
-    if (this.isOver || (isPast && !this.isPast)) this.playing = false;
+  /** Human-readable role label for a player seat. */
+  roleOf(player: number): string {
+    const bot = this.view.players[player];
+    if (bot === null) {
+      const humans = this.view.players.filter((entry) => entry === null).length;
+      return humans === 1 ? "You" : "Human";
+    }
+    return bot === SHUAI ? "Shuai" : (bot ?? "Bot");
+  }
+
+  /** Switches from live play to replay inspection without losing history. */
+  enterReplay(turn?: number) {
+    this.mode = "replay";
+    this.playing = false;
+    this.cursor = undefined;
+    if (turn !== undefined) {
+      void this.seek(turn);
+    } else {
+      this.#syncThoughts();
+    }
+  }
+
+  /** Branches if in the past and resumes live play from the shown turn. */
+  async resumePlay() {
+    if (this.isOver) return;
+    if (this.isPast) {
+      const view = await worker.branch(this.viewer);
+      this.#applyView(view);
+    }
+    this.mode = "play";
+    const humans = this.view.players.flatMap((bot, player) => (bot === null ? [player] : []));
+    if (humans.length === 1 && this.viewer === undefined) {
+      await this.look(humans[0]);
+    }
+    this.selectHome();
+    this.speed = 1;
+    this.playing = true;
+  }
+
+  /** Advances one turn off the UI thread. Overlapping calls are ignored so frames never pile up. */
+  async tick() {
+    if (this.#ticking) return;
+    if (this.mode === "replay" && !this.isPast) {
+      this.playing = false;
+      return;
+    }
+    if (this.isOver) {
+      this.playing = false;
+      return;
+    }
+    this.#ticking = true;
+    try {
+      const wasPast = this.view.turn < this.view.end;
+      const view = await worker.tick(this.viewer);
+      this.#applyView(view);
+      const reachedEnd = wasPast && view.turn >= view.end && this.mode === "replay";
+      if (view.winning_team !== null || reachedEnd) {
+        this.playing = false;
+      }
+    } finally {
+      this.#ticking = false;
+    }
   }
 
   togglePlaying() {
-    if (!this.playing && this.isOver) this.seek(0);
+    if (this.mode !== "replay") return;
+    if (!this.playing && !this.isPast) {
+      void this.seek(0).then(() => {
+        if (this.mode === "replay") this.playing = true;
+      });
+      return;
+    }
     this.playing = !this.playing;
   }
 
-  seek(turn: number) {
+  /** Coalesces rapid seeks (e.g. slider drags) so the worker never falls behind. */
+  async seek(turn: number) {
+    const target = Math.max(0, Math.min(turn, this.view.end));
+    this.mode = "replay";
     this.playing = false;
     this.cursor = undefined;
-    this.#sim.seek(Math.max(turn, 0));
-    this.#refresh();
+    this.#queuedSeek = target;
+    if (this.#seeking) return;
+    this.#seeking = true;
+    try {
+      while (this.#queuedSeek !== undefined) {
+        const next = this.#queuedSeek;
+        this.#queuedSeek = undefined;
+        const view = await worker.seek(next, this.viewer);
+        this.#applyView(view);
+      }
+    } finally {
+      this.#seeking = false;
+    }
   }
 
+  /** Steps forward or backward in replay mode. */
   step(turns: number) {
-    // Only one step past the end is new, because the bots decide it now.
-    if (turns === 1) {
-      this.playing = false;
-      this.tick();
-    } else this.seek(this.view.turn + turns);
+    if (this.mode !== "replay") return;
+    this.playing = false;
+    const target = Math.max(0, Math.min(this.view.turn + turns, this.view.end));
+    if (target === this.view.turn) return;
+    void this.seek(target);
   }
 
-  /** Continues from the shown turn and forgets the ones after it. */
-  branch() {
-    this.#sim.branch();
-    this.#refresh();
-    this.selectHome();
-  }
-
-  assign(player: number, bot: string | null) {
-    this.#sim.assign(player, bot);
+  async assign(player: number, bot: string | null) {
+    const view = await worker.assign(player, bot, this.viewer);
     if (this.cursor?.player === player) this.cursor = undefined;
-    this.#refresh();
+    this.#applyView(view);
   }
 
-  look(viewer: number | undefined) {
+  async look(viewer: number | undefined) {
     this.viewer = viewer;
-    this.#refresh();
+    const view = await worker.view(this.viewer);
+    this.#applyView(view);
   }
 
   get thinks(): boolean {
@@ -132,13 +214,19 @@ export class Lab {
 
   /** Whether there is a network to ask. */
   get canThink(): boolean {
-    return this.bots.includes("shuai") && this.start.usernames.length === 2;
+    return this.bots.includes(SHUAI) && this.start.usernames.length === 2;
   }
 
-  /** Shows or hides what Shuai would think in place of the player whose fog is shown. */
+  /** Shows or hides what Shuai would think in place of the viewed player. */
   toggleThoughts() {
     this.#thinks = !this.#thinks;
-    this.#refresh();
+    if (!this.#thinks) {
+      this.thoughts = undefined;
+      this.#thoughtKey = "";
+      this.#thoughtEpoch++;
+      return;
+    }
+    this.#syncThoughts();
   }
 
   click(tile: number) {
@@ -148,6 +236,12 @@ export class Lab {
   move(columns: number, rows: number) {
     this.#withCursor((view, cursor) =>
       cursors.move(view, cursor, cursor.tile + columns + rows * view.width),
+    );
+  }
+
+  stepCursor(columns: number, rows: number) {
+    this.#withCursor((view, cursor) =>
+      cursors.step(view, cursor, cursor.tile + columns + rows * view.width),
     );
   }
 
@@ -165,16 +259,18 @@ export class Lab {
 
   command(type: "undo" | "clear" | "surrender") {
     const player = this.human;
-    if (player === undefined || this.isPast) return;
+    if (player === undefined || this.mode !== "play" || this.isPast || this.isOver) return;
     if (type === "undo") {
       this.#withCursor((view, cursor) => ({ cursor: cursors.undo(view, cursor) }));
     }
-    this.#sim.command(type, player);
-    this.#refresh();
+    void worker.command(type, player, this.viewer).then((view) => {
+      this.#applyView(view);
+      if (this.isOver) this.playing = false;
+    });
   }
 
-  record(): Uint8Array<ArrayBuffer> {
-    return this.#sim.record();
+  record(): Promise<Uint8Array<ArrayBuffer>> {
+    return worker.record();
   }
 
   #withCursor(act: (view: View, cursor: Cursor) => Action) {
@@ -182,20 +278,36 @@ export class Lab {
     if (cursor) this.#act((view) => act(view, cursor));
   }
 
-  /** Selects and queues only on the last turn, because the ones before it are decided. */
+  /** Selects and queues only in live play mode. Cursor updates immediately without blocking. */
   #act(act: (view: View) => Action) {
-    if (this.isPast || this.isOver) return;
+    if (this.mode !== "play" || this.isPast || this.isOver) return;
     const { cursor, attack } = act(this.view);
     this.cursor = cursor;
     if (!cursor || !attack) return;
-    this.#sim.attack(cursor.player, attack);
-    this.#refresh();
+    void worker.attack(cursor.player, attack, this.viewer).then((view) => {
+      this.#applyView(view);
+    });
   }
 
-  #refresh() {
-    this.view = this.#sim.view(this.viewer);
+  #applyView(view: View) {
+    this.view = view;
+    this.#syncThoughts();
+  }
+
+  #syncThoughts() {
+    if (!this.#thinks || this.isOver) {
+      this.thoughts = undefined;
+      this.#thoughtKey = "";
+      return;
+    }
     const player = this.viewer ?? this.human ?? 0;
-    const thoughts = this.#thinks && !this.isOver ? this.#sim.think(player) : null;
-    this.thoughts = thoughts ? { ...thoughts, player } : undefined;
+    const key = `${this.view.turn}:${this.view.end}:${player}`;
+    if (key === this.#thoughtKey) return;
+    this.#thoughtKey = key;
+    const epoch = ++this.#thoughtEpoch;
+    void worker.think(player).then((thoughts) => {
+      if (epoch !== this.#thoughtEpoch || !this.#thinks) return;
+      this.thoughts = thoughts ? { ...thoughts, player } : undefined;
+    });
   }
 }

@@ -29,27 +29,25 @@ const ARROW = new Path2D("M-4 -3.5L3 0L-4 3.5Z");
 /** Less likely thoughts would only fill the board. */
 const SHOWN_CHANCE = 0.02;
 
-function background(board: View, tile: number, colors: string[]): string {
+type Sets = { cities: Set<number>; generals: Set<number> };
+
+function background(board: View, tile: number, colors: string[], sets: Sets): string {
   const terrain = board.terrain[tile] ?? FOG;
   if (terrain >= 0) return colors[terrain] ?? BOARD.empty;
   if (terrain === FOG || terrain === FOG_OBSTACLE) return BOARD.fog;
   if (terrain === MOUNTAIN) return BOARD.mountain;
-  return board.cities.includes(tile) || board.armies[tile] ? BOARD.neutral : BOARD.empty;
+  return sets.cities.has(tile) || board.armies[tile] ? BOARD.neutral : BOARD.empty;
 }
 
-function icon(board: View, tile: number): Path2D | undefined {
+function icon(board: View, tile: number, sets: Sets): Path2D | undefined {
   const terrain = board.terrain[tile];
   if (terrain === MOUNTAIN || terrain === FOG_OBSTACLE) return ICONS.mountain;
-  if (board.generals.includes(tile)) return ICONS.crown;
-  return board.cities.includes(tile) ? ICONS.city : undefined;
+  if (sets.generals.has(tile)) return ICONS.crown;
+  return sets.cities.has(tile) ? ICONS.city : undefined;
 }
 
 function drawText(context: CanvasRenderingContext2D, text: string, y = 16) {
-  context.font = "400 12px Quicksand, sans-serif";
-  context.textAlign = "center";
-  context.textBaseline = "middle";
   context.lineWidth = 2;
-  context.lineJoin = "round";
   context.strokeStyle = BOARD.outline;
   context.strokeText(text, 16, y, 30);
   context.fillStyle = BOARD.mark;
@@ -67,8 +65,9 @@ function drawTile(
   tile: number,
   colors: string[],
   cell: number,
+  sets: Sets,
 ) {
-  context.fillStyle = background(board, tile, colors);
+  context.fillStyle = background(board, tile, colors, sets);
   context.fillRect(0, 0, 32, 32);
   const terrain = board.terrain[tile] ?? FOG;
   if (terrain !== FOG && terrain !== FOG_OBSTACLE) {
@@ -76,7 +75,7 @@ function drawTile(
     context.strokeStyle = BOARD.line;
     context.strokeRect(0, 0, 32, 32);
   }
-  const shape = icon(board, tile);
+  const shape = icon(board, tile, sets);
   if (shape) {
     context.lineWidth = 1.2;
     context.strokeStyle = BOARD.line;
@@ -161,6 +160,10 @@ export function drawBoard(
   { cursor, thoughts }: { cursor: Cursor | undefined; thoughts: Thoughts | undefined },
   camera: Camera,
 ) {
+  const sets: Sets = {
+    cities: new Set(board.cities),
+    generals: new Set(board.generals.filter((tile): tile is number => tile !== null)),
+  };
   // Whole pixels leave no seams between tiles.
   const [x, y, cell] = [camera.x, camera.y, camera.cell].map(Math.round) as [
     number,
@@ -168,6 +171,10 @@ export function drawBoard(
     number,
   ];
   context.save();
+  context.font = "400 12px Quicksand, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.lineJoin = "round";
   context.translate(x, y);
   context.scale(cell / 32, cell / 32);
   const at: At = (tile, draw) => {
@@ -177,7 +184,7 @@ export function drawBoard(
     context.restore();
   };
   for (const tile of board.terrain.keys()) {
-    at(tile, () => drawTile(context, board, tile, colors, cell));
+    at(tile, () => drawTile(context, board, tile, colors, cell, sets));
   }
   if (thoughts) drawThoughts(context, board, thoughts, at);
   drawOrders(context, board, cursor, cell, at);

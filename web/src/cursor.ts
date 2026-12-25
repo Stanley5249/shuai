@@ -32,6 +32,14 @@ export function move(view: View, cursor: Cursor, end: number): Action {
   };
 }
 
+/** Moves the selection without queuing a move (official Shift+WASD and IJKL). */
+export function step(view: View, cursor: Cursor, end: number): Action {
+  if (!neighbors(view, cursor.tile).includes(end) || view.terrain[end] === MOUNTAIN) {
+    return { cursor };
+  }
+  return { cursor: { ...cursor, tile: end, half: false } };
+}
+
 /** Returns the selection after the newest move was undone. */
 export function undo(view: View, cursor: Cursor): Cursor {
   const last = view.queues[cursor.player]?.at(-1);

@@ -25,12 +25,13 @@ The site also has rough edges. The lab leaves them out:
 
 | Part | Look | Place in the lab |
 | --- | --- | --- |
+| Top-left HUD | Turn counter, Play/Replay state badge, and active role swatch | Top left corner |
 | Button | 18px, 10px by 20px padding. The hover state is gray with a longer shadow | Left stack, dialogs |
 | Tabs | 16px, joined, the choice in teal inside a white edge | Speeds, choices in the dialog |
-| Key bar | Joined cells with a bold key over its label | Bottom bar |
-| Slider | Range input with a teal thumb | Bottom bar |
-| Leaderboard | White cells with 2px black gaps | Top right corner |
-| Sheet | Gray bar with a teal title, near-white body with centered text, gray bar with buttons. As tall as its content | New Game, over a dark backdrop |
+| Key bar | Joined cells with a bold key over its label | Bottom replay bar |
+| Slider | Range input with a teal thumb | Bottom replay bar |
+| Leaderboard | White cells with 2px black gaps, Role column highlighting human seats | Top right corner |
+| Sheet | Gray bar with a teal title, near-white body with centered text, gray bar with buttons. As tall as its content | New Game, Surrender confirm, over a dark backdrop |
 | Error | Black text on light red | Above the form that caused it |
 
 A turn on the site is two updates of the server. A dot after the number marks the second half, so "42." is update 85.
@@ -41,15 +42,17 @@ The lab does things that the site does not, so a few controls have no original. 
 
 | Need | Control |
 | --- | --- |
-| See how long the game is, and scan it | The slider between the shown turn and the last one. The site has sliders only in its settings |
-| Continue from an earlier turn | "Branch Here" in the bar, in teal on an earlier turn because it is the next step there |
-| Change who plays | A "Played By" column in the leaderboard |
+| See turn, mode and role at a glance | A top-left block showing the turn (matching generals.io), Play/Replay state badge, and your color swatch |
+| Separate live Play from Replay | Live Play hides the timeline bar and uses official play key bindings (`Space` deselects, `Esc` confirms surrender, `Shift`+dir / `IJKL` moves selection). Replay shows the bottom bar and uses official replay bindings (`Space` autoplays, `ArrowLeft`/`ArrowRight` step 1, `Shift` steps 5 turns, `Ctrl` steps 1 round) |
+| See how long a replay is, and scan it | The slider in the Replay bar |
+| Continue from an earlier turn | "Play From Here" / "Resume Play" in Replay mode |
+| Change who plays | A "Role" column in the leaderboard highlighting human seats |
 | Play long games of bots | A 25x tab after the site's 10x |
-| See how a bot reads a position | "Show Thoughts" puts teal over the tiles where Shuai expects the general, draws its best moves as teal arrows, and adds a "Win" column |
+| See how Shuai reads a position | "Show Thoughts" puts teal over the tiles where Shuai expects the general, draws its best moves as teal arrows, and adds a "Win" column |
 | Start or open another game | "New Game", where the site has "Exit" |
 | Keep a game | "Save Replay" |
-| See who won | A block in place of "Surrender". A dialog would cover the map |
+| See who won | A block in the left stack beside "Watch Replay" |
 
-The number of the shown turn is also the site's "Jump to turn" input. "Surrender" does not ask for confirmation, because going back and branching undoes it. The map is in the middle of the window, or as near as the blocks beside it allow. The lab is made for wide windows, so it has no layout for phones.
+In Replay mode, the top-left turn number is also the site's "Jump to turn" input. The map is in the middle of the window, or as near as the blocks beside it allow. The lab is made for wide windows, so it has no layout for phones.
 
 Before adding a control, look for the site's own answer. If there is none, add a row to the table above that names the need. Without a need to name, leave the control out.

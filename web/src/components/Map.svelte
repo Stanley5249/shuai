@@ -1,6 +1,7 @@
 <script lang="ts">
-  import type { Cursor } from "../cursor.ts";
+  import { untrack } from "svelte";
   import { devicePixelRatio, innerHeight, innerWidth } from "svelte/reactivity/window";
+  import type { Cursor } from "../cursor.ts";
   import { drawBoard } from "../draw.ts";
   import type { Camera } from "../draw.ts";
   import type { Thoughts, View } from "../sim.ts";
@@ -16,6 +17,7 @@
   let { board, colors, cursor, thoughts, onpick }: Props = $props();
 
   const ZOOM = { min: 10, max: 80 };
+  const ZOOM_PRESETS: Record<1 | 2 | 3, number> = { 1: 24, 2: 36, 3: 52 };
   /** How far the pointer moves, in pixels, before a click becomes a drag. */
   const DRAG = 5;
 
@@ -32,6 +34,7 @@
   /** Where the user moved the map, or `undefined` to fit it on the stage. */
   let moved = $state.raw<Camera>();
   let drag: { x: number; y: number; camera: Camera; moving: boolean } | undefined;
+  let frame = 0;
 
   const fitted = $derived.by((): Camera => {
     const largest = Math.floor(Math.min(free.width / board.width, free.height / board.height));
@@ -66,14 +69,48 @@
     moved = { x: x - (x - camera.x) * scale, y: y - (y - camera.y) * scale, cell };
   }
 
-  $effect(() => {
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
+  export function setZoom(preset: 1 | 2 | 3) {
+    const cell = ZOOM_PRESETS[preset];
+    const scale = cell / camera.cell;
+    moved = {
+      x: center.x - (center.x - camera.x) * scale,
+      y: center.y - (center.y - camera.y) * scale,
+      cell,
+    };
+  }
+
+  function render() {
+    frame = 0;
     const context = canvas.getContext("2d");
     if (!context) return;
+    context.clearRect(0, 0, canvas.width, canvas.height);
     const { x, y, cell } = camera;
     const scaled = { x: x * ratio, y: y * ratio, cell: cell * ratio };
     drawBoard(context, board, colors, { cursor, thoughts }, scaled);
+  }
+
+  function scheduleRender() {
+    if (frame) return;
+    frame = requestAnimationFrame(render);
+  }
+
+  // Only reallocate the canvas backing buffer when the viewport or DPI changes.
+  $effect(() => {
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    untrack(scheduleRender);
+  });
+
+  // Redraw on board, cursor, thoughts, or camera changes without reallocating the canvas.
+  $effect(() => {
+    const tracked = [board, colors, cursor, thoughts, camera];
+    if (tracked.length > 0) scheduleRender();
+    return () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
   });
 
   function pointerdown(event: PointerEvent) {

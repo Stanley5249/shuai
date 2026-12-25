@@ -1,6 +1,6 @@
 <script lang="ts">
   import { bots } from "../lab.svelte.ts";
-  import { botOf, HUMAN, MAX_PLAYERS, newPlayer, readPlayers } from "../start.ts";
+  import { botOf, HUMAN, MAX_PLAYERS, newPlayer, readPlayers, SHUAI } from "../start.ts";
   import { colorOf } from "../theme.ts";
   import Tabs from "./Tabs.svelte";
 
@@ -21,7 +21,7 @@
   );
   /** Every player there can be, so that changing the count forgets no choice. */
   let players = $state(
-    Array.from({ length: MAX_PLAYERS }, (_, index) => given[index] ?? newPlayer(index, "fighter")),
+    Array.from({ length: MAX_PLAYERS }, (_, index) => given[index] ?? newPlayer(index, SHUAI)),
   );
   let chosenCount = $state(given.length);
   let map = $state(address.get("map") ?? "");
@@ -30,6 +30,14 @@
     source === "Map Text" ? new Set(map.match(/\b[A-P]\b/g)).size : chosenCount,
   );
 
+  // If no network weights are loaded, fall back to human seats so the form stays valid.
+  void bots.then((names) => {
+    if (names.includes(SHUAI)) return;
+    for (const player of players) {
+      if (player.bot === SHUAI) player.bot = null;
+    }
+  });
+
   /** Writes dates as 2026-01-31 12:00:00, which sorts and reads the same for everyone. */
   const LOCALE = "sv-SE";
   type Saved = { id: string; saved: number };
@@ -37,6 +45,12 @@
 
   let dialog: HTMLDialogElement;
   let fileInput = $state<HTMLInputElement>();
+
+  function optionLabel(choice: string): string {
+    if (choice === HUMAN) return "Human";
+    if (choice === SHUAI) return "Shuai";
+    return choice;
+  }
 
   export function show() {
     if (dialog.open) return;
@@ -148,33 +162,37 @@
           <table>
             <thead>
               <tr>
-                <th>Player</th>
-                <th>Played By</th>
+                <th>Seat</th>
+                <th>Role</th>
                 <th>Team</th>
               </tr>
             </thead>
             <tbody>
-              {#each players.slice(0, count) as player, index (player.name)}
+              {#each players.slice(0, count) as player, index (index)}
                 <tr>
-                  <td class="player" style:--player={colorOf(index)}>{player.name}</td>
+                  <td class="player" style:--player={colorOf(index)}>
+                    {String.fromCharCode("A".charCodeAt(0) + index)}
+                  </td>
                   <td>
                     <select
                       name="player"
-                      aria-label={`Who plays ${player.name}`}
+                      aria-label={`Role for player ${index + 1}`}
                       bind:value={
                         () => player.bot ?? HUMAN, (choice) => (player.bot = botOf(choice))
                       }
                     >
-                      <option>{HUMAN}</option>
+                      <option value={HUMAN}>{optionLabel(HUMAN)}</option>
                       {#await bots then names}
-                        {#each names as name (name)}<option>{name}</option>{/each}
+                        {#each names as name (name)}
+                          <option value={name}>{optionLabel(name)}</option>
+                        {/each}
                       {/await}
                     </select>
                   </td>
                   <td>
                     <select
                       name="team"
-                      aria-label={`Team of ${player.name}`}
+                      aria-label={`Team of player ${index + 1}`}
                       bind:value={player.team}
                     >
                       {#each { length: MAX_PLAYERS }, team}
