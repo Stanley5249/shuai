@@ -42,18 +42,20 @@ const DEFAULT_SP_CANDIDATES: usize = 6;
 /// Multi-step belief rollout horizon for each self-play candidate.
 const ROLLOUT_STEPS: usize = 8;
 /// Scale converting search Q-value advantage into Gumbel-Zero completed-Q policy logits.
-const Q_SCALE: f32 = 16.0;
+const Q_SCALE: f32 = 35.0;
 /// Maximum prior logit gap allowed among evaluated candidates so sharp priors never drown out Q.
-const PRIOR_SPAN: f32 = 2.5;
+const PRIOR_SPAN: f32 = 2.0;
 /// Per-turn discount for terminal win targets so faster wins rank higher.
 const GAMMA: f32 = 0.998;
 /// Peak learning rate for Gumbel-Zero search-guided self-play.
 const PEAK_RATE: f32 = 4e-4;
 const WARMUP_STEPS: f32 = 32.0;
-const ENTROPY_WEIGHT: f32 = 0.012;
-const LOGIT_L2_WEIGHT: f32 = 0.002;
+/// Soft entropy floor: applies gentle repulsion only when policy entropy drops below this target.
+const ENTROPY_FLOOR: f32 = 2.3;
+const ENTROPY_FLOOR_STRENGTH: f32 = 0.03;
+const LOGIT_L2_WEIGHT: f32 = 0.0005;
 const WIN_WEIGHT: f32 = 1.5;
-const LOSER_POLICY_WEIGHT: f32 = 0.50;
+const LOSER_POLICY_WEIGHT: f32 = 0.45;
 const MOST_GRADIENT: f32 = 0.5;
 const AVERAGE_KEEP: f32 = 0.995;
 const EXAM: Duration = Duration::from_mins(20);
@@ -1000,19 +1002,33 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
                 .sum::<f32>();
 
             // Build true Gumbel AlphaZero completed-Q target distribution over ALL legal actions:
-            // unvisited actions keep their current logit (dq = 0) with zero self-imitation anchor,
-            // so policy only moves when search discovers genuine Q improvement over v_mix.
-            // Skip policy loss on immediate wait (PASS) turns so opening waits never bias PASS.
+            // unvisited actions keep their current logit (dq = 0), while strong Q_SCALE concentrates
+            // mass onto search-verified winners. Add a small 0.06 pull on the search-best action
+            // (never random choice) when search found a real positive margin, and apply entropy
+            // regularization ONLY as a soft floor below ENTROPY_FLOOR so policy learns fast without
+            // collapsing. Skip policy loss on immediate wait (PASS) turns.
             let skip_policy =
                 !sample.has_search && usize::from(sample.actions[sample.choice]) == PASS;
             let target_probs = if skip_policy {
                 None
             } else if sample.has_search {
                 let mut completed = raw_logits.clone();
+                let mut best_q: Option<(usize, f32)> = None;
                 for &(pos, dq) in &sample.q_advs {
                     completed[pos] += Q_SCALE * dq;
+                    if dq > 0.005 && best_q.is_none_or(|(_, best_dq)| dq > best_dq) {
+                        best_q = Some((pos, dq));
+                    }
                 }
-                Some(softmax(&completed))
+                let mut probs = softmax(&completed);
+                if let Some((best_pos, _)) = best_q {
+                    let bonus = if sample.won { 0.08 } else { 0.03 };
+                    for p in &mut probs {
+                        *p *= 1.0 - bonus;
+                    }
+                    probs[best_pos] += bonus;
+                }
+                Some(probs)
             } else {
                 // Forced general kills, lethal saves, and Verus optimal opening moves.
                 let mut probs: Vec<f32> = chances.iter().map(|&p| 0.15 * p).collect();
@@ -1020,6 +1036,11 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
                 Some(probs)
             };
 
+            let ent_w = if entropy < ENTROPY_FLOOR {
+                ENTROPY_FLOOR_STRENGTH * (ENTROPY_FLOOR - entropy)
+            } else {
+                0.0
+            };
             let mut policy_loss = 0.0_f32;
             if let Some(target_probs) = target_probs {
                 for ((&action, &target_p), ((&chance, &log), &logit)) in sample
@@ -1029,7 +1050,7 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
                     .zip(chances.iter().zip(&logs).zip(&raw_logits))
                 {
                     let slope = weight * (chance - target_p)
-                        + ENTROPY_WEIGHT * chance * (log + entropy)
+                        + ent_w * chance * (log + entropy)
                         + LOGIT_L2_WEIGHT * logit;
                     lesson.push_action(action.into(), slope);
                     if target_p > 0.0 {
