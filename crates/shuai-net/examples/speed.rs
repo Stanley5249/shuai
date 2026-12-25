@@ -40,9 +40,18 @@ fn measure_policy(network: &Arc<Network>) {
         let mut search_bot = Shuai::search(Arc::clone(network));
         let mut raw_probe = Shuai::raw(Arc::clone(network));
         let mut opp = Shuai::new(Arc::clone(network));
-        for _ in 0..250 {
+        for turn in 0..350 {
             if game.winning_team().is_some() {
                 break;
+            }
+            if matches!(turn, 50 | 100 | 150 | 200 | 300) {
+                let view0 = game.view(0, false);
+                let s0 = view0.scores.iter().find(|s| s.player == 0).unwrap();
+                let s1 = view0.scores.iter().find(|s| s.player == 1).unwrap();
+                println!(
+                    "seed {seed} t={turn:3}: search land={:3} army={:4} | std land={:3} army={:4}",
+                    s0.land, s0.army, s1.land, s1.army
+                );
             }
             let view0 = game.view(0, false);
             let t0 = Instant::now();
@@ -67,6 +76,11 @@ fn measure_policy(network: &Arc<Network>) {
             }
             game.tick();
         }
+        println!(
+            "seed {seed} end t={} winner={:?}",
+            game.turn(),
+            game.winning_team()
+        );
     }
     report("raw", &mut raw_us);
     report("search", &mut search_us);

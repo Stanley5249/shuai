@@ -49,8 +49,13 @@ async fn main() -> Result<()> {
     let build = match std::env::var("SHUAI_POLICY").as_deref() {
         Ok("raw") => Shuai::raw,
         Ok("search") => Shuai::search,
+        Ok("hybrid") => Shuai::hybrid,
         Ok("standard") | Err(std::env::VarError::NotPresent) => Shuai::new,
-        _ => return Err(miette!("SHUAI_POLICY must be standard, raw or search")),
+        _ => {
+            return Err(miette!(
+                "SHUAI_POLICY must be standard, raw, search or hybrid"
+            ));
+        }
     };
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));

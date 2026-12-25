@@ -26,6 +26,7 @@ enum Mode {
     Standard,
     Raw,
     Search,
+    Hybrid,
 }
 
 /// What a network thinks of a player's position.
@@ -63,11 +64,20 @@ impl Shuai {
         }
     }
 
-    /// Ranks the raw policy with a three-move expansion search.
+    /// Ranks legal moves with belief- and value-guided multi-step search over the network.
     #[must_use]
     pub fn search(network: Arc<Network>) -> Self {
         Self {
             mode: Mode::Search,
+            ..Self::new(network)
+        }
+    }
+
+    /// Combines the Verus-proved optimal opening with belief- and value-guided multi-step search.
+    #[must_use]
+    pub fn hybrid(network: Arc<Network>) -> Self {
+        Self {
+            mode: Mode::Hybrid,
             ..Self::new(network)
         }
     }
@@ -137,7 +147,7 @@ impl Shuai {
     fn choose(&mut self, view: &View) -> Option<Attack> {
         self.observe(view);
         let observer = self.observer.as_ref()?;
-        if self.mode == Mode::Standard {
+        if matches!(self.mode, Mode::Standard | Mode::Hybrid) {
             if let Some(attack) = tactical_move(view) {
                 self.opening = None;
                 return Some(attack);
@@ -161,7 +171,7 @@ impl Shuai {
             }
         }
         let (outputs, thoughts) = self.evaluate(view)?;
-        if self.mode == Mode::Search {
+        if matches!(self.mode, Mode::Search | Mode::Hybrid) {
             return crate::search::choose(view, observer, &self.network, &outputs, &thoughts);
         }
         if self.mode == Mode::Standard {
@@ -189,7 +199,7 @@ impl Bot for Shuai {
     }
 
     fn replay(&mut self, view: &View, played: Option<Attack>) {
-        if self.mode != Mode::Standard {
+        if !matches!(self.mode, Mode::Standard | Mode::Hybrid) {
             self.watch(view, played);
             return;
         }
