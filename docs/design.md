@@ -120,7 +120,7 @@ address -> readStart -> Lab -> Sim (JSON) -> Sandbox -> Game
 
 A recording keeps moves instead of boards. Going back plays it again from the start, which takes a few milliseconds. Going live shows each new bot every view up to that turn, so it remembers what it saw. Bots decide from their views alone, so a branch repeats the original until someone acts differently.
 
-The browser runs the module, so the lab needs no server to play. The page's address holds the players, teams and seed or map. A link or a reload therefore starts the same game, and `arena` prints such links for the games its first bot did not win.
+The browser runs the module, so the lab needs no server to play. The page's address holds the players, teams and seed or map. A reload starts a new game on the same map. `arena` saves up to ten losses or draws in `replays/` and links to those recordings. First and Second identify the checkpoints in command-line order, even when they swap seats.
 
 `Rooms` and `Match` in `web/server` offer the part of the protocol that `Session` uses in private rooms. They check the real bot end to end, and the lab opens the replays they save.
 

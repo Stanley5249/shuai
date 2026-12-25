@@ -8,9 +8,12 @@
 //! tactical checks. Each map is played twice with swapped sides, so an unfair map helps both.
 
 use std::error::Error;
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use shuai_net::{Network, Shuai};
 use shuai_sim::prelude::*;
@@ -24,6 +27,7 @@ struct Outcome {
     /// Which of the two checkpoints won, or `None` for a game without a winner in time.
     winner: Option<usize>,
     turns: u32,
+    replay: Option<Replay>,
 }
 
 struct Entry {
@@ -39,14 +43,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     let entries = [parse_entry(first)?, parse_entry(second)?];
     let games: u64 = options.first().map_or(Ok(200), |games| games.parse())?;
 
+    let run = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)?
+        .as_nanos();
     let started = Instant::now();
     let next_game = AtomicU64::new(0);
     let threads = std::thread::available_parallelism()?.get().div_ceil(2);
     let mut outcomes: Vec<Outcome> = std::thread::scope(|scope| {
         let play_some = || {
+            // Only the first LISTED misses from a worker can be in the first LISTED overall.
+            let mut remaining = LISTED;
             std::iter::repeat_with(|| next_game.fetch_add(1, Ordering::Relaxed))
                 .take_while(|number| *number < games)
-                .map(|number| play_one(&entries, number))
+                .map(|number| {
+                    let outcome = play_one(&entries, number, remaining > 0);
+                    if outcome.replay.is_some() {
+                        remaining -= 1;
+                    }
+                    outcome
+                })
                 .collect::<Vec<_>>()
         };
         let workers: Vec<_> = (0..threads).map(|_| scope.spawn(play_some)).collect();
@@ -69,13 +84,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         .sum();
     let seconds = started.elapsed().as_secs_f64();
     println!("{games} games, {turns} turns in {seconds:.1} s");
-    let missed = (outcomes.iter()).filter(|outcome| outcome.winner != Some(0));
-    for outcome in missed.take(LISTED) {
-        let seed = outcome.number / 2;
-        println!(
-            "{} turns: {LAB}/?player=shuai&player=shuai&seed={seed}",
-            outcome.turns
-        );
+    let folder =
+        std::env::var_os("REPLAYS").map_or_else(|| PathBuf::from("replays"), PathBuf::from);
+    for (number, turns, mut replay) in outcomes
+        .into_iter()
+        .filter_map(|one| Some((one.number, one.turns, one.replay?)))
+        .take(LISTED)
+    {
+        replay.id = format!("arena-{run}-{number}");
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(format!("{}.gior", replay.id));
+        fs::File::create_new(path)?.write_all(&replay.encode())?;
+        println!("{turns} turns: {LAB}/?replay={}", replay.id);
     }
     Ok(())
 }
@@ -91,7 +111,7 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
     })
 }
 
-fn play_one(entries: &[Entry; 2], number: u64) -> Outcome {
+fn play_one(entries: &[Entry; 2], number: u64, record: bool) -> Outcome {
     let seed = number / 2;
     let swapped = number % 2 == 1;
     let order = if swapped { [1, 0] } else { [0, 1] };
@@ -111,7 +131,12 @@ fn play_one(entries: &[Entry; 2], number: u64) -> Outcome {
         let side = usize::from(team - 1);
         if swapped { 1 - side } else { side }
     });
+    let replay = (record && winner != Some(0)).then(|| {
+        let names = order.map(|index| ["First", "Second"][index].to_owned());
+        Replay::record(String::new(), names.into(), setup, &game)
+    });
     Outcome {
+        replay,
         number,
         winner,
         turns: game.turn(),
