@@ -50,6 +50,17 @@ struct Parts {
 impl Device {
     /// Starts the worker with `python`, a command line that has TTNN.
     pub fn start(python: &str, shape: Shape, weights: &[f32]) -> Result<Self, Box<dyn Error>> {
+        let use_legacy = std::env::var("SHUAI_WORKER").as_deref() == Ok("legacy");
+        let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
+        let native_optimizer = !use_legacy && !cpu_optimizer;
+
+        if !native_optimizer {
+            for key in ["SHUAI_CHECKPOINT", "SHUAI_RESUME"] {
+                if std::env::var_os(key).is_some() {
+                    return Err(format!("{key} requires the TT optimizer. Unset SHUAI_WORKER and SHUAI_CPU_OPTIMIZER.").into());
+                }
+            }
+        }
         let mut end = 0;
         let mut part = |bytes: usize| {
             let start = end;
@@ -71,10 +82,6 @@ impl Device {
             .parent()
             .and_then(Path::parent)
             .ok_or("could not locate workspace root")?;
-        let use_legacy = std::env::var("SHUAI_WORKER").as_deref() == Ok("legacy");
-        let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
-        let native_optimizer = !use_legacy && !cpu_optimizer;
-
         let mut words = python.split_whitespace();
         let program = words.next().ok_or("the Python command is empty")?;
         let mut command = Command::new(program);
