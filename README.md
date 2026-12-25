@@ -18,6 +18,8 @@ A lost connection ends the session. Restart the bot to join again.
 
 ## Play offline
 
+See the [game rules](docs/game.md) and [evaluation protocol](docs/evaluation.md) to verify the simulator or compare bots.
+
 The simulator in `crates/shuai-sim` follows the rules of generals.io. The lab is a page for experiments with it. Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html), then start it.
 
 ```sh
