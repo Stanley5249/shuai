@@ -28,7 +28,9 @@ const TRACE: f32 = 0.9;
 const CLIP: f32 = 0.2;
 /// The most surprising positions teach the most, so only this share is used.
 const KEPT: f64 = 0.25;
+/// The highest learning rates at the start and at the end.
 const RATES: [f32; 2] = [2e-4, 2e-5];
+const FIRST_RATE: f32 = 1e-4;
 const ENTROPIES: [f32; 2] = [0.01, 0.001];
 /// How much the result counts, compared with the move.
 const WIN_WEIGHT: f32 = 0.5;
@@ -36,6 +38,8 @@ const MOST_GRADIENT: f32 = 0.267;
 const AVERAGE_KEEP: f32 = 0.999;
 /// An update ends early once the moves differ this much from those that were played.
 const MOST_CHANGE: f32 = 0.02;
+/// The learning rate grows while an average batch changes the moves less than this.
+const CALM_CHANGE: f32 = 0.008;
 const EXAM: Duration = Duration::from_mins(20);
 /// The rounds between two saved files.
 const SAVE: usize = 10;
@@ -102,6 +106,7 @@ pub fn practice(
     let mut inputs = vec![Bf16::default(); TURNS * BOARDS * BOARD_INPUTS];
     let started = Instant::now();
     let mut last_exam = Instant::now();
+    let mut rate = FIRST_RATE;
     for round in 1.. {
         let done = (started.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.0);
         let between = |[start, end]: [f32; 2]| start * (end / start).powf(done);
@@ -115,6 +120,8 @@ pub fn practice(
         let played = round_start.elapsed().as_secs_f32();
 
         let tasks = choose(&moments, &values, &mut rng);
+        rate = rate.min(between(RATES));
+        let mut is_early = false;
         let mut change = 0.0;
         let mut entropy = 0.0;
         let mut batches = 0.0;
@@ -131,14 +138,15 @@ pub fn practice(
             entropy += spread;
             batches += 1.0;
             if moved > MOST_CHANGE {
+                is_early = true;
                 break;
             }
             let gradient = device.backward()?;
-            optimizer.step(gradient, between(RATES), MOST_GRADIENT);
+            optimizer.step(gradient, rate, MOST_GRADIENT);
             device.load(&optimizer.weights)?;
         }
         println!(
-            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches, change {:.4}, entropy {:.3}, {} games of {:.0} turns",
+            "round {round}, {:.0} s: played {:.1} s, learned {:.1} s, {batches} batches at {rate:.1e}, change {:.4}, entropy {:.3}, {} games of {:.0} turns",
             started.elapsed().as_secs_f32(),
             played,
             round_start.elapsed().as_secs_f32() - played,
@@ -147,6 +155,11 @@ pub fn practice(
             lengths.len(),
             f64::from(lengths.iter().sum::<u32>()) / lengths.len().max(1) as f64
         );
+        if is_early {
+            rate *= 0.8;
+        } else if change / batches < CALM_CHANGE {
+            rate *= 1.05;
+        }
         if round % SAVE == 0 || done >= 1.0 {
             save(output, shape, &optimizer.average)?;
         }
