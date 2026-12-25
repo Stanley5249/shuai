@@ -37,7 +37,7 @@ fn measure_policy(network: &Arc<Network>) {
     for seed in 0..4_u64 {
         let setup = random_map(&[1, 2], seed);
         let mut game = Game::new(&setup).expect("generated maps are valid");
-        let mut search_bot = Shuai::search(Arc::clone(network));
+        let mut search_bot = Shuai::hybrid(Arc::clone(network));
         let mut raw_probe = Shuai::raw(Arc::clone(network));
         let mut opp = Shuai::new(Arc::clone(network));
         for turn in 0..350 {
@@ -49,7 +49,7 @@ fn measure_policy(network: &Arc<Network>) {
                 let s0 = view0.scores.iter().find(|s| s.player == 0).unwrap();
                 let s1 = view0.scores.iter().find(|s| s.player == 1).unwrap();
                 println!(
-                    "seed {seed} t={turn:3}: search land={:3} army={:4} | std land={:3} army={:4}",
+                    "seed {seed} t={turn:3}: hyb land={:3} army={:4} | std land={:3} army={:4}",
                     s0.land, s0.army, s1.land, s1.army
                 );
             }
