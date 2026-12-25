@@ -73,8 +73,9 @@ pub fn imitate(
     time: Duration,
 ) -> Result<(), Box<dyn Error>> {
     let mut library = library::read(folder)?;
+    let checked = validation_count(library.len())?;
     Rng::with_seed(0).shuffle(&mut library);
-    let checks = library.split_off(library.len() - library.len() / CHECKED);
+    let checks = library.split_off(library.len() - checked);
     let mut readers = open(&library, READERS);
     let mut checkers = open(&checks, BOARDS);
 
@@ -121,6 +122,24 @@ pub fn imitate(
         }
     }
     Ok(())
+}
+
+fn validation_count(games: usize) -> Result<usize, &'static str> {
+    if games < 2 {
+        return Err(
+            "imitation needs at least two usable games, one for training and one for validation",
+        );
+    }
+    Ok((games / CHECKED).max(1))
+}
+
+#[test]
+fn training_and_validation_each_need_a_game() {
+    validation_count(0).unwrap_err();
+    validation_count(1).unwrap_err();
+    assert_eq!(validation_count(2), Ok(1));
+    assert_eq!(validation_count(10), Ok(1));
+    assert_eq!(validation_count(100), Ok(2));
 }
 
 fn open(library: &[Arc<Record>], count: usize) -> Vec<Reader> {
