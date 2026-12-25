@@ -23,7 +23,7 @@ cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
 
 Each round advances 512 games by 128 ticks. Search guides move selection. The curriculum moves from tactical positions to full maps. Only completed games with a winner enter the replay buffer. The trainer learns from these moves and discounted outcomes once it has at least 16 episodes. Report truncations and actual update counts. Frequent truncation reduces the supply of training labels. Equal round budgets can yield different amounts of learning.
 
-Full training maps use seeds above the 32-bit range. Only the trainer may use hidden state for labels. Keep decisions limited to the player's view and memory.
+Use generated maps for training, arena games and smoke tests. A new generator seed cannot test whether the generator matches the current ladder. Full training maps use seeds above the 32-bit range. Only the trainer may use hidden state for labels. Keep decisions limited to the player's view and memory.
 
 ### Continuing training
 
@@ -67,6 +67,22 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - `hybrid:` adds tactical checks and the opening planner before search. Compare it with `search:` to isolate those additions.
 - An unprefixed path uses the existing opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 
+## Freeze a ladder map pool
+
+Use recent public 1v1 ladder starts for formal duels. Keep the cache outside the repository. The training folder contains the original `index.json` with replay IDs and start times in milliseconds, and the corresponding `gior/<id>.gior` files.
+
+```sh
+bun web/server/fetch-replays.ts "$cache" 10200 "$training"
+cargo run --release --example maps -- pool "$cache" "$training" > "$out/pool.json"
+sha256sum "$out/pool.json"
+```
+
+The count limits the recent index, not the number of eligible games. The downloader scans up to 30 days and fetches only games after the last training start. Reuse the cache to resume or use a new directory to refresh. The public feed can overrepresent active players. The sample describes available ladder games in that window.
+
+Pass every previous ladder run directory after `"$training"`, including failed runs and smoke tests. The builder excludes their sampled IDs and boards. It also excludes training IDs and all decodable training boards. Old or unsupported training games are excluded by ID and time. The pool contains only IDs, start times and unique starting boards. Keep the original cache for verification. Never select maps by player, result or game length.
+
+Record the pool hash and candidate before drawing one random seed. Keep the first draw. The sampler ranks boards by SHA-256 of the four big-endian seed bytes followed by the UTF-8 board text. It takes the first 100 without replacement and plays both seats on each. If the pool is too small, collect more games before drawing. Keep large synthetic maps in a separate development suite.
+
 ## Test a frozen candidate
 
 Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/generals-bot) with its dependencies built. Set `HUMAN_DIR` to its root and `HUMAN_PYTHON` to its Python executable. The adapter checks for a clean tracked tree and uses the local endpoint built into revision `8e41f136b5ee1b089c89bc3d1cf3f69458009b32`. Stop the lab first. The example is a two-game smoke test.
@@ -78,14 +94,21 @@ export SHUAI_POLICY=search
 bun web/server/duel.ts target/release/shuai scripts/human "$out/smoke" 3100000000 1
 ```
 
+For a formal run, append the frozen pool. Use a new output directory and a seed from the reserved range.
+
+```sh
+seed=$(bun -e 'console.log(require("node:crypto").randomInt(2 ** 31, 2 ** 32 - 99))')
+bun web/server/duel.ts target/release/shuai scripts/human "$out/formal" "$seed" 100 "$out/pool.json"
+```
+
 The duel runner builds the simulator and audits the results automatically. To verify a saved run again, use `cargo run --example audit -- "$out/smoke"`. The example seed is public. Exclude it from formal reports.
 
 Both executables receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. The default port is 8080 for Human.exe. Other clients can use `DUEL_PORT=0` for a free port. The server assigns seats before arrival, disables built-in players and hides lab routes. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
 
-Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first seed, candidate, opponent revision and pair count before playing. Keep a fresh seed range per run. For a formal report use 100 complete map pairs per opponent. Count wins over all 200 games, including draws in the denominator. Against a strong opponent, also report the non-loss rate (wins plus draws divided by valid games) to distinguish holding a draw from losing. Keep the win rate separate. Resample whole pairs for uncertainty. Report each opponent separately. Keep evaluation replays, moves and results out of training, reward design, search tuning and checkpoint selection. Changing seeds cannot undo tuning against an opponent.
+Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first seed, candidate, opponent revision and pair count before playing. Keep a fresh seed range per run. For a formal report use 100 complete ladder map pairs per opponent. The Human.exe target is at least 110 wins. Count wins over all 200 games, including draws in the denominator. Against a strong opponent, also report the non-loss rate (wins plus draws divided by valid games) to distinguish holding a draw from losing. Keep the win rate separate. The audit reports a percentile interval from 10,000 bootstrap samples of whole pairs. Report each opponent separately. Keep evaluation replays, moves and results out of training, reward design, search tuning and checkpoint selection. Changing seeds cannot undo tuning against an opponent.
 
 Record the code revision, checkpoint hash, training seed and budget, policy, opponent revision, seed range and audit result. Label short runs as smoke tests. If the audit fails, preserve the failed run and investigate it before reporting a score. A failed game cannot be replaced by dropping its map or keeping only the other seat.
 
-The runner records the schedule and file hashes in `run.json`, results from the first executable's perspective in `games.jsonl` and one replay per game. Record dependencies behind wrappers separately. A game without a winner at turn 2,000 is a draw. A crash, disconnect or wall timeout invalidates the run. The audit checks both seats, regenerates maps, requires executed moves from both players and replays each result. A replay omits idle turns after the final order, so only the server log establishes the draw deadline.
+The runner records the schedule and file hashes in `run.json`, results from the first executable's perspective in `games.jsonl` and one replay per game. Record dependencies behind wrappers separately. A game without a winner at turn 2,000 is a draw. A crash, disconnect or wall timeout invalidates the run. For ladder runs the audit checks the hash of `pool.json`, recomputes `sample.json` and checks each replay against its assigned board. Without a pool it labels the run as development only and regenerates maps from seeds. In both modes it checks both seats, requires executed moves from both players and replays each result. A replay omits idle turns after the final order, so only the server log establishes the draw deadline.
 
 [Average Joe](https://github.com/strakam/AverageJoe) and [Zerov3](https://github.com/strakam/Zerov3) remain unverified until each has an authenticated checkpoint and a tested client. A retrained or distilled model gets its own name and belongs in development.

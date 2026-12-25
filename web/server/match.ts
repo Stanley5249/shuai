@@ -10,7 +10,7 @@ export type Result = { replay: string; winner: number | null; turns: number; att
 export type Duel = {
   room: string;
   players: [string, string];
-  seed: number;
+  map: { seed: number } | { text: string };
   finish: (result: Result) => void;
   abort: (error: Error) => void;
 };
@@ -41,7 +41,7 @@ export class Match {
     this.#sim = sim;
     this.#sim.create({
       id: this.#id,
-      map: { seed: duel?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0] ?? 0 },
+      map: duel?.map ?? { seed: crypto.getRandomValues(new Uint32Array(1))[0] ?? 0 },
       players: seats.map((seat, player) => ({
         name: seat.username,
         team: player + 1,

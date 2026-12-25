@@ -1,4 +1,6 @@
 //! Replays a complete Socket.IO run before reporting results for the first client.
+mod ladder;
+
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
@@ -11,6 +13,7 @@ use shuai_sim::prelude::{Replay, random_map};
 struct Run {
     seed: u32,
     pairs: usize,
+    pool: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -21,6 +24,20 @@ struct Record {
     turns: u32,
     winner: Option<usize>,
     outcome: String,
+}
+
+fn interval(pair_wins: &[u32]) -> (u32, u32) {
+    let mut rng = fastrand::Rng::with_seed(0);
+    let count = u32::try_from(pair_wins.len()).expect("pair count fits the seed range");
+    let mut totals: Vec<u32> = (0..10_000)
+        .map(|_| {
+            (0..pair_wins.len())
+                .map(|_| pair_wins[rng.u32(..count) as usize])
+                .sum()
+        })
+        .collect();
+    totals.sort_unstable();
+    (totals[249], totals[9749])
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -35,6 +52,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         return Err("incomplete run".into());
     }
+    let sample = if let Some(hash) = &run.pool {
+        let expected = ladder::sample(&fs::read(folder.join("pool.json"))?, run.seed, run.pairs)?;
+        let actual: ladder::Sample =
+            serde_json::from_slice(&fs::read(folder.join("sample.json"))?)?;
+        if actual != expected || hash != &expected.sha256 {
+            return Err("ladder pool or sample differs from schedule".into());
+        }
+        println!("Ladder pool SHA-256: {hash}");
+        Some(expected)
+    } else {
+        println!("Generated maps (development only)");
+        None
+    };
+    let mut pair_wins = vec![0; run.pairs];
     for (i, line) in games.lines().enumerate() {
         let record: Record = serde_json::from_str(line)?;
         let id = record.replay;
@@ -46,10 +77,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             .checked_add(u32::try_from(i / 2)?)
             .ok_or("seed overflow")?;
         let replay = Replay::decode(&fs::read(folder.join(format!("{id}.gior")))?)?;
+        let expected = match &sample {
+            Some(sample) => sample.maps[i / 2].text.parse()?,
+            None => random_map(&[1, 2], seed.into()),
+        };
         if replay.id != id
             || record.seat != i % 2
             || record.seed != seed
-            || replay.setup != random_map(&[1, 2], seed.into())
+            || replay.setup != expected
         {
             return Err(format!("{id}: map or seat differs from schedule").into());
         }
@@ -68,6 +103,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Some(seat) if record.turns <= 2000 && game.turn() == record.turns => {
                 if seat == record.seat {
                     wins += 1;
+                    pair_wins[i / 2] += 1;
                     "win"
                 } else {
                     losses += 1;
@@ -90,5 +126,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         100.0 * f64::from(wins) / games,
         100.0 * f64::from(wins + draws) / games
     );
+    if run.pairs >= 100 {
+        let (lo, hi) = interval(&pair_wins);
+        println!(
+            "Paired bootstrap 95% win interval: {:.1}% to {:.1}%",
+            100.0 * f64::from(lo) / games,
+            100.0 * f64::from(hi) / games
+        );
+    }
     Ok(())
+}
+
+#[test]
+fn bootstrap_keeps_both_seats_together() {
+    assert_eq!(interval(&[1; 100]), (100, 100));
 }

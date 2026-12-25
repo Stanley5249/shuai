@@ -43,6 +43,7 @@ tracing-subscriber = "0.3"
 
 # Utilities
 fastrand = "2"
+sha2 = "0.10"
 lz-str = "0.2"
 
 # The network

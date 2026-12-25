@@ -160,7 +160,7 @@ async function playDuel(reverse: boolean, disconnect: boolean) {
     timing: { preGame: 5, turn: 10 },
     duel: {
       room: "private",
-      seed: 777,
+      map: { text: "A . # . B\n. . . . ." },
       players: ["id of left", "id of right"],
       finish: result.resolve,
       abort: result.reject,
@@ -195,7 +195,7 @@ async function playDuel(reverse: boolean, disconnect: boolean) {
 
 test("a duel keeps its seats and map when clients arrive in reverse order", async () => {
   const map = await playDuel(false, false);
-  expect(map.length).toBeGreaterThan(0);
+  expect(map.slice(2, 4)).toEqual([5, 2]);
   expect(await playDuel(true, false)).toEqual(map);
 });
 

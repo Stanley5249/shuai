@@ -13,7 +13,7 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 - Check [game rules](docs/game.md) for turn behavior and [game data](docs/game.md#client-data) for wire fields. When a rule changes, add a failing example first, update the spec and run `cargo test -p shuai-sim -- --include-ignored`. If the simulator disagrees with a capture, isolate the first difference before using its results.
 - Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `cargo run --release -p shuai-train -- self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
 - Select changes on paired development maps with `cargo run --release --example arena --`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
-- Freeze the candidate before `bun web/server/duel.ts`. Both clients play over Socket.IO. Report audited wins, losses and draws per opponent. Keep invalid runs and smoke tests separate from formal results. Never substitute a different model for an unavailable opponent.
+- Freeze the candidate and ladder pool before `bun web/server/duel.ts`. Use generated maps only for development. Both clients play over Socket.IO. Report audited wins, losses and draws per opponent. Keep invalid runs and smoke tests separate from formal results. Never substitute a different model for an unavailable opponent.
 
 ## Running
 

@@ -95,6 +95,15 @@ impl Replay {
         Self::parse(&Self::decompress(file)?)
     }
 
+    /// Reads only the replay ID and starting position from a `.gior` file.
+    ///
+    /// # Errors
+    /// Returns an error for damaged data or unsupported game rules.
+    pub fn decode_setup(file: &[u8]) -> Result<(String, Setup), ReplayError> {
+        let fields = Fields(serde_json::from_str(&Self::decompress(file)?)?);
+        Ok((fields.read(1)?, fields.setup()?))
+    }
+
     /// Returns the JSON text in a `.gior` file of any version.
     ///
     /// # Errors
@@ -111,40 +120,7 @@ impl Replay {
     pub fn parse(text: &str) -> Result<Self, ReplayError> {
         let fields = Fields(serde_json::from_str(text)?);
 
-        let version = fields.read(0)?;
-        if !(OLDEST_VERSION..=VERSION).contains(&version) {
-            return Err(ReplayError::Version(version));
-        }
-        for (index, name) in UNSUPPORTED {
-            if !fields.list::<Value>(index)?.is_empty() {
-                return Err(ReplayError::Unsupported(name));
-            }
-        }
-        let cities = |tiles, armies| -> Result<Vec<City>, ReplayError> {
-            Ok((fields.list(tiles)?.into_iter().zip(fields.list(armies)?))
-                .map(|(tile, army)| City { tile, army })
-                .collect())
-        };
-        let generals: Vec<usize> = fields.read(8)?;
-        let teams = match fields.read::<Option<Vec<u8>>>(12)? {
-            Some(teams) => teams,
-            None => (1..).take(generals.len()).collect(),
-        };
-        let options: Vec<Value> = fields.list(20)?;
-        let setup = Setup {
-            grid: Grid {
-                width: fields.read(2)?,
-                height: fields.read(3)?,
-            },
-            generals,
-            teams,
-            mountains: fields.read(9)?,
-            cities: cities(6, 7)?,
-            neutrals: cities(14, 15)?,
-            speed: options.first().and_then(Value::as_f64).unwrap_or(1.0),
-        };
-        setup.validate()?;
-
+        let setup = fields.setup()?;
         let in_game = |player| {
             if player < setup.generals.len() {
                 Ok(player)
@@ -355,6 +331,44 @@ impl Playback {
 struct Fields(Vec<Value>);
 
 impl Fields {
+    fn setup(&self) -> Result<Setup, ReplayError> {
+        let version = self.read(0)?;
+        if !(OLDEST_VERSION..=VERSION).contains(&version) {
+            return Err(ReplayError::Version(version));
+        }
+        for (index, name) in UNSUPPORTED {
+            if !self.list::<Value>(index)?.is_empty() {
+                return Err(ReplayError::Unsupported(name));
+            }
+        }
+        let cities = |tiles, armies| -> Result<Vec<City>, ReplayError> {
+            Ok((self.list(tiles)?.into_iter().zip(self.list(armies)?))
+                .map(|(tile, army)| City { tile, army })
+                .collect())
+        };
+        let generals: Vec<usize> = self.read(8)?;
+        let teams = match self.read::<Option<Vec<u8>>>(12)? {
+            Some(teams) => teams,
+            None => (1..).take(generals.len()).collect(),
+        };
+        let options: Vec<Value> = self.list(20)?;
+        let setup = Setup {
+            grid: Grid {
+                width: self.read(2)?,
+                height: self.read(3)?,
+            },
+            generals,
+            teams,
+            mountains: self.read(9)?,
+            cities: cities(6, 7)?,
+            neutrals: cities(14, 15)?,
+            speed: options.first().and_then(Value::as_f64).unwrap_or(1.0),
+        };
+        setup.validate()?;
+
+        Ok(setup)
+    }
+
     fn read<T: DeserializeOwned>(&self, index: usize) -> Result<T, ReplayError> {
         let value = self.0.get(index).unwrap_or(&Value::Null);
         T::deserialize(value).map_err(|source| ReplayError::Field { index, source })
