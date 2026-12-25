@@ -304,7 +304,12 @@ fn gather_all_candidates(
     add_front_gather_candidate(view, context, log_probs, &mut ranked);
     add_city_gather_candidate(view, observer, context, log_probs, &mut ranked);
     add_home_defense_gather_candidate(view, context, log_probs, &mut ranked);
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // Sampling by index requires a stable order even when the hash seed changes.
+    ranked.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| attack_key(a.first_move).cmp(&attack_key(b.first_move)))
+    });
     ranked
 }
 
@@ -1536,6 +1541,33 @@ mod tests {
             hidden: 32,
         };
         Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(seed)))
+    }
+
+    #[test]
+    fn tied_scores_follow_board_order_before_sampling() {
+        let setup: Setup = ". . . . .\n. A . . B\n. . . . .".parse().unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..8 {
+            game.tick();
+        }
+        let view = game.view(0, false);
+        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
+        let thoughts = Thoughts {
+            win: 0.5,
+            general: vec![0.0; view.grid.size()],
+            moves: vec![],
+        };
+        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let weights = SearchWeights([0.0; SEARCH_WEIGHTS]);
+        let ranked = rank_candidates(&view, &observer, &outputs, &thoughts, Some(&weights));
+        let ties: Vec<_> = ranked
+            .windows(2)
+            .filter(|p| p[0].1.total_cmp(&p[1].1).is_eq())
+            .collect();
+        assert_ne!(ties.len(), 0);
+        for pair in ties {
+            assert!(attack_key(pair[0].0) < attack_key(pair[1].0));
+        }
     }
 
     #[test]
