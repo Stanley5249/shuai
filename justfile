@@ -119,7 +119,16 @@ _fmt-oxfmt *args:
 _fmt-just *args:
     just --fmt {{ args }}
 
+# Play two external Socket.IO clients twice per map.
+duel first second folder seed pairs: _sim-wasm
+    bun web/server/duel.ts "{{ first }}" "{{ second }}" "{{ folder }}" "{{ seed }}" "{{ pairs }}"
+    just audit "{{ folder }}"
+
 # Compare captured live updates and public ladder results with the simulator.
 oracle:
     cargo test -p shuai-sim --lib --test live
     cargo run --quiet -p shuai-sim --example oracle
+
+# Verify the schedule, moves and outcomes of a finished duel.
+audit folder:
+    cargo run --quiet -p shuai-sim --example audit -- "{{ folder }}"

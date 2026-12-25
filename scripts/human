@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+test "$GENERALS_IO_ENDPOINT" = http://127.0.0.1:8080
+cd "${HUMAN_DIR:?Set HUMAN_DIR to the generals-bot checkout}"
+test "$(git rev-parse HEAD)" = 8e41f136b5ee1b089c89bc3d1cf3f69458009b32
+git diff --quiet HEAD --
+exec "${HUMAN_PYTHON:-python}" BotHost.py -name Human -userID "$GENERALS_IO_USER_ID" \
+    -g custom -roomID "$GENERALS_IO_ROOM" --no-ui --no-log -server local

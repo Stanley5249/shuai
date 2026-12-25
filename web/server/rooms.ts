@@ -1,7 +1,7 @@
 import type { Server } from "socket.io";
 import { Sim } from "../src/sim.ts";
 import { Match } from "./match.ts";
-import type { Client, Seat, SocketData, Timing } from "./match.ts";
+import type { Client, Duel, Seat, SocketData, Timing } from "./match.ts";
 import type { ClientEvents, ServerEvents } from "./protocol.ts";
 import type { ReplayStore } from "./replays.ts";
 
@@ -23,6 +23,7 @@ export class Rooms {
   readonly #newSim: () => Sim;
   readonly #replays: ReplayStore;
   readonly #timing: Timing;
+  readonly #duel: Duel | undefined;
   readonly #bots: string[];
   readonly #rooms = new Map<string, Room>();
   readonly #places = new Map<Client, Place>();
@@ -34,11 +35,13 @@ export class Rooms {
     network: Uint8Array | undefined,
     replays: ReplayStore,
     timing: Timing,
+    duel?: Duel,
   ) {
     this.#newSim = () => new Sim(module, network);
     this.#replays = replays;
     this.#timing = timing;
-    this.#bots = this.#newSim().bots();
+    this.#duel = duel;
+    this.#bots = duel ? [] : this.#newSim().bots();
   }
 
   listen(io: Server<ClientEvents, ServerEvents, object, SocketData>) {
@@ -67,6 +70,10 @@ export class Rooms {
   }
 
   #username(userId: string): string {
+    if (this.#duel) {
+      const seat = this.#duel.players.indexOf(userId);
+      return seat < 0 ? "" : `Player ${seat + 1}`;
+    }
     const username = this.#usernames.get(userId) ?? `Guest ${this.#usernames.size + 1}`;
     this.#usernames.set(userId, username);
     return username;
@@ -77,8 +84,14 @@ export class Rooms {
     const shared = this.#bots.includes(id) ? undefined : this.#rooms.get(id);
     const room = shared ?? { id, clients: [], votes: new Set() };
     if (room.clients.length === MAX_PLAYERS) return;
-    client.data = { username: this.#username(userId) };
+    if (this.#duel) {
+      const seat = this.#duel.players.indexOf(userId);
+      if (id !== this.#duel.room || seat < 0 || room.clients.some((c) => c.data.seat === seat))
+        return;
+      client.data = { username: this.#username(userId), seat };
+    } else client.data = { username: this.#username(userId) };
     room.clients.push(client);
+    if (this.#duel) room.clients.sort((a, b) => (a.data.seat ?? 0) - (b.data.seat ?? 0));
     if (!this.#bots.includes(id)) this.#rooms.set(id, room);
     this.#places.set(client, { room });
     this.#changed(room);
@@ -99,7 +112,7 @@ export class Rooms {
     if (this.#bots.includes(room.id)) seats.push({ username: room.id, bot: room.id });
     if (seats.length < 2 || room.votes.size < room.clients.length) return;
     this.#rooms.delete(room.id);
-    const match = new Match(this.#newSim(), this.#replays, this.#timing, seats);
+    const match = new Match(this.#newSim(), this.#replays, this.#timing, seats, this.#duel);
     for (const member of room.clients) this.#places.set(member, { match });
   }
 

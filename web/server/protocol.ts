@@ -33,7 +33,7 @@ export type ServerEvents = {
   game_over: () => void;
   game_start: (start: GameStart) => void;
   game_update: (update: GameUpdate) => void;
-  game_won: () => void;
+  game_won: (stars: null, rank: null) => void;
   pre_game_start: () => void;
   queue_update: (update: QueueUpdate) => void;
 };

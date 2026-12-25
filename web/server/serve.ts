@@ -1,7 +1,7 @@
 import { Server as Engine } from "@socket.io/bun-engine";
 import { Server } from "socket.io";
 import { LIVE_TIMING } from "./match.ts";
-import type { SocketData, Timing } from "./match.ts";
+import type { Duel, SocketData, Timing } from "./match.ts";
 import type { ClientEvents, ServerEvents } from "./protocol.ts";
 import { ReplayStore } from "./replays.ts";
 import { Rooms } from "./rooms.ts";
@@ -19,18 +19,26 @@ type Settings = {
   /** The built lab. */
   site?: string;
   timing?: Timing;
+  duel?: Duel;
 };
 
 /** Serves the lab and replay files over HTTP, and games for bots over Socket.IO. */
-export async function serve({ port, replays, network, site, timing = LIVE_TIMING }: Settings) {
+export async function serve({
+  port,
+  replays,
+  network,
+  site,
+  duel,
+  timing = LIVE_TIMING,
+}: Settings) {
   const store = new ReplayStore(replays);
   const engine = new Engine({ path: "/socket.io/" });
   const io = new Server<ClientEvents, ServerEvents, object, SocketData>({ serveClient: false });
   io.bind(engine);
   const module = await WebAssembly.compile(await Bun.file(MODULE).arrayBuffer());
-  const file = network === undefined ? undefined : Bun.file(network);
+  const file = duel || network === undefined ? undefined : Bun.file(network);
   const weights = (await file?.exists()) ? await file?.bytes() : undefined;
-  new Rooms(module, weights, store, timing).listen(io);
+  new Rooms(module, weights, store, timing, duel).listen(io);
 
   const http = Bun.serve({
     ...engine.handler(),
@@ -41,13 +49,15 @@ export async function serve({ port, replays, network, site, timing = LIVE_TIMING
       // A new file takes effect without a restart in the lab, but not in the rooms.
       "/network": async () =>
         file && (await file.exists()) ? new Response(file) : new Response(null, { status: 404 }),
-      "/replays": async () => Response.json(await store.list()),
-      "/replays/:id": (request) => store.read(request.params.id),
+      "/replays": async () =>
+        duel ? new Response(null, { status: 404 }) : Response.json(await store.list()),
+      "/replays/:id": (request) =>
+        duel ? new Response(null, { status: 404 }) : store.read(request.params.id),
     },
     async fetch(request, server) {
       const { pathname } = new URL(request.url);
       if (pathname.startsWith("/socket.io/")) return await engine.handleRequest(request, server);
-      if (site === undefined) return new Response("Build the lab first.", { status: 404 });
+      if (duel || site === undefined) return new Response("Build the lab first.", { status: 404 });
       const file = Bun.file(`${site}${pathname === "/" ? "/index.html" : pathname}`);
       return (await file.exists()) ? new Response(file) : new Response(null, { status: 404 });
     },

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { io } from "socket.io-client";
 import type { Socket } from "socket.io-client";
+import type { Result } from "./match.ts";
 import type { ClientEvents, ServerEvents } from "./protocol.ts";
 import { serve } from "./serve.ts";
 
@@ -68,9 +69,9 @@ class Player {
   readonly #received: { event: string; data: unknown[] }[] = [];
   #wake = Promise.withResolvers<undefined>();
 
-  constructor(name: string) {
+  constructor(name: string, url = server.url) {
     this.#name = name;
-    this.socket = io(server.url.href, { transports: ["websocket"], forceNew: true });
+    this.socket = io(url.href, { transports: ["websocket"], forceNew: true });
     this.socket.onAny((event: string, ...data: unknown[]) => {
       this.#received.push({ event, data });
       this.#wake.resolve(undefined);
@@ -149,4 +150,55 @@ test("a client that disconnects loses on the next turn", async () => {
   await second.next("game_update");
   first.socket.disconnect();
   await second.next("game_won");
+});
+
+async function playDuel(reverse: boolean, disconnect: boolean) {
+  const result = Promise.withResolvers<Result>();
+  const local = await serve({
+    port: 0,
+    replays: workDir,
+    timing: { preGame: 5, turn: 10 },
+    duel: {
+      room: "private",
+      seed: 777,
+      players: ["id of left", "id of right"],
+      finish: result.resolve,
+      abort: result.reject,
+    },
+  });
+  const left = new Player("left", local.url);
+  const right = new Player("right", local.url);
+  try {
+    expect((await fetch(new URL("/replays", local.url))).status).toBe(404);
+    const [first, second]: [Player, Player] = reverse ? [right, left] : [left, right];
+    first.socket.emit("join_private", "private", reverse ? "id of right" : "id of left");
+    await first.next("queue_update");
+    await second.join("private", 2);
+    first.socket.emit("set_force_start", "private", true);
+    const [start] = await left.next("game_start");
+    expect(start.playerIndex).toBe(0);
+    expect(start.usernames).toEqual(["Player 1", "Player 2"]);
+    expect((await right.next("game_start"))[0].playerIndex).toBe(1);
+    const [update] = await left.next("game_update");
+    if (disconnect) left.socket.disconnect();
+    else left.socket.emit("surrender");
+    const record = await result.promise;
+    expect(record.winner).toBe(1);
+    expect(await right.next("game_won")).toEqual([null, null]);
+    return update.map_diff;
+  } finally {
+    left.socket.disconnect();
+    right.socket.disconnect();
+    await local.stop();
+  }
+}
+
+test("a duel keeps its seats and map when clients arrive in reverse order", async () => {
+  const map = await playDuel(false, false);
+  expect(map.length).toBeGreaterThan(0);
+  expect(await playDuel(true, false)).toEqual(map);
+});
+
+test("a disconnect invalidates a duel", async () => {
+  await expect(playDuel(false, true)).rejects.toThrow("Client left");
 });

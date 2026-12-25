@@ -3,7 +3,17 @@ import type { Attack, Sim } from "../src/sim.ts";
 import type { ClientEvents, ServerEvents } from "./protocol.ts";
 import type { ReplayStore } from "./replays.ts";
 
-export type SocketData = { username: string };
+export type SocketData = { username: string; seat?: number };
+
+export const DUEL_TURNS = 2_000;
+export type Result = { replay: string; winner: number | null; turns: number; attacks: number[] };
+export type Duel = {
+  room: string;
+  players: [string, string];
+  seed: number;
+  finish: (result: Result) => void;
+  abort: (error: Error) => void;
+};
 export type Client = Socket<ClientEvents, ServerEvents, object, SocketData>;
 
 /** Who plays: a connected client, or a bot of the simulator. */
@@ -16,6 +26,8 @@ export const LIVE_TIMING: Timing = { preGame: 1500, turn: 500 };
 /** One game on the simulator, from `pre_game_start` until it is over or deserted. */
 export class Match {
   readonly #sim: Sim;
+  readonly #duel: Duel | undefined;
+  readonly #attacks = [0, 0];
   readonly #replays: ReplayStore;
   readonly #id = crypto.randomUUID().slice(0, 8);
   /** The clients still here, by player. */
@@ -23,12 +35,13 @@ export class Match {
   #state: "starting" | "playing" | "over" = "starting";
   #timer: Timer;
 
-  constructor(sim: Sim, replays: ReplayStore, timing: Timing, seats: Seat[]) {
+  constructor(sim: Sim, replays: ReplayStore, timing: Timing, seats: Seat[], duel?: Duel) {
+    this.#duel = duel;
     this.#replays = replays;
     this.#sim = sim;
     this.#sim.create({
       id: this.#id,
-      map: { seed: crypto.getRandomValues(new Uint32Array(1))[0] ?? 0 },
+      map: { seed: duel?.seed ?? crypto.getRandomValues(new Uint32Array(1))[0] ?? 0 },
       players: seats.map((seat, player) => ({
         name: seat.username,
         team: player + 1,
@@ -45,7 +58,10 @@ export class Match {
   attack(client: Client, attack: Attack & { index: number }) {
     const { start, end, index } = attack;
     if (![start, end, index].every((value) => Number.isSafeInteger(value) && value >= 0)) return;
-    this.#commanded(client, (player) => this.#sim.attack(player, attack));
+    this.#commanded(client, (player) => {
+      if (this.#duel) this.#attacks[player] = (this.#attacks[player] ?? 0) + 1;
+      this.#sim.attack(player, attack);
+    });
   }
 
   command(type: "undo" | "clear", client: Client) {
@@ -65,6 +81,11 @@ export class Match {
     const player = this.#clients.get(client);
     this.#clients.delete(client);
     if (player === undefined || this.#state === "over") return;
+    if (this.#duel) {
+      this.#duel.abort(new Error("Client left before the result"));
+      this.#finish();
+      return;
+    }
     this.#sim.command("leave", player);
     if (this.#clients.size === 0) this.#finish();
   }
@@ -103,9 +124,18 @@ export class Match {
     for (const [client, player] of this.#clients) {
       const update = updates[player];
       if (update) client.emit("game_update", update);
-      if (winning_team === player + 1) client.emit("game_won");
+      if (winning_team === player + 1) client.emit("game_won", null, null);
     }
-    if (winning_team !== null) this.#finish();
+    const turns = updates[0]?.turn ?? 0;
+    if (winning_team !== null || (this.#duel && turns >= DUEL_TURNS)) {
+      this.#finish();
+      this.#duel?.finish({
+        replay: this.#id,
+        winner: winning_team === null ? null : winning_team - 1,
+        turns,
+        attacks: this.#attacks,
+      });
+    }
   }
 
   #finish() {
