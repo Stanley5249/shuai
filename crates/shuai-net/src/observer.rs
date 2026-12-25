@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
@@ -212,26 +213,33 @@ impl Observer {
         }
     }
 
-    fn distances(&self, from: impl Iterator<Item = usize>) -> Vec<u16> {
-        let mut distances = vec![FAR; self.armies.len()];
-        let mut queue: Vec<usize> = from.collect();
-        for &tile in &queue {
+    fn fill_distances(
+        &self,
+        from: impl Iterator<Item = usize>,
+        distances: &mut Vec<u16>,
+        queue: &mut Vec<usize>,
+    ) {
+        distances.clear();
+        distances.resize(self.armies.len(), FAR);
+        queue.clear();
+        queue.extend(from);
+        for &tile in queue.iter() {
             distances[tile] = 0;
         }
         let mut position = 0;
         while let Some(&tile) = queue.get(position) {
             position += 1;
+            let next_dist = distances[tile] + 1;
             for next in self.frame.grid().neighbors(tile) {
                 let blocked =
                     matches!(self.terrain[next], Terrain::Mountain | Terrain::FogObstacle)
                         || self.is_city[next] && self.terrain[next] == Terrain::Empty;
                 if distances[next] == FAR && !blocked {
-                    distances[next] = distances[tile] + 1;
+                    distances[next] = next_dist;
                     queue.push(next);
                 }
             }
         }
-        distances
     }
 
     /// Writes what the network reads: [`INPUTS`] numbers for each token.
@@ -243,68 +251,96 @@ impl Observer {
         reason = "armies and turns are small enough for f32"
     )]
     pub fn encode(&self, inputs: &mut [f32]) {
+        #[derive(Default)]
+        struct EncodeScratch {
+            from_home: Vec<u16>,
+            from_enemy: Vec<u16>,
+            from_goal: Vec<u16>,
+            queue: Vec<usize>,
+        }
+        thread_local! {
+            static SCRATCH: RefCell<EncodeScratch> = RefCell::new(EncodeScratch::default());
+        }
+
         assert_eq!(inputs.len(), TOKENS * INPUTS);
         inputs.fill(0.0);
         let size = self.armies.len();
-        let from_home = self.distances(std::iter::once(self.home));
-        let from_enemy = self.distances((0..size).filter(|&tile| self.is_enemy(tile)));
-        let from_goal = self.distances(self.enemy_home.into_iter());
-        let near = |distance: u16| {
-            if distance == FAR {
-                0.0
-            } else {
-                1.0 / (1.0 + f32::from(distance) / 4.0)
+        SCRATCH.with_borrow_mut(|scratch| {
+            self.fill_distances(
+                std::iter::once(self.home),
+                &mut scratch.from_home,
+                &mut scratch.queue,
+            );
+            self.fill_distances(
+                (0..size).filter(|&tile| self.is_enemy(tile)),
+                &mut scratch.from_enemy,
+                &mut scratch.queue,
+            );
+            self.fill_distances(
+                self.enemy_home.into_iter(),
+                &mut scratch.from_goal,
+                &mut scratch.queue,
+            );
+            let from_home = &scratch.from_home;
+            let from_enemy = &scratch.from_enemy;
+            let from_goal = &scratch.from_goal;
+            let near = |distance: u16| {
+                if distance == FAR {
+                    0.0
+                } else {
+                    1.0 / (1.0 + f32::from(distance) / 4.0)
+                }
+            };
+            let flag = |condition: bool| f32::from(u8::from(condition));
+            let is_end = |attack: Option<Attack>, tile| attack.is_some_and(|step| step.end == tile);
+            for tile in 0..size {
+                let slot = self.frame.slot(tile);
+                let start = slot / CELLS * INPUTS + slot % CELLS * CHANNELS;
+                let cell = &mut inputs[start..start + CHANNELS];
+                let terrain = self.terrain[tile];
+                let is_visible = self.is_visible[tile];
+                let army = self.armies[tile] as f32;
+                cell[0] = 1.0;
+                cell[3] = flag(is_visible && terrain == Terrain::Empty);
+                cell[4] = flag(!is_visible);
+                cell[5] = flag(!self.is_seen[tile]);
+                cell[6] = flag(terrain == Terrain::Mountain);
+                cell[7] = flag(terrain == Terrain::FogObstacle);
+                cell[8] = flag(self.is_city[tile]);
+                cell[9] = flag(self.home == tile);
+                cell[10] = flag(self.enemy_home == Some(tile));
+                if self.is_mine(tile) {
+                    cell[1] = 1.0;
+                    cell[11] = logarithm(army) / 5.0;
+                    cell[12] = (army / 50.0).min(10.0);
+                    cell[13] = flag(army > 1.0);
+                    cell[14] = (army / 8.0).min(1.0);
+                } else if self.is_enemy(tile) && is_visible {
+                    cell[2] = 1.0;
+                    cell[15] = logarithm(army) / 5.0;
+                    cell[16] = (army / 50.0).min(10.0);
+                    cell[17] = (army / 8.0).min(1.0);
+                } else if self.is_enemy(tile) {
+                    cell[19] = 1.0;
+                    cell[20] = logarithm(army) / 5.0;
+                } else {
+                    cell[18] = army / 50.0;
+                }
+                if self.is_seen[tile] {
+                    cell[21] = logarithm((self.turn - self.seen_at[tile]) as f32) / 6.0;
+                }
+                cell[22] = flag(self.may_hide_general(tile));
+                cell[23] = flag(self.is_exposed[tile]);
+                cell[24] = near(from_home[tile]);
+                cell[25] = near(from_enemy[tile]);
+                cell[26] = near(from_goal[tile]);
+                cell[27] = flag(self.moves[0].is_some_and(|step| step.start == tile));
+                cell[28] = flag(is_end(self.moves[0], tile));
+                cell[29] = flag(is_end(self.moves[1], tile));
+                let change = logarithm(self.changes[tile] as f32) / 5.0;
+                cell[if self.is_mine(tile) { 31 } else { 30 }] = change;
             }
-        };
-        let flag = |condition: bool| f32::from(u8::from(condition));
-        let is_end = |attack: Option<Attack>, tile| attack.is_some_and(|step| step.end == tile);
-        for tile in 0..size {
-            let slot = self.frame.slot(tile);
-            let start = slot / CELLS * INPUTS + slot % CELLS * CHANNELS;
-            let cell = &mut inputs[start..start + CHANNELS];
-            let terrain = self.terrain[tile];
-            let is_visible = self.is_visible[tile];
-            let army = self.armies[tile] as f32;
-            cell[0] = 1.0;
-            cell[3] = flag(is_visible && terrain == Terrain::Empty);
-            cell[4] = flag(!is_visible);
-            cell[5] = flag(!self.is_seen[tile]);
-            cell[6] = flag(terrain == Terrain::Mountain);
-            cell[7] = flag(terrain == Terrain::FogObstacle);
-            cell[8] = flag(self.is_city[tile]);
-            cell[9] = flag(self.home == tile);
-            cell[10] = flag(self.enemy_home == Some(tile));
-            if self.is_mine(tile) {
-                cell[1] = 1.0;
-                cell[11] = logarithm(army) / 5.0;
-                cell[12] = (army / 50.0).min(10.0);
-                cell[13] = flag(army > 1.0);
-                cell[14] = (army / 8.0).min(1.0);
-            } else if self.is_enemy(tile) && is_visible {
-                cell[2] = 1.0;
-                cell[15] = logarithm(army) / 5.0;
-                cell[16] = (army / 50.0).min(10.0);
-                cell[17] = (army / 8.0).min(1.0);
-            } else if self.is_enemy(tile) {
-                cell[19] = 1.0;
-                cell[20] = logarithm(army) / 5.0;
-            } else {
-                cell[18] = army / 50.0;
-            }
-            if self.is_seen[tile] {
-                cell[21] = logarithm((self.turn - self.seen_at[tile]) as f32) / 6.0;
-            }
-            cell[22] = flag(self.may_hide_general(tile));
-            cell[23] = flag(self.is_exposed[tile]);
-            cell[24] = near(from_home[tile]);
-            cell[25] = near(from_enemy[tile]);
-            cell[26] = near(from_goal[tile]);
-            cell[27] = flag(self.moves[0].is_some_and(|step| step.start == tile));
-            cell[28] = flag(is_end(self.moves[0], tile));
-            cell[29] = flag(is_end(self.moves[1], tile));
-            let change = logarithm(self.changes[tile] as f32) / 5.0;
-            cell[if self.is_mine(tile) { 31 } else { 30 }] = change;
-        }
+        });
         let globals = self.globals();
         for token in inputs.as_chunks_mut::<INPUTS>().0 {
             token[CELLS * CHANNELS..].copy_from_slice(&globals);

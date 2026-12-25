@@ -6,8 +6,10 @@ zero weights or gradients across PCIe.
 """
 
 import dataclasses
+import os
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 import numpy as np
@@ -24,28 +26,99 @@ def _reply(message: str) -> None:
     sys.stdout.flush()
 
 
+class _WorkerProfile:
+    """Opt-in per-command timing breakdown printed to stderr when SHUAI_PROFILE=1."""
+
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = enabled
+        self.samples: dict[str, list[int]] = {}
+
+    def add(self, key: str, ns: int) -> None:
+        self.samples.setdefault(key, []).append(ns)
+
+    def print_summary(self) -> None:
+        if not self.enabled or not self.samples:
+            return
+        sys.stderr.write("[profile worker] per-command breakdown:\n")
+        for key, values in self.samples.items():
+            ordered = sorted(values)
+            n = len(ordered)
+            total = sum(ordered) / 1e6
+            mean = total / n
+            p50 = ordered[n // 2] / 1e6
+            p95 = ordered[(n - 1) * 95 // 100] / 1e6
+            hi = ordered[-1] / 1e6
+            sys.stderr.write(
+                f"  {key:<24} n={n:4d}  sum={total:7.1f}ms  mean={mean:6.2f}ms  "
+                f"p50={p50:6.2f}ms  p95={p95:6.2f}ms  max={hi:6.2f}ms\n"
+            )
+        sys.stderr.flush()
+
+
 def _send_rows(
     mesh: ttnn.MeshDevice,
     chips: int,
     rows: int,
     tensor: torch.Tensor,
     target: ttnn.Tensor,
+    *,
+    profile: _WorkerProfile | None = None,
+    prefix: str = "",
 ) -> None:
+    if profile is None or not profile.enabled:
+        host = ttnn.from_torch(
+            tensor.view(chips, 1, rows // chips, -1),
+            layout=ttnn.ROW_MAJOR_LAYOUT,
+            mesh_mapper=mapper(mesh, shard=0),
+        )
+        ttnn.copy_host_to_device_tensor(host, target)
+        return
+    t0 = time.perf_counter_ns()
     host = ttnn.from_torch(
         tensor.view(chips, 1, rows // chips, -1),
         layout=ttnn.ROW_MAJOR_LAYOUT,
         mesh_mapper=mapper(mesh, shard=0),
     )
+    t1 = time.perf_counter_ns()
     ttnn.copy_host_to_device_tensor(host, target)
+    t2 = time.perf_counter_ns()
+    profile.add(f"{prefix}.from_torch", t1 - t0)
+    profile.add(f"{prefix}.h2d", t2 - t1)
 
 
-def _receive_rows(chips: int, tensor: ttnn.Tensor, target: torch.Tensor) -> None:
-    if chips <= 1:
-        target.copy_(ttnn.to_torch(tensor).view_as(target))
+def _receive_rows(
+    chips: int,
+    tensor: ttnn.Tensor,
+    target: torch.Tensor,
+    *,
+    profile: _WorkerProfile | None = None,
+    prefix: str = "",
+) -> None:
+    if profile is None or not profile.enabled:
+        if chips <= 1:
+            target.copy_(ttnn.to_torch(tensor).view_as(target))
+            return
+        parts = ttnn.get_device_tensors(tensor.cpu())
+        for half, chip in zip(target.chunk(chips), parts, strict=True):
+            half.copy_(ttnn.to_torch(chip).view_as(half))
         return
-    parts = ttnn.get_device_tensors(tensor.cpu())
+    t0 = time.perf_counter_ns()
+    if chips <= 1:
+        host = ttnn.to_torch(tensor)
+        t1 = time.perf_counter_ns()
+        target.copy_(host.view_as(target))
+        t2 = time.perf_counter_ns()
+        profile.add(f"{prefix}.exec_and_d2h", t1 - t0)
+        profile.add(f"{prefix}.to_torch_copy", t2 - t1)
+        return
+    host_mesh = tensor.cpu()
+    t1 = time.perf_counter_ns()
+    parts = ttnn.get_device_tensors(host_mesh)
     for half, chip in zip(target.chunk(chips), parts, strict=True):
         half.copy_(ttnn.to_torch(chip).view_as(half))
+    t2 = time.perf_counter_ns()
+    profile.add(f"{prefix}.exec_and_d2h", t1 - t0)
+    profile.add(f"{prefix}.to_torch_copy", t2 - t1)
 
 
 def _unpack_stacked_grads(
@@ -85,6 +158,59 @@ class _WorkerState:
     learned: ttnn.Tensor
     stacked_grads: list[ttnn.Tensor]
     norm_sq: ttnn.Tensor
+    profile: _WorkerProfile
+
+    def _run_forward(self, prefix: str, trace: Any, out: ttnn.Tensor) -> None:
+        t0 = time.perf_counter_ns() if self.profile.enabled else 0
+        _send_rows(
+            self.mesh,
+            self.chips,
+            self.rows,
+            self.inputs,
+            self.device_inputs,
+            profile=self.profile,
+            prefix=prefix,
+        )
+        te = time.perf_counter_ns() if self.profile.enabled else 0
+        ttnn.execute_trace(self.mesh, trace, cq_id=0, blocking=False)
+        if self.profile.enabled:
+            self.profile.add(f"{prefix}.enqueue", time.perf_counter_ns() - te)
+        _receive_rows(
+            self.chips, out, self.outputs, profile=self.profile, prefix=prefix
+        )
+        if self.profile.enabled:
+            self.profile.add(f"{prefix}.total", time.perf_counter_ns() - t0)
+
+    def _run_step(self, parts: list[str]) -> str:
+        t0 = time.perf_counter_ns() if self.profile.enabled else 0
+        rate = float(parts[1])
+        max_norm = float(parts[2])
+        keep = float(parts[3]) if len(parts) > 3 else self.model.keep
+        _send_rows(
+            self.mesh,
+            self.chips,
+            self.rows,
+            self.slopes,
+            self.device_slopes,
+            profile=self.profile,
+            prefix="step",
+        )
+        te = time.perf_counter_ns() if self.profile.enabled else 0
+        ttnn.execute_trace(self.mesh, self.backward_trace, cq_id=0, blocking=False)
+        to = time.perf_counter_ns() if self.profile.enabled else 0
+        norm = self.model.optimizer_step(
+            self.stacked_grads,
+            self.norm_sq,
+            rate=rate,
+            max_norm=max_norm,
+            keep=keep,
+        )
+        if self.profile.enabled:
+            t_end = time.perf_counter_ns()
+            self.profile.add("step.enqueue", to - te)
+            self.profile.add("step.exec_and_opt", t_end - to)
+            self.profile.add("step.total", t_end - t0)
+        return f"done {norm:.8g}"
 
     def dispatch(self, parts: list[str]) -> str:
         cmd = parts[0]
@@ -96,33 +222,11 @@ class _WorkerState:
                 self.model.keep = float(parts[1])
             self.model.load_weights(self.weights, reset_optimizer=True)
         elif cmd == "answer":
-            _send_rows(
-                self.mesh, self.chips, self.rows, self.inputs, self.device_inputs
-            )
-            ttnn.execute_trace(self.mesh, self.answer_trace, cq_id=0, blocking=False)
-            _receive_rows(self.chips, self.answers, self.outputs)
+            self._run_forward("answer", self.answer_trace, self.answers)
         elif cmd == "learn":
-            _send_rows(
-                self.mesh, self.chips, self.rows, self.inputs, self.device_inputs
-            )
-            ttnn.execute_trace(self.mesh, self.learn_trace, cq_id=0, blocking=False)
-            _receive_rows(self.chips, self.learned, self.outputs)
+            self._run_forward("learn", self.learn_trace, self.learned)
         elif cmd == "step":
-            rate = float(parts[1])
-            max_norm = float(parts[2])
-            keep = float(parts[3]) if len(parts) > 3 else self.model.keep
-            _send_rows(
-                self.mesh, self.chips, self.rows, self.slopes, self.device_slopes
-            )
-            ttnn.execute_trace(self.mesh, self.backward_trace, cq_id=0, blocking=False)
-            norm = self.model.optimizer_step(
-                self.stacked_grads,
-                self.norm_sq,
-                rate=rate,
-                max_norm=max_norm,
-                keep=keep,
-            )
-            reply = f"done {norm:.8g}"
+            reply = self._run_step(parts)
         elif cmd == "backward":
             _send_rows(
                 self.mesh, self.chips, self.rows, self.slopes, self.device_slopes
@@ -246,6 +350,9 @@ def main() -> None:
         tape_holder.extend(captured_tape)
         backward_trace, (stacked_grads, norm_sq) = capture(run_backward_reduce)
 
+        profile = _WorkerProfile(
+            os.environ.get("SHUAI_PROFILE", "").lower() in {"1", "true"}
+        )
         state = _WorkerState(
             mesh=mesh,
             model=model,
@@ -265,6 +372,7 @@ def main() -> None:
             learned=learned,
             stacked_grads=stacked_grads,
             norm_sq=norm_sq,
+            profile=profile,
         )
 
         _reply("ready")
@@ -272,6 +380,7 @@ def main() -> None:
             parts = raw_line.strip().split()
             if parts:
                 _reply(state.dispatch(parts))
+        profile.print_summary()
 
         del state, answers, learned, captured_tape, stacked_grads, norm_sq
         tape_holder.clear()

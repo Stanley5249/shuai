@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fs;
@@ -17,6 +18,7 @@ use crate::curriculum::{Tier, build_game, sample_tier};
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
 use crate::loss::{Lesson, Truth, logits, sigmoid, softmax};
 use crate::optimizer::Optimizer;
+use crate::profile::{RoundProfile, TableTiming};
 use crate::save;
 use crate::seat::Seat;
 
@@ -82,11 +84,15 @@ impl Table {
         // Use the Verus-proved opening on half of Full games so the network trains on both
         // post-optimal-opening mid-games and turn-0 openings.
         let use_opening = tier == Tier::Full && rng.bool();
-        let openings = [0, 1].map(|player| {
-            use_opening
-                .then(|| Opening::for_view(&game.view(player, false)).map(|plan| (plan, 0)))
-                .flatten()
-        });
+        let openings = if use_opening {
+            let (first, second) = rayon::join(
+                || Opening::for_view(&game.view(0, false)).map(|plan| (plan, 0)),
+                || Opening::for_view(&game.view(1, false)).map(|plan| (plan, 0)),
+            );
+            [first, second]
+        } else {
+            [None, None]
+        };
         // Vary search temperature across seats so games stay diverse without seat bias.
         let temps = match rng.u8(0..3) {
             0 => [0.35, 1.0],
@@ -359,6 +365,7 @@ pub fn practice(
             Budget::Time(_) => done,
         };
         let round_start = Instant::now();
+        let mut profile = RoundProfile::from_env();
         let mut finished = Vec::new();
         for _ in 0..TURNS {
             play_turn(
@@ -368,6 +375,7 @@ pub fn practice(
                 search_weights.as_ref(),
                 &mut buffer,
                 &mut finished,
+                &mut profile,
             )?;
         }
         let played = round_start.elapsed().as_secs_f32();
@@ -382,14 +390,21 @@ pub fn practice(
                     .collect();
             }
             for step in 0..BATCHES_PER_ROUND {
+                let batch_t0 = profile.now();
                 let start = (step * BOARDS) % READERS;
                 let batch_readers = &mut readers[start..start + BOARDS];
                 let samples: Vec<Option<Sample>> = (batch_readers.par_iter_mut())
                     .zip(device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
                     .map(|(reader, inputs)| reader.read_and_advance(&slice, inputs))
                     .collect();
+                let read_ns = RoundProfile::elapsed_ns(batch_t0);
+                let learn_t0 = profile.now();
                 let batch = device.learn()?;
+                let learn_ns = RoundProfile::elapsed_ns(learn_t0);
+                let grade_t0 = profile.now();
                 sum = sum.plus(grade(&samples, batch));
+                let grade_ns = RoundProfile::elapsed_ns(grade_t0);
+                let step_t0 = profile.now();
                 opt_steps += 1;
                 let warmup = (opt_steps as f32 / WARMUP_STEPS).min(1.0);
                 let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * done.min(1.0)).cos());
@@ -401,9 +416,18 @@ pub fn practice(
                 } else {
                     device.step(rate, MOST_GRADIENT, AVERAGE_KEEP)?;
                 }
+                let step_ns = RoundProfile::elapsed_ns(step_t0);
+                profile.record_batch(
+                    RoundProfile::elapsed_ns(batch_t0),
+                    read_ns,
+                    learn_ns,
+                    grade_ns,
+                    step_ns,
+                );
                 batches += 1;
             }
         }
+        profile.print(round);
 
         let tier_summary = format_tiers(&finished);
         let decisive = finished.iter().filter(|item| item.decisive).count();
@@ -505,6 +529,10 @@ fn format_tiers(finished: &[Finished]) -> String {
         .join(" ")
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps turn encoding, inference, search, and phase timing together"
+)]
 fn play_turn(
     device: &mut Device,
     tables: &mut [Table],
@@ -512,7 +540,10 @@ fn play_turn(
     search_weights: Option<&SearchWeights>,
     buffer: &mut VecDeque<Arc<Episode>>,
     finished: &mut Vec<Finished>,
+    profile: &mut RoundProfile,
 ) -> Result<(), Box<dyn Error>> {
+    let turn_t0 = profile.now();
+    let profiling = profile.enabled;
     (tables.par_iter())
         .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
         .for_each(|(table, target)| {
@@ -524,14 +555,27 @@ fn play_turn(
                 seat.encode(target);
             }
         });
+    let encode_ns = RoundProfile::elapsed_ns(turn_t0);
+    let ipc_t0 = profile.now();
     let outputs = device.answer()?;
-    let completed: Vec<(Option<Episode>, Option<Finished>)> = (tables.par_iter_mut())
+    let ipc_answer_ns = RoundProfile::elapsed_ns(ipc_t0);
+    let decide_t0 = profile.now();
+    let completed: Vec<(Option<Episode>, Option<Finished>, TableTiming)> = (tables.par_iter_mut())
         .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
         .map(|(table, outputs)| {
+            let table_t0 = profiling.then(Instant::now);
+            let mut timing = TableTiming::default();
             let attacks = [0, 1].map(|player| {
                 let slice = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
-                decide_search(table, player, slice, search_weights)
+                decide_search(
+                    table,
+                    player,
+                    slice,
+                    search_weights,
+                    profiling.then_some(&mut timing),
+                )
             });
+            let tick_t0 = profiling.then(Instant::now);
             for (player, attack) in attacks.into_iter().enumerate() {
                 table.moves[player].push(attack);
                 table.seats[player].observer.moved(attack);
@@ -543,8 +587,11 @@ fn play_turn(
                 for seat in &mut table.seats {
                     seat.update(&table.game);
                 }
-                return (None, None);
+                timing.tick_update_ns += RoundProfile::elapsed_ns(tick_t0);
+                timing.total_ns = RoundProfile::elapsed_ns(table_t0);
+                return (None, None, timing);
             }
+            timing.tick_update_ns += RoundProfile::elapsed_ns(tick_t0);
             let summary = Finished {
                 tier: table.tier,
                 decisive: winner.is_some(),
@@ -565,12 +612,26 @@ fn play_turn(
                 total_turns: table.game.turn(),
                 tier: table.tier,
             });
+            let new_t0 = profiling.then(Instant::now);
             *table = Table::new(progress, table.rng.fork());
-            (episode, Some(summary))
+            timing.table_new_ns += RoundProfile::elapsed_ns(new_t0);
+            timing.table_new_calls += 1;
+            timing.total_ns = RoundProfile::elapsed_ns(table_t0);
+            (episode, Some(summary), timing)
         })
         .collect();
+    let decide_step_ns = RoundProfile::elapsed_ns(decide_t0);
 
-    for (episode, summary) in completed {
+    let book_t0 = profile.now();
+    let mut timings = if profiling {
+        Vec::with_capacity(completed.len())
+    } else {
+        Vec::new()
+    };
+    for (episode, summary, timing) in completed {
+        if profiling {
+            timings.push(timing);
+        }
         if let Some(summary) = summary {
             finished.push(summary);
         }
@@ -581,15 +642,30 @@ fn play_turn(
             buffer.push_back(Arc::new(episode));
         }
     }
+    let bookkeeping_ns = RoundProfile::elapsed_ns(book_t0);
+    profile.record_turn(
+        RoundProfile::elapsed_ns(turn_t0),
+        encode_ns,
+        ipc_answer_ns,
+        decide_step_ns,
+        bookkeeping_ns,
+        &timings,
+    );
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps opening check, policy decode, search ranking, and sampling together"
+)]
 fn decide_search(
     table: &mut Table,
     player: usize,
     raw_outputs: &[Bf16],
     search_weights: Option<&SearchWeights>,
+    mut timing: Option<&mut TableTiming>,
 ) -> Option<Attack> {
+    let open_t0 = timing.as_ref().map(|_| Instant::now());
     let view = table.game.view(player, false);
     if let Some((plan, next_idx)) = &mut table.openings[player] {
         let turn = view.turn as usize;
@@ -604,6 +680,10 @@ fn decide_search(
         {
             if step.turn == turn && view.terrain[step.start] == me && view.armies[step.start] >= 2 {
                 *next_idx += 1;
+                if let Some(timing) = timing.as_deref_mut() {
+                    timing.opening_ns += RoundProfile::elapsed_ns(open_t0);
+                    timing.opening_calls += 1;
+                }
                 return Some(Attack {
                     start: step.start,
                     end: step.end,
@@ -611,43 +691,76 @@ fn decide_search(
                 });
             }
             if step.turn > turn {
+                if let Some(timing) = timing.as_deref_mut() {
+                    timing.opening_ns += RoundProfile::elapsed_ns(open_t0);
+                    timing.opening_calls += 1;
+                }
                 return None;
             }
         }
         table.openings[player] = None;
     }
 
-    let outputs: Vec<f32> = raw_outputs.iter().map(|&number| number.into()).collect();
-    let answer = Answer::new(&outputs);
-    let seat = &table.seats[player];
-    let actions = seat.actions();
-    let chances = softmax(&logits(answer, &actions));
+    thread_local! {
+        static OUTPUT_BUF: RefCell<Vec<f32>> = RefCell::new(vec![0.0; BOARD_OUTPUTS]);
+    }
 
-    let mut moves: Vec<(Option<Attack>, f32)> = actions
-        .iter()
-        .zip(&chances)
-        .map(|(&code, &chance)| (seat.observer.frame().attack(code.into()), chance))
-        .collect();
-    moves.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+    let thoughts_t0 = timing.as_ref().map(|_| Instant::now());
+    let (actions, chances, top_raw_move, ranked) = OUTPUT_BUF.with_borrow_mut(|outputs| {
+        for (dst, &number) in outputs.iter_mut().zip(raw_outputs) {
+            *dst = number.into();
+        }
+        let answer = Answer::new(outputs);
+        let seat = &table.seats[player];
+        let actions = seat.actions();
+        let chances = softmax(&logits(answer, &actions));
 
-    let gen_logits: Vec<f32> = (0..view.grid.size())
-        .map(|tile| {
-            if seat.observer.may_hide_general(tile) {
-                answer.general(seat.observer.frame().slot(tile))
-            } else {
-                f32::NEG_INFINITY
+        let mut best_chance = f32::NEG_INFINITY;
+        let mut top_raw_move = None;
+        let mut moves: Vec<(Option<Attack>, f32)> = Vec::with_capacity(actions.len());
+        for (&code, &chance) in actions.iter().zip(&chances) {
+            let attack = seat.observer.frame().attack(code.into());
+            if chance > best_chance {
+                best_chance = chance;
+                top_raw_move = attack;
             }
-        })
-        .collect();
-    let thoughts = Thoughts {
-        win: sigmoid(answer.win()),
-        general: softmax(&gen_logits),
-        moves,
-    };
+            moves.push((attack, chance));
+        }
 
-    let ranked = rank_candidates(&view, &seat.observer, &outputs, &thoughts, search_weights);
+        let general = if seat.observer.enemy_home().is_some() {
+            Vec::new()
+        } else {
+            let gen_logits: Vec<f32> = (0..view.grid.size())
+                .map(|tile| {
+                    if seat.observer.may_hide_general(tile) {
+                        answer.general(seat.observer.frame().slot(tile))
+                    } else {
+                        f32::NEG_INFINITY
+                    }
+                })
+                .collect();
+            softmax(&gen_logits)
+        };
+        let thoughts = Thoughts {
+            win: sigmoid(answer.win()),
+            general,
+            moves,
+        };
+        if let Some(timing) = timing.as_deref_mut() {
+            timing.thoughts_ns += RoundProfile::elapsed_ns(thoughts_t0);
+        }
+
+        let rank_t0 = timing.as_ref().map(|_| Instant::now());
+        let ranked = rank_candidates(&view, &seat.observer, outputs, &thoughts, search_weights);
+        if let Some(timing) = timing {
+            timing.rank_ns += RoundProfile::elapsed_ns(rank_t0);
+            timing.search_calls += 1;
+        }
+        (actions, chances, top_raw_move, ranked)
+    });
+    let seat = &table.seats[player];
     if ranked.is_empty() {
-        return thoughts.moves.first().and_then(|&(attack, _)| attack);
+        return top_raw_move;
     }
     // Always execute forced kills or lethal home saves immediately.
     if ranked[0].1 >= 300.0 {

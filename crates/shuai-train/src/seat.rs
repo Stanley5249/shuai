@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use fastrand::Rng;
 use shuai_net::{Frame, Observer, PASS};
 use shuai_sim::prelude::*;
@@ -26,11 +28,15 @@ impl Seat {
     }
 
     pub fn encode(&self, inputs: &mut [Bf16]) {
-        let mut numbers = vec![0.0; BOARD_INPUTS];
-        self.observer.encode(&mut numbers);
-        for (input, number) in inputs.iter_mut().zip(numbers) {
-            *input = number.into();
+        thread_local! {
+            static NUMBERS: RefCell<Vec<f32>> = RefCell::new(vec![0.0; BOARD_INPUTS]);
         }
+        NUMBERS.with_borrow_mut(|numbers| {
+            self.observer.encode(numbers);
+            for (input, &number) in inputs.iter_mut().zip(numbers.iter()) {
+                *input = number.into();
+            }
+        });
     }
 
     /// Returns the actions that the rules allow, with the pass at the end.
