@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use fastrand::Rng;
 use rayon::prelude::*;
 use shuai_net::{Answer, Network};
+use shuai_sim::bot::{Bot, Fighter};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
@@ -19,6 +20,8 @@ const TABLES: usize = BOARDS / 2;
 /// The turns that all games play between two updates.
 const TURNS: usize = 128;
 const MOST_TURNS: u32 = 1500;
+/// One in so many games is against the fighter, whose early attacks no network makes.
+const GUEST_GAMES: u32 = 8;
 /// How much of an estimate comes from later turns than the next one.
 const TRACE: f32 = 0.9;
 /// How far the chance of a move may change in one update.
@@ -41,6 +44,8 @@ struct Table {
     game: Game,
     homes: [usize; 2],
     seats: [Seat; 2],
+    /// A bot that plays in place of the network, and for which player.
+    guest: Option<(usize, Fighter)>,
     rng: Rng,
 }
 
@@ -53,6 +58,7 @@ impl Table {
             game,
             homes: [setup.generals[0], setup.generals[1]],
             seats,
+            guest: (rng.u32(..GUEST_GAMES) == 0).then(|| (rng.usize(..2), Fighter::default())),
             rng,
         }
     }
@@ -68,6 +74,8 @@ struct Moment {
     value: f32,
     /// The result, if the game ended after this move.
     result: Option<f32>,
+    /// Whether a guest made another move instead.
+    is_guest: bool,
     truth: Truth,
 }
 
@@ -215,9 +223,14 @@ fn play_turn(
             });
             for (player, moment) in moments.iter().enumerate() {
                 let observer = &mut table.seats[player].observer;
-                let attack = observer
-                    .frame()
-                    .attack(moment.actions[moment.choice].into());
+                let attack = match &mut table.guest {
+                    Some((guest, bot)) if *guest == player => {
+                        bot.decide(&table.game.view(player, false))
+                    }
+                    _ => observer
+                        .frame()
+                        .attack(moment.actions[moment.choice].into()),
+                };
                 observer.moved(attack);
                 push(&mut table.game, player, attack);
             }
@@ -261,6 +274,7 @@ fn decide(table: &mut Table, player: usize, answer: Answer<'_>) -> Moment {
         likelihood: chances[choice].max(1e-9).ln(),
         value: value(answer),
         result: None,
+        is_guest: matches!(table.guest, Some((guest, _)) if guest == player),
         truth: seat.truth(&table.game, table.homes[1 - player]),
         actions,
         choice,
@@ -278,12 +292,14 @@ fn choose(moments: &[Vec<Moment>], last_values: &[f32], rng: &mut Rng) -> Vec<Ta
                 (next_value, ahead) = (result, 0.0);
             }
             let advantage = next_value - moment.value + TRACE * ahead;
-            tasks.push(Task {
-                turn,
-                seat,
-                advantage,
-                goal: moment.value + advantage,
-            });
+            if !moment.is_guest {
+                tasks.push(Task {
+                    turn,
+                    seat,
+                    advantage,
+                    goal: moment.value + advantage,
+                });
+            }
             (next_value, ahead) = (moment.value, advantage);
         }
     }
