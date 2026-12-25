@@ -11,6 +11,7 @@ mod bot;
 mod frame;
 mod network;
 mod observer;
+mod search;
 mod strategy;
 mod tactics;
 

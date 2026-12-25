@@ -18,7 +18,14 @@ pub struct Shuai {
     opening: Option<OpeningPlan>,
     planned_opening: bool,
     strategy: strategy::Strategy,
-    hybrid: bool,
+    mode: Mode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Standard,
+    Raw,
+    Search,
 }
 
 /// What a network thinks of a player's position.
@@ -43,7 +50,7 @@ impl Shuai {
             opening: None,
             planned_opening: false,
             strategy: strategy::Strategy::default(),
-            hybrid: true,
+            mode: Mode::Standard,
         }
     }
 
@@ -51,7 +58,16 @@ impl Shuai {
     #[must_use]
     pub fn raw(network: Arc<Network>) -> Self {
         Self {
-            hybrid: false,
+            mode: Mode::Raw,
+            ..Self::new(network)
+        }
+    }
+
+    /// Ranks the raw policy with a three-move expansion search.
+    #[must_use]
+    pub fn search(network: Arc<Network>) -> Self {
+        Self {
+            mode: Mode::Search,
             ..Self::new(network)
         }
     }
@@ -120,7 +136,7 @@ impl Shuai {
     fn choose(&mut self, view: &View) -> Option<Attack> {
         self.observe(view);
         let observer = self.observer.as_ref()?;
-        if self.hybrid {
+        if self.mode == Mode::Standard {
             if let Some(attack) = tactical_move(view) {
                 self.opening = None;
                 return Some(attack);
@@ -144,7 +160,10 @@ impl Shuai {
             }
         }
         let thoughts = self.prediction(view)?;
-        if self.hybrid {
+        if self.mode == Mode::Search {
+            return crate::search::choose(view, &thoughts);
+        }
+        if self.mode == Mode::Standard {
             self.strategy
                 .decide(view, observer, Some(&thoughts))
                 .or_else(|| {
@@ -169,7 +188,7 @@ impl Bot for Shuai {
     }
 
     fn replay(&mut self, view: &View, played: Option<Attack>) {
-        if !self.hybrid {
+        if self.mode != Mode::Standard {
             self.watch(view, played);
             return;
         }

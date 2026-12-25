@@ -46,6 +46,12 @@ async fn main() -> Result<()> {
         .wrap_err("GENERALS_IO_USER_ID not set")?;
 
     let network = load_network()?;
+    let build = match std::env::var("SHUAI_POLICY").as_deref() {
+        Ok("raw") => Shuai::raw,
+        Ok("search") => Shuai::search,
+        Ok("standard") | Err(std::env::VarError::NotPresent) => Shuai::new,
+        _ => return Err(miette!("SHUAI_POLICY must be standard, raw or search")),
+    };
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
 
@@ -58,7 +64,7 @@ async fn main() -> Result<()> {
     }
     session
         .run(async |context: MatchContext<'_>| {
-            play_whole_match(context, Box::new(Shuai::new(Arc::clone(&network)))).await
+            play_whole_match(context, Box::new(build(Arc::clone(&network)))).await
         })
         .await
 }

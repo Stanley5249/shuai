@@ -4,6 +4,7 @@
 //! just arena networks/a.safetensors networks/b.safetensors [games]
 //! ```
 //!
+//! Use `search:` for three-move expansion search over the policy.
 //! Prefix a path with `raw:` to evaluate the network alone without the opening planner or
 //! tactical checks. Each map is played twice with swapped sides, so an unfair map helps both.
 
@@ -32,7 +33,7 @@ struct Outcome {
 
 struct Entry {
     network: Arc<Network>,
-    raw: bool,
+    build: fn(Arc<Network>) -> Shuai,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -101,13 +102,14 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
-    let (raw, path) = match spec.strip_prefix("raw:") {
-        Some(path) => (true, path),
-        None => (false, spec),
+    let (build, path): (fn(Arc<Network>) -> Shuai, &str) = match spec.split_once(':') {
+        Some(("raw", path)) => (Shuai::raw, path),
+        Some(("search", path)) => (Shuai::search, path),
+        _ => (Shuai::new, spec),
     };
     Ok(Entry {
         network: Arc::new(Network::decode(&std::fs::read(path)?)?),
-        raw,
+        build,
     })
 }
 
@@ -119,11 +121,7 @@ fn play_one(entries: &[Entry; 2], number: u64, record: bool) -> Outcome {
     let setup = random_map(&[1, 2], seed);
     let mut bots: [Box<dyn Bot>; 2] = order.map(|index| {
         let entry = &entries[index];
-        let bot = if entry.raw {
-            Shuai::raw(Arc::clone(&entry.network))
-        } else {
-            Shuai::new(Arc::clone(&entry.network))
-        };
+        let bot = (entry.build)(Arc::clone(&entry.network));
         Box::new(bot) as Box<dyn Bot>
     });
     let game = play(&setup, &mut bots, MAX_TURNS).expect("generated maps are valid");
