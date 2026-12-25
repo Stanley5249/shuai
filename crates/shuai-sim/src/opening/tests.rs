@@ -252,7 +252,7 @@ fn openings_on_generated_maps_are_optimal() {
     });
 }
 
-/// `docs/design.md` names the functions outside the proof. They only give advice, so they
+/// `docs/architecture.md` names the functions outside the proof. They only give advice, so they
 /// must not promise anything, and no proof may skip a step.
 #[test]
 fn the_proof_trusts_nothing_of_ours() {

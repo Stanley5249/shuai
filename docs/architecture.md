@@ -1,19 +1,14 @@
-# Shuai design
+# Shuai architecture
 
-Shuai plays one match at a time. [Decisions](decisions.md) explains the trade-offs.
+Shuai plays one match at a time. The client and simulator both give the bot a player's view. During self-play the trainer may read the full board for labels. The bot cannot. See [decisions](decisions.md) for the trade-offs.
 
-| Crate | Owns |
-| --- | --- |
-| `shuai-client` | [Protocol](protocol/README.md) payloads, decoding, server rejections and client commands |
-| `shuai-cpsat` | [The rules of openings](formulation/opening.md) as a CP-SAT model, which checks the planner. The bot does not use it |
-| `shuai-sim` | The game rules offline: turns, fog, server updates, replay files, the sandbox, the opening planner and bots |
-| `shuai-net` | The network of the bot `shuai`: what it reads, what its answers mean, and a forward pass for the CPU |
-| `shuai-train` | Training from recorded games and from self-play, on a Tenstorrent card |
-| `shuai-sim-wasm` | One sandbox as a WebAssembly module that takes and returns JSON |
-| `web` | The lab, a page that runs that module, and a local server for bots that speak the protocol |
-| `shuai` | [Game state](game-spec.md), session policy, gameplay and the executable |
+```text
+Socket.IO -> Session -> GameState -> View -> Bot -> Attack
+                                      ^
+       Simulator -> fog and scores ---+
+```
 
-The binary, examples and tests share the application library.
+See [game rules](game.md) for what a player can observe, [bots](#bots) for how a move reaches the server and [evaluation](evaluation.md) for training and testing.
 
 ## One receiver per session
 
@@ -46,7 +41,7 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 
 ## Opening
 
-`play_opening` waits for a usable map and plans once on a blocking thread. That takes less than half a second on most maps and about two seconds on the hardest ones. A few openings move on turn 2, so a slow plan can start late. Its loop then handles server messages, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
+`play_opening` waits for a usable map and plans once on a blocking thread. A few openings move on turn 2, so a slow plan can start late. Its loop then handles server messages, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
 
 `plan_opening` asks for the most captures that a round allows, then for one less, until it finds a plan. A plan is a list of waves. A wave is the armies that leave the general at once. For each count, `plan_opening` does three things:
 
@@ -78,7 +73,7 @@ The proof has five steps:
 
 Five functions stay outside the proof: `guess`, `sample` and `place` in `mod.rs`, `good_prices`, and `replay` in `settle.rs`. They only suggest prices or moves. The proof assumes nothing about their results, so a bug there can cost time or a plan but cannot make `is_optimal` wrong.
 
-The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. [CP-SAT](formulation/opening.md) also looks for better openings with its own code, and has found none. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
+The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. [CP-SAT](formulation/opening.md) also looks for better openings with its own code, and has found none. A solver timeout leaves that map unresolved. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
 
 `Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. `observe` settles the moves that an update shows as run, and `next_step` decides whether another one may go out, with at most two in flight. Opening waits for server progress before surrendering and keeps receiving until match exit.
 
@@ -86,11 +81,13 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 
 ## Bots
 
+The [standard policy](../crates/shuai-net/src/bot.rs) checks for an immediate kill or defense before following its opening plan. A tactical move cancels the current plan. Once the opening ends, the strategy uses the network predictions. If it offers no move, Shuai prefers the highest-ranked safe move and falls back to the top prediction. The [development policies](evaluation.md#select-on-development-games) bypass the opening and tactics to isolate the network and search.
+
 A `Bot` chooses at most one attack from each `View`. The arena and lab call it directly. Socket.IO clients can miss turns while waiting for updates. A `Roster` starts empty and lets each program register bots by name; Shuai itself only registers `shuai`. In a [duel](evaluation.md#test-a-frozen-candidate), both players run in separate processes and the server loads no bot weights. `Bot::watch` observes a skipped turn. `Bot::replay` rebuilds the bot's decisions before play resumes from a recording.
 
 `play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
 
-## Network
+### Network
 
 ```text
 View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
@@ -98,13 +95,11 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
           +-------------- own move -------------------+
 ```
 
-`Observer` remembers a player's game: the last known terrain and armies, and how the scores changed. It only reads that player's own views, so it cannot see through the fog. `Frame` turns the map and places it on a board of 24x24 tiles. Each token holds 3x3 tiles and the numbers that describe the whole game.
+`Observer` remembers a player's game: the last known terrain and armies, and how the scores changed. It only reads that player's own views, so it cannot see through the fog. `Frame` turns the map and places it on a board of 24x24 tiles. Shuai makes no move if either dimension exceeds 24 or the game has more than two players. Each token holds 3x3 tiles and the numbers that describe the whole game.
 
-`Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The trainer uses hidden state to grade predictions. The standard policy can use the predicted general location. It never receives the hidden location as input.
+`Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The standard policy can use the predicted general location. It never receives the hidden location as input.
 
-`shuai-train` splits the work so that only matrices go to the card. `Device` starts `worker.py` and shares memory with it. The worker replays traces of the forward and the backward pass. Rust computes the gradient of the loss for each answer and runs `AdamW`. `check.py` compares the gradients with PyTorch's.
-
-`imitate` learns the moves of recorded games. It leaves out passes after turn 30 and games that someone did not play. People stop when they give up, and a network that learned this never moved. `practice` continues from a checkpoint for a time budget. `self-play` starts from a random network and runs a fixed number of rounds. Both use PPO and keep the quarter of positions with the most surprising results. An unfinished game at the turn limit uses its last value estimate. Report these truncations separately from decisive games.
+The lab and arena run the forward pass on the CPU. See [training](evaluation.md#train) for the Tenstorrent path.
 
 ## Lab
 
@@ -124,15 +119,7 @@ The browser runs the module, so the lab needs no server to play. The page's addr
 
 `Rooms` and `Match` in `web/server` offer the part of the protocol that `Session` uses in private rooms. They check the real bot end to end, and the lab opens the replays they save.
 
-The lab follows the [design language](design-language.md) of generals.io. Its look has three layers, and lint keeps them apart.
-
-| Layer | Holds |
-| --- | --- |
-| `theme.css`, and `theme.ts` for the board | Every color, size and space, as the only raw values |
-| `parts.css` | Each part, such as a button or a table, styled once with those values |
-| Components | Where the parts go, without a look of their own |
-
-To give a screen something new, read the design language first, then change the theme or a part.
+See [Lab UI](ui.md) for controls, layout and styling.
 
 ## Vocabulary
 

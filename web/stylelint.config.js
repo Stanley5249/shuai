@@ -5,7 +5,7 @@ const only = (tokens, words = "") =>
 const COLORS = "ground|paper|sheet|bar|ink|line-color|accent|accent-hover|alert|shade|player";
 const SPACES = "space-\\w+";
 
-/** Keeps the look in theme.css and parts.css. docs/design.md says how to change it. */
+/** Keeps the look in theme.css and parts.css. docs/ui.md says how to change it. */
 /** @type {import("stylelint").Config} */
 export default {
   reportNeedlessDisables: true,

@@ -1,6 +1,6 @@
 # Shuai decisions
 
-See [design](design.md) for the current session and match contracts.
+See [architecture guide](architecture.md) for the current session and match contracts.
 
 ## Pass a gameplay function
 
@@ -38,7 +38,7 @@ Tuning did not close the gap. With five seconds, the best variant with a hint pr
 
 ## Prove that an opening is optimal
 
-The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claim for every possible play, which tests cannot cover. The [design](design.md#what-is-proved) explains what the proof covers.
+The first search called some plans optimal that were not, because it never moved half an army and its paths did not branch. Tests had not shown it. So Verus now proves the claim for every possible play, which tests cannot cover. The [proof outline](architecture.md#what-is-proved) explains what the proof covers.
 
 Advice stays outside the proof, such as the prices and the plans of the beam search. Any prices give a valid limit, and `replay` checks the final moves. So bad advice only makes the search slower.
 
@@ -68,7 +68,7 @@ Maps come from Shuai's own generator, which follows the site's style. It has not
 
 ## Style the lab without a component library
 
-The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and the browser provides the behavior of each. A component library brings its own look, and the lab would override all of it to match the [design language](design-language.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the lab needs a control that browsers lack, such as a searchable menu.
+The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and the browser provides the behavior of each. A component library brings its own look, and the lab would override all of it to match the [Lab UI](ui.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the lab needs a control that browsers lack, such as a searchable menu.
 
 ## Run the simulator in the browser
 

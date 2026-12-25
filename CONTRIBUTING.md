@@ -17,11 +17,13 @@ To investigate an intermittent failure, run `just test-targets --stress-count 10
 
 ## Changing the lab
 
-Run `just dev` and open `http://localhost:5173`. It reloads the page and restarts the server as you edit. Restart it after changing Rust code.
+Read the [Lab UI guide](docs/ui.md) before changing controls or styles. Run `just dev` and open `http://localhost:5173`. It reloads the page and restarts the server as you edit. Restart it after changing Rust code.
 
 ## Changing the bot
 
-Read the [design](docs/design.md) for session and gameplay ownership. After changing the rules of the opening planner, run `just prove`. It needs [Pixi](https://pixi.sh/latest/installation/), which installs the prover into `spec/.pixi`. Run `just cross-check` too. It takes a few minutes to [look for better openings](docs/formulation/opening.md) with CP-SAT. The [decisions](docs/decisions.md) explain the trade-offs.
+Read the [architecture guide](docs/architecture.md) for session and gameplay ownership. After changing the rules of the opening planner, run `just prove`. It needs [Pixi](https://pixi.sh/latest/installation/), which installs the prover into `spec/.pixi`. Run `just cross-check` too. It takes a few minutes to [look for better openings](docs/formulation/opening.md) with CP-SAT. The [decisions](docs/decisions.md) explain the trade-offs.
+
+When reducing code size, list any theorems you would remove and get approval first. The Shuai size targets are 10,000 lines of code, 6,000 of proofs (including proof conditions) and 4,300 of tests, excluding blanks and comments.
 
 For simulator changes, check the [game rules](docs/game.md) and run `just oracle`. It needs curl and public replay access. Use the [evaluation protocol](docs/evaluation.md) to compare bot changes.
 

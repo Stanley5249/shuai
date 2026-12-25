@@ -4,6 +4,16 @@ Run [the rules checks](game.md#evidence) before measuring strength. A game recor
 
 ## Train
 
+For independent evaluation, use `self-play` from random weights. `imitate` learns from recordings and `practice` continues a checkpoint. Keep those experiments separate. `self-play` and `practice` use PPO and retain the quarter of positions with the largest absolute advantage. Imitation skips late passes because players who give up often stop moving.
+
+```text
+Rust simulator -> player views -> shared memory -> TT forward
+Rust loss gradient -> shared memory -> TT backward
+TT gradients -> host reduction -> Rust AdamW -> TT weights
+```
+
+Rust starts a Python worker and shares a memory-mapped file with it. The worker replays TTNN traces. Shared memory avoids copying batches between processes. Transfers between host and card still cross the device boundary. Compare gradients with PyTorch using [check.py](../crates/shuai-train/device/check.py).
+
 Use a Python environment with TTNN on the two-chip device. Set `SHUAI_PYTHON` to its Python executable. Use a new directory outside the checkout. Run the examples in the same shell.
 
 ```sh
@@ -13,7 +23,7 @@ just train self-play 731 "$out/model.safetensors" 12
 
 The seed initializes the network, maps, player orientations and sampling. One round advances 512 self-play games by 128 turns, replacing finished games. At turn 1,500 an unfinished game bootstraps from the value estimate. Twelve rounds exercise that boundary. They may supply no decisive results. The round budget fixes the rollout count. Device arithmetic and early stopping can still change gradient updates.
 
-Training uses seeds above the 32-bit range. It calls the simulator directly so that both players can share a batch. The policy sees a player's view and memory. The trainer can use hidden state for auxiliary labels. Keep imitation, older practice runs and opponent replays out of this lineage.
+Training uses seeds above the 32-bit range. It calls the simulator directly so that both players can share a batch. The policy sees a player's view and memory. The trainer can use hidden state for auxiliary labels. Keep opponent replays out of training.
 
 ## Select on development games
 
@@ -25,6 +35,8 @@ REPLAYS="$out/dev" just arena "search:$p" "raw:$p" 20
 ```
 
 The arena starts at seed 0 and swaps seats after each game. Use an even count. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
+
+For a change to the standard fighter, freeze the previous fighter and aim for 55% wins in 1,000 games with swapped seats. Stop after five ideas without improvement. This target measures development progress only.
 
 If all games hit the turn limit, report the lack of decisive results. Check whether training ever sees a terminal reward before scaling up. If a change helps only against one opponent, keep the baseline and test the hypothesis on other development opponents. A policy can adapt to moves observed in the current game. Stop if the change depends on the opponent name, a known replay or a test seed.
 

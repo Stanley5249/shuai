@@ -10,7 +10,7 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 
 ## Game rules and bot experiments
 
-- Check [game rules](docs/game.md) for turn behavior and [game data](docs/game-spec.md) for wire fields. When a rule changes, add a failing example first, update the spec and run `just oracle`. If the simulator disagrees with a capture, isolate the first difference before using its results.
+- Check [game rules](docs/game.md) for turn behavior and [game data](docs/game.md#client-data) for wire fields. When a rule changes, add a failing example first, update the spec and run `just oracle`. If the simulator disagrees with a capture, isolate the first difference before using its results.
 - Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `just train self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
 - Select changes on paired development maps with `just arena`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
 - Freeze the candidate before `just duel`. Both clients play over Socket.IO. Report audited wins, losses and draws per opponent. Keep invalid runs and smoke tests separate from formal results. Never substitute a different model for an unavailable opponent.
@@ -33,7 +33,7 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `just arena <first weights> <second weights> [games]` accepts `raw:` and `search:` before either path. An unprefixed path uses the standard policy. For the `shuai` executable, set `SHUAI_POLICY` to `raw`, `search` or `standard`. `just results <folder> <player>` counts the wins in a folder of replays.
 
-`just train` runs [the trainer](docs/design.md#network). Never commit weights or replays. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
+`just train` runs [the trainer](docs/evaluation.md#train). Never commit weights or replays. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
 
 `just live-match [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 
@@ -54,7 +54,8 @@ Use `cargo add -p <member> <crate>`. All deps go through `[workspace.dependencie
 
 ## Code style
 
-- Follow the [design guide](docs/design.md) for ownership and terminology.
+- Follow the [architecture](docs/architecture.md) for ownership and terminology.
+- Follow the [Lab UI guide](docs/ui.md) for controls and styling.
 - Check [past decisions](docs/decisions.md) before revisiting a design choice.
 - Read the [attack queue evidence](docs/protocol/attack-queue.md) before changing attack handling.
 

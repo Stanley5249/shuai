@@ -1,4 +1,4 @@
-# Design language of generals.io
+# Lab UI
 
 The lab should look like part of generals.io, so it follows these rules instead of inventing its own. The first eight come from version 31.4.6 of the site: its style sheet, its script, and screenshots of its lobby, options, game and replay pages.
 
@@ -57,3 +57,15 @@ The lab does things that the site does not, so a few controls have no original. 
 In Replay mode, the top-left turn number is also the site's "Jump to turn" input. The map is in the middle of the window, or as near as the blocks beside it allow. The lab is made for wide windows, so it has no layout for phones.
 
 Before adding a control, look for the site's own answer. If there is none, add a row to the table above that names the need. Without a need to name, leave the control out.
+
+## Changing styles
+
+The lab has three layers, and lint keeps them apart.
+
+| Layer | Holds |
+| --- | --- |
+| `theme.css`, and `theme.ts` for the board | Every color, size and space, as the only raw values |
+| `parts.css` | Each part, such as a button or a table, styled once with those values |
+| Components | Where the parts go, without a look of their own |
+
+Add new values to the theme and reuse parts across screens.

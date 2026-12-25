@@ -1,5 +1,5 @@
 /*
- * Every color, size and space of the page, as docs/design-language.md describes them.
+ * Every color, size and space of the page, as docs/ui.md describes them.
  * Lint rejects raw values anywhere else. The colors of the board are in theme.ts.
  */
 :root {

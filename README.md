@@ -88,11 +88,13 @@ just train self-play 731 "$out/model.safetensors" 12
 REPLAYS="$out/dev" just arena "search:$out/model.safetensors" "raw:$out/model.safetensors" 20
 ```
 
-Use [paired Socket.IO games](docs/evaluation.md#test-a-frozen-candidate) for external evaluation. The [trainer](docs/design.md#network) also supports imitation and continued training for separate experiments.
+Use [paired Socket.IO games](docs/evaluation.md#test-a-frozen-candidate) for external evaluation.
 
 ## Resources
 
-- [Game state](docs/game-spec.md)
+- [Game rules and observations](docs/game.md)
+- [How Shuai plays](docs/architecture.md#bots)
+- [Lab controls and styling](docs/ui.md)
 - [Protocol reference](docs/protocol/README.md)
 - [Contributing](CONTRIBUTING.md)
 
