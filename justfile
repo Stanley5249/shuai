@@ -118,3 +118,8 @@ _fmt-oxfmt *args:
 
 _fmt-just *args:
     just --fmt {{ args }}
+
+# Compare captured live updates and public ladder results with the simulator.
+oracle:
+    cargo test -p shuai-sim --lib --test live
+    cargo run --quiet -p shuai-sim --example oracle

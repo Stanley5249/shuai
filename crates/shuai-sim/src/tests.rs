@@ -176,3 +176,45 @@ fn fog_hides_the_fall_of_a_general_until_someone_sees_its_tile() {
     let known = (Terrain::FogObstacle, Terrain::FogObstacle);
     assert_eq!(look(&mut game, Terrain::Empty), known);
 }
+
+#[test]
+fn combat_matches_pairwise_attrition() {
+    for source in 2..=16 {
+        for defender in 0..=16 {
+            for half in [false, true] {
+                let mut game = game("A . . B", &[1, 2], &[(1, 0, source), (2, 1, defender)]);
+                game.push_attack(
+                    0,
+                    Attack {
+                        start: 1,
+                        end: 2,
+                        half,
+                    },
+                    1,
+                );
+                game.tick();
+
+                let sent = if half { source / 2 } else { source - 1 };
+                let casualties = sent.min(defender);
+                let remaining = sent + defender - 2 * casualties;
+                assert_eq!(game.army(1), source - sent);
+                assert_eq!(game.army(2), remaining);
+                assert_eq!(game.owner(2), Some(usize::from(defender >= sent)));
+            }
+        }
+    }
+}
+
+#[test]
+fn production_stacks_on_farm_turns() {
+    let mut game = game("A . 40 45 B", &[1, 2], &[(1, 0, 1), (2, 0, 1)]);
+    for turn in 1..=100 {
+        game.tick();
+        let farm = turn / 50;
+        let recruit = turn / 2;
+        assert_eq!(game.army(0), 1 + farm + recruit);
+        assert_eq!(game.army(1), 1 + farm);
+        assert_eq!(game.army(2), 1 + farm + recruit);
+        assert_eq!(game.army(3), 45);
+    }
+}
