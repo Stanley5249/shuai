@@ -25,7 +25,7 @@ const TRACE: f32 = 0.9;
 const CLIP: f32 = 0.2;
 /// The most surprising positions teach the most, so only this share is used.
 const KEPT: f64 = 0.25;
-const RATES: [f32; 2] = [1e-4, 1e-5];
+const RATES: [f32; 2] = [2e-4, 2e-5];
 const ENTROPIES: [f32; 2] = [0.01, 0.001];
 /// How much the result counts, compared with the move.
 const WIN_WEIGHT: f32 = 0.5;
@@ -34,6 +34,8 @@ const AVERAGE_KEEP: f32 = 0.999;
 /// An update ends early once the moves differ this much from those that were played.
 const MOST_CHANGE: f32 = 0.02;
 const EXAM: Duration = Duration::from_mins(20);
+/// The rounds between two saved files.
+const SAVE: usize = 10;
 
 struct Table {
     game: Game,
@@ -137,17 +139,24 @@ pub fn practice(
             lengths.len(),
             f64::from(lengths.iter().sum::<u32>()) / lengths.len().max(1) as f64
         );
-        if last_exam.elapsed() > EXAM || done >= 1.0 {
+        if round % SAVE == 0 || done >= 1.0 {
             save(output, shape, &optimizer.average)?;
-            let sides = [
-                &Side::Weights(&optimizer.average),
-                &Side::Weights(first.weights()),
-            ];
-            let tally = play_all(&mut device, sides, 1_000_000)?;
-            println!(
-                "exam: {:.1}% against the first weights",
-                100.0 * tally.share()
-            );
+        }
+        if last_exam.elapsed() > EXAM || done >= 1.0 {
+            for (name, other) in [
+                ("the first weights", Side::Weights(first.weights())),
+                ("the fighter", Side::Bot("fighter")),
+            ] {
+                let sides = [&Side::Weights(&optimizer.average), &other];
+                let started = Instant::now();
+                let tally = play_all(&mut device, sides, 1_000_000)?;
+                println!(
+                    "exam: {:.1}% against {name}, {} open, {:.0} s",
+                    100.0 * tally.share(),
+                    tally.open,
+                    started.elapsed().as_secs_f32()
+                );
+            }
             device.load(&optimizer.weights)?;
             last_exam = Instant::now();
         }

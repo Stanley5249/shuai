@@ -44,6 +44,26 @@ struct Match {
     bots: [Option<Box<dyn Bot>>; 2],
 }
 
+impl Match {
+    /// Lets the bots decide, then plays the turn.
+    fn finish_turn(&mut self) {
+        let game = &mut self.game;
+        if game.winning_team().is_some() {
+            return;
+        }
+        for (bot, &player) in self.bots.iter_mut().zip(&self.players) {
+            if let Some(bot) = bot {
+                let attack = bot.decide(&game.view(player, false));
+                push(game, player, attack);
+            }
+        }
+        game.tick();
+        for seat in &mut self.seats {
+            seat.update(game);
+        }
+    }
+}
+
 /// Plays [`BOARDS`] games. Each map is used twice, with swapped sides.
 pub fn play_all(
     device: &mut Device,
@@ -90,44 +110,17 @@ pub fn play_all(
                 .zip(device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
                 .for_each(|(seat, inputs)| seat.encode(inputs));
             let outputs = device.answer()?;
-            for (one, outputs) in matches
-                .iter_mut()
-                .zip(outputs.as_chunks::<BOARD_OUTPUTS>().0)
-            {
-                let Match {
-                    game,
-                    players,
-                    seats,
-                    ..
-                } = one;
-                let attack = decide(&seats[index], outputs);
-                if game.winning_team().is_none() {
-                    push(game, players[index], attack);
-                }
-                seats[index].observer.moved(attack);
-            }
+            (matches.par_iter_mut())
+                .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
+                .for_each(|(one, outputs)| {
+                    let attack = decide(&one.seats[index], outputs);
+                    if one.game.winning_team().is_none() {
+                        push(&mut one.game, one.players[index], attack);
+                    }
+                    one.seats[index].observer.moved(attack);
+                });
         }
-        for one in &mut matches {
-            let Match {
-                game,
-                players,
-                seats,
-                bots,
-            } = one;
-            if game.winning_team().is_some() {
-                continue;
-            }
-            for (bot, &player) in bots.iter_mut().zip(&*players) {
-                if let Some(bot) = bot {
-                    let attack = bot.decide(&game.view(player, false));
-                    push(game, player, attack);
-                }
-            }
-            game.tick();
-            for seat in seats {
-                seat.update(game);
-            }
-        }
+        matches.par_iter_mut().for_each(Match::finish_turn);
     }
     let mut tally = Tally::default();
     for one in &matches {
