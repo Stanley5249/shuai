@@ -11,9 +11,16 @@ export class SimWorker {
   readonly #worker: Worker;
   readonly #pending = new Map<number, Pending>();
   #nextId = 1;
+  #failure?: Error;
 
   constructor() {
     this.#worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+    this.#worker.onerror = (event) => {
+      event.preventDefault();
+      this.#stop(new Error(event.message || "The simulator stopped."));
+    };
+    this.#worker.onmessageerror = () =>
+      this.#stop(new Error("Cannot read the simulator response."));
     this.#worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       const { id, ok, error } = event.data;
       const entry = this.#pending.get(id);
@@ -80,19 +87,21 @@ export class SimWorker {
     return this.#call({ type: "record" }) as Promise<Uint8Array<ArrayBuffer>>;
   }
 
-  dispose() {
+  #stop(error: Error) {
+    this.#failure = error;
     for (const entry of this.#pending.values()) {
-      entry.reject(new Error("simulator closed"));
+      entry.reject(error);
     }
     this.#pending.clear();
     this.#worker.terminate();
   }
 
   #call(call: WorkerCall): Promise<unknown> {
+    if (this.#failure) return Promise.reject(this.#failure);
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
       this.#worker.postMessage({ id, call });
+      this.#pending.set(id, { resolve, reject });
     });
   }
 }

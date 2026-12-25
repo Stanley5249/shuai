@@ -6,6 +6,7 @@
   let lab = $state.raw<Lab>();
   let error = $state<string>();
   let setup = $state<Setup>();
+  let paused: Lab | undefined;
 
   async function show(loading: Promise<Lab>) {
     try {
@@ -20,10 +21,19 @@
   }
 
   async function openFile(file: File) {
-    await show(Lab.open(await file.bytes()));
+    await show(file.bytes().then((bytes) => Lab.open(bytes)));
+  }
+
+  function resume() {
+    if (paused && paused === lab && !paused.isOver && !paused.error) paused.playing = true;
+    paused = undefined;
   }
 
   function startOver() {
+    if (lab?.playing) {
+      paused = lab;
+      lab.playing = false;
+    }
     error = undefined;
     setup?.show();
   }
@@ -34,4 +44,4 @@
 {#if lab}
   {#key lab}<LabPage {lab} onsetup={startOver} />{/key}
 {/if}
-<Setup bind:this={setup} currentMap={lab?.start.map} {error} onopen={openFile} />
+<Setup bind:this={setup} currentMap={lab?.start.map} {error} onopen={openFile} onclose={resume} />

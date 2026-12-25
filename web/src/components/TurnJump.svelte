@@ -10,7 +10,7 @@
   function jump(event: SubmitEvent) {
     event.preventDefault();
     const turn = parseTurn(draft ?? "");
-    if (turn !== undefined) void lab.seek(turn);
+    if (turn !== undefined) lab.seek(turn);
     // The keyboard goes back to the game.
     input.blur();
   }
@@ -21,6 +21,7 @@
   <input
     bind:this={input}
     id="turn"
+    disabled={lab.resuming}
     class="field number"
     inputmode="decimal"
     autocomplete="off"

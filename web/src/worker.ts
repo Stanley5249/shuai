@@ -1,10 +1,9 @@
-/** Runs the WASM simulator and Shuai network off the UI thread so play never freezes. */
+/** Runs the simulator and network off the UI thread. */
 import moduleUrl from "../../target/wasm32-unknown-unknown/release/shuai_sim_wasm.wasm?url";
 import { Sim } from "./sim.ts";
 import type { Attack, NewGame } from "./sim.ts";
 
 export type WorkerCall =
-  | { type: "init" }
   | { type: "bots" }
   | { type: "create"; game: NewGame; viewer: number | undefined }
   | { type: "open"; file: Uint8Array; viewer: number | undefined }
@@ -36,18 +35,11 @@ const scope = globalThis as unknown as WorkerScope;
 const compiled = WebAssembly.compileStreaming(fetch(moduleUrl));
 const network = fetch("/network").then((response) => (response.ok ? response.bytes() : undefined));
 
-let sim: Sim | undefined;
-
-async function ensureSim(): Promise<Sim> {
-  sim ??= new Sim(await compiled, await network);
-  return sim;
-}
+const sim = Promise.all([compiled, network]).then(([module, weights]) => new Sim(module, weights));
 
 async function handle(call: WorkerCall): Promise<unknown> {
-  const instance = await ensureSim();
+  const instance = await sim;
   switch (call.type) {
-    case "init":
-      return { bots: instance.bots() };
     case "bots":
       return instance.bots();
     case "create": {

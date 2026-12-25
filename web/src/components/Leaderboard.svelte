@@ -21,7 +21,7 @@
         <th>POV</th>
         {#if hasTeams}<th>Team</th>{/if}
         <th>Player</th>
-        <th>Role</th>
+        <th>{lab.mode === "replay" ? "On resume" : "Role"}</th>
         <th class="number">Army</th>
         <th class="number">Land</th>
         {#if thoughts}<th class="number">Win</th>{/if}
@@ -29,13 +29,14 @@
     </thead>
     <tbody>
       {#each view.scores as { i, dead, total, tiles } (i)}
-        <tr class={{ dead, you: view.players[i] === null }}>
+        <tr class={{ dead, you: lab.mode === "play" && lab.human === i }}>
           <td>
             <input
               type="checkbox"
               aria-label={`Show only what ${start.usernames[i] ?? i} sees`}
+              disabled={lab.resuming}
               checked={lab.viewer === i}
-              onchange={() => void lab.look(lab.viewer === i ? undefined : i)}
+              onchange={() => void lab.look(lab.viewer === i ? undefined : i).catch(lab.fail)}
             />
           </td>
           {#if hasTeams}<td>{view.teams[i]}</td>{/if}
@@ -45,10 +46,11 @@
           <td>
             <select
               class={{ role: true, human: view.players[i] === null }}
-              aria-label={`Role for ${start.usernames[i] ?? i}`}
+              aria-label={`${lab.mode === "replay" ? "Role on resume" : "Role"} for ${start.usernames[i] ?? i}`}
+              disabled={lab.resuming}
               value={view.players[i] ?? HUMAN}
               onchange={({ currentTarget }) => {
-                void lab.assign(i, botOf(currentTarget.value));
+                void lab.assign(i, botOf(currentTarget.value)).catch(lab.fail);
                 // The keyboard goes back to the game.
                 currentTarget.blur();
               }}

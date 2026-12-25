@@ -20,13 +20,13 @@
   const winners = $derived(
     start.usernames.filter((_name, player) => view.teams[player] === view.winning_team),
   );
-  const humanPlayer = $derived(lab.human);
+  const humanPlayer = $derived(lab.mode === "play" ? lab.human : undefined);
   const isHumanAlive = $derived(
     humanPlayer !== undefined &&
       !view.scores.some((score) => score.i === humanPlayer && score.dead),
   );
   const modeLabel = $derived(
-    lab.isOver ? "Game Over" : lab.mode === "replay" ? "Replay" : "Playing",
+    lab.mode === "replay" ? "Replay" : lab.isOver ? "Game Over" : "Playing",
   );
 
   // Sequential clock loop: waits for each worker tick to complete so frames never pile up.
@@ -38,7 +38,7 @@
 
     function schedule(delay: number) {
       timer = window.setTimeout(() => {
-        void step();
+        void step().catch(lab.fail);
       }, delay);
     }
 
@@ -117,7 +117,7 @@
     const typing =
       event.target instanceof Element &&
       event.target.closest("dialog, form, input, select, textarea");
-    if (typing || event.metaKey || event.altKey) return;
+    if (typing || event.metaKey || event.altKey || lab.resuming) return;
 
     // Map camera keys work in both play and replay modes.
     if (!event.ctrlKey) {
@@ -274,7 +274,13 @@
       </div>
     </header>
 
-    <button onclick={onsetup}>New Game</button>
+    {#if lab.error}
+      <div class="block" role="alert">
+        <p class="error">{lab.error}</p>
+        <button onclick={() => location.reload()}>Reload Lab</button>
+      </div>
+    {/if}
+    <button disabled={lab.resuming} onclick={onsetup}>New Game</button>
     {#if lab.isOver}
       <output class="block">{winners.join(", ")} won</output>
       {#if lab.mode === "play"}
@@ -283,7 +289,7 @@
     {:else if lab.mode === "play"}
       <button onclick={() => lab.enterReplay()}>Pause &amp; Replay</button>
     {/if}
-    <button onclick={() => void save()}>Save Replay</button>
+    <button onclick={() => void save().catch(lab.fail)}>Save Replay</button>
     {#if lab.canThink}
       <button onclick={() => lab.toggleThoughts()}>
         {lab.thinks ? "Hide Thoughts" : "Show Thoughts"}

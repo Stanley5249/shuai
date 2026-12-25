@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { bots } from "../lab.svelte.ts";
+  import { bots as loadedBots } from "../lab.svelte.ts";
   import { botOf, HUMAN, MAX_PLAYERS, newPlayer, readPlayers, SHUAI } from "../start.ts";
   import { colorOf } from "../theme.ts";
   import Tabs from "./Tabs.svelte";
@@ -8,9 +8,11 @@
     currentMap: string | undefined;
     error: string | undefined;
     onopen: (file: File) => void;
+    onclose: () => void;
   };
-  let { currentMap, error, onopen }: Props = $props();
+  let { currentMap, error, onopen, onclose }: Props = $props();
 
+  const bots = loadedBots.catch(() => [] as string[]);
   const SOURCES = ["Random Map", "Map Text", "Replay"] as const;
   const COUNTS = Array.from({ length: MAX_PLAYERS - 1 }, (_, index) => index + 2);
 
@@ -41,7 +43,7 @@
   /** Writes dates as 2026-01-31 12:00:00, which sorts and reads the same for everyone. */
   const LOCALE = "sv-SE";
   type Saved = { id: string; saved: number };
-  const replays = fetch("/replays").then((response) => response.json() as Promise<Saved[]>);
+  let replays = $state.raw<Promise<Saved[] | null>>(Promise.resolve([]));
 
   let dialog: HTMLDialogElement;
   let fileInput = $state<HTMLInputElement>();
@@ -54,6 +56,9 @@
 
   export function show() {
     if (dialog.open) return;
+    replays = fetch("/replays")
+      .then((response) => response.json() as Promise<Saved[]>)
+      .catch(() => null);
     dialog.showModal();
     // Otherwise the first button takes the focus and looks chosen.
     dialog.focus();
@@ -64,7 +69,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="sheet" tabindex="-1" aria-labelledby="setup">
+<dialog bind:this={dialog} {onclose} class="sheet" tabindex="-1" aria-labelledby="setup">
   <h2 id="setup">New Game</h2>
   <!-- The address of the page is the game, so this form is a link to another one. -->
   <form id="game">
@@ -108,15 +113,17 @@
         <h3>Latest local games:</h3>
         {#await replays then list}
           <div class="replays">
-            {#each list as { id, saved } (id)}
+            {#each list ?? [] as { id, saved } (id)}
               <a href={`?replay=${id}`}>{id}</a>
               <time>{new Date(saved).toLocaleString(LOCALE)}</time>
             {:else}
-              <p>Games that a bot plays over Socket.IO appear here.</p>
+              {#if list === null}
+                <p>Could not load local games. Check that <code>just serve</code> is running.</p>
+              {:else}
+                <p>Saved arena and local server games appear here.</p>
+              {/if}
             {/each}
           </div>
-        {:catch}
-          <p>Run <code>just serve</code> to list them.</p>
         {/await}
       </section>
     {:else}

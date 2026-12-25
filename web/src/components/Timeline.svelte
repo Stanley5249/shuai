@@ -16,10 +16,11 @@
     <input
       type="range"
       aria-label="Turn"
+      disabled={lab.resuming}
       min="0"
       max={end}
       value={turn}
-      oninput={(event) => void lab.seek(event.currentTarget.valueAsNumber)}
+      oninput={(event) => lab.seek(event.currentTarget.valueAsNumber)}
     />
     <output class="number" aria-label="Last turn">{formatTurn(end)}</output>
   </div>
@@ -31,18 +32,20 @@
     onselect={(option) => (lab.speed = option)}
   />
   <div class="joined">
-    <button disabled={turn === 0} onclick={() => lab.step(-1)}>
+    <button disabled={lab.resuming || turn === 0} onclick={() => lab.step(-1)}>
       <kbd>[&larr;]</kbd><span>Back</span>
     </button>
-    <button onclick={() => lab.togglePlaying()}>
+    <button disabled={lab.resuming} onclick={() => lab.togglePlaying()}>
       <kbd>[spacebar]</kbd><span>{lab.playing ? "Pause" : "Play"}</span>
     </button>
-    <button disabled={!lab.isPast} onclick={() => lab.step(1)}>
+    <button disabled={lab.resuming || !lab.isPast} onclick={() => lab.step(1)}>
       <kbd>[&rarr;]</kbd><span>Next</span>
     </button>
     {#if !lab.isOver}
-      <button class="inverted" onclick={() => void lab.resumePlay()}>
-        <span>{lab.isPast ? "Play From Here" : "Resume Play"}</span>
+      <button disabled={lab.resuming} class="inverted" onclick={() => void lab.resumePlay()}>
+        <span>
+          {lab.resuming ? "Restoring game..." : lab.isPast ? "Play From Here" : "Resume Play"}
+        </span>
       </button>
     {/if}
   </div>

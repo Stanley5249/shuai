@@ -1,11 +1,16 @@
 import * as cursors from "./cursor.ts";
 import type { Action, Cursor } from "./cursor.ts";
+import { ReplayCursor } from "./replay.ts";
 import { SimWorker } from "./sim-worker.ts";
 import type { Start, Thoughts, View } from "./sim.ts";
 import { readStart, SHUAI, withSeed } from "./start.ts";
 
-/** Clear separation between live gameplay and replay inspection. */
 export type Mode = "play" | "replay";
+
+function soleHuman(players: View["players"]): number | undefined {
+  const first = players.indexOf(null);
+  return first >= 0 && first === players.lastIndexOf(null) ? first : undefined;
+}
 
 const worker = new SimWorker();
 
@@ -28,11 +33,17 @@ export class Lab {
   /** What Shuai thinks of the shown position, fetched asynchronously off the UI thread. */
   thoughts = $state.raw<Thoughts & { player: number }>();
   #thinks = $state(false);
-  #ticking = false;
-  #seeking = false;
-  #queuedSeek: number | undefined;
   #thoughtKey = "";
   #thoughtEpoch = 0;
+  #ticking = false;
+  #replay = new ReplayCursor();
+  resuming = $state(false);
+  error = $state<string>();
+
+  fail = (reason: unknown) => {
+    this.playing = false;
+    this.error = reason instanceof Error ? reason.message : String(reason);
+  };
 
   private constructor(start: Start, view: View, availableBots: string[], mode: Mode) {
     this.start = start;
@@ -40,8 +51,7 @@ export class Lab {
     this.view = $state.raw(view);
     this.mode = mode;
     if (mode === "play") {
-      const humans = this.view.players.flatMap((bot, player) => (bot === null ? [player] : []));
-      if (humans.length === 1) this.viewer = humans[0];
+      this.viewer = soleHuman(view.players);
       this.selectHome();
       this.playing = !this.isOver;
     } else {
@@ -63,8 +73,7 @@ export class Lab {
       // Reloading the page or sharing its address repeats a random map too.
       history.replaceState(null, "", withSeed(search, request.map.seed));
     }
-    const humans = request.players.flatMap((player, index) => (player.bot === null ? [index] : []));
-    const viewer = humans.length === 1 ? humans[0] : undefined;
+    const viewer = soleHuman(request.players.map((player) => player.bot));
     const { start, view, bots: loadedBots } = await worker.create(request, viewer);
     return new Lab(start, view, loadedBots, "play");
   }
@@ -95,8 +104,7 @@ export class Lab {
   roleOf(player: number): string {
     const bot = this.view.players[player];
     if (bot === null) {
-      const humans = this.view.players.filter((entry) => entry === null).length;
-      return humans === 1 ? "You" : "Human";
+      return soleHuman(this.view.players) === player ? "You" : "Human";
     }
     return bot === SHUAI ? "Shuai" : (bot ?? "Bot");
   }
@@ -107,7 +115,7 @@ export class Lab {
     this.playing = false;
     this.cursor = undefined;
     if (turn !== undefined) {
-      void this.seek(turn);
+      this.seek(turn);
     } else {
       this.#syncThoughts();
     }
@@ -115,24 +123,34 @@ export class Lab {
 
   /** Branches if in the past and resumes live play from the shown turn. */
   async resumePlay() {
-    if (this.isOver) return;
-    if (this.isPast) {
-      const view = await worker.branch(this.viewer);
+    if (this.mode !== "replay" || this.resuming) return;
+    this.playing = false;
+    this.resuming = true;
+    try {
+      await this.#replay.pending;
+      if (this.isOver) return;
+      const viewer = soleHuman(this.view.players) ?? this.viewer;
+      const view = await worker.branch(viewer);
+      if (view.winning_team !== null) {
+        this.#applyView(view);
+        return;
+      }
+      this.viewer = viewer;
       this.#applyView(view);
+      this.mode = "play";
+      this.selectHome();
+      this.speed = 1;
+      this.playing = true;
+    } catch (reason) {
+      this.fail(reason);
+    } finally {
+      this.resuming = false;
     }
-    this.mode = "play";
-    const humans = this.view.players.flatMap((bot, player) => (bot === null ? [player] : []));
-    if (humans.length === 1 && this.viewer === undefined) {
-      await this.look(humans[0]);
-    }
-    this.selectHome();
-    this.speed = 1;
-    this.playing = true;
   }
 
   /** Advances one turn off the UI thread. Overlapping calls are ignored so frames never pile up. */
   async tick() {
-    if (this.#ticking) return;
+    if (this.#ticking || this.resuming || this.#replay.pending) return;
     if (this.mode === "replay" && !this.isPast) {
       this.playing = false;
       return;
@@ -156,50 +174,39 @@ export class Lab {
   }
 
   togglePlaying() {
-    if (this.mode !== "replay") return;
-    if (!this.playing && !this.isPast) {
-      void this.seek(0).then(() => {
-        if (this.mode === "replay") this.playing = true;
-      });
-      return;
+    if (this.mode !== "replay" || this.resuming) return;
+    if (!this.playing && this.#replay.position(this.view.turn) >= this.view.end) {
+      this.seek(0);
     }
     this.playing = !this.playing;
   }
 
-  /** Coalesces rapid seeks (e.g. slider drags) so the worker never falls behind. */
-  async seek(turn: number) {
-    const target = Math.max(0, Math.min(turn, this.view.end));
+  seek(turn: number) {
+    if (this.resuming) return;
     this.mode = "replay";
     this.playing = false;
     this.cursor = undefined;
-    this.#queuedSeek = target;
-    if (this.#seeking) return;
-    this.#seeking = true;
-    try {
-      while (this.#queuedSeek !== undefined) {
-        const next = this.#queuedSeek;
-        this.#queuedSeek = undefined;
-        const view = await worker.seek(next, this.viewer);
-        this.#applyView(view);
-      }
-    } finally {
-      this.#seeking = false;
-    }
+    const target = Math.max(0, Math.min(turn, this.view.end));
+    void this.#replay
+      .seek(target, async (next) => {
+        this.#applyView(await worker.seek(next, this.viewer));
+      })
+      .catch(this.fail);
   }
 
-  /** Steps forward or backward in replay mode. */
   step(turns: number) {
-    if (this.mode !== "replay") return;
-    this.playing = false;
-    const target = Math.max(0, Math.min(this.view.turn + turns, this.view.end));
-    if (target === this.view.turn) return;
-    void this.seek(target);
+    if (this.mode !== "replay" || this.resuming) return;
+    this.seek(this.#replay.position(this.view.turn) + turns);
   }
 
   async assign(player: number, bot: string | null) {
-    const view = await worker.assign(player, bot, this.viewer);
+    const players = this.view.players.with(player, bot);
+    const viewer = this.mode === "play" ? soleHuman(players) : this.viewer;
+    const view = await worker.assign(player, bot, viewer);
+    this.viewer = viewer;
     if (this.cursor?.player === player) this.cursor = undefined;
     this.#applyView(view);
+    if (this.mode === "play" && !this.cursor && bot === null) this.selectHome();
   }
 
   async look(viewer: number | undefined) {
@@ -263,10 +270,13 @@ export class Lab {
     if (type === "undo") {
       this.#withCursor((view, cursor) => ({ cursor: cursors.undo(view, cursor) }));
     }
-    void worker.command(type, player, this.viewer).then((view) => {
-      this.#applyView(view);
-      if (this.isOver) this.playing = false;
-    });
+    void worker
+      .command(type, player, this.viewer)
+      .then((view) => {
+        this.#applyView(view);
+        if (this.isOver) this.playing = false;
+      })
+      .catch(this.fail);
   }
 
   record(): Promise<Uint8Array<ArrayBuffer>> {
@@ -284,9 +294,12 @@ export class Lab {
     const { cursor, attack } = act(this.view);
     this.cursor = cursor;
     if (!cursor || !attack) return;
-    void worker.attack(cursor.player, attack, this.viewer).then((view) => {
-      this.#applyView(view);
-    });
+    void worker
+      .attack(cursor.player, attack, this.viewer)
+      .then((view) => {
+        this.#applyView(view);
+      })
+      .catch(this.fail);
   }
 
   #applyView(view: View) {
@@ -298,6 +311,7 @@ export class Lab {
     if (!this.#thinks || this.isOver) {
       this.thoughts = undefined;
       this.#thoughtKey = "";
+      this.#thoughtEpoch++;
       return;
     }
     const player = this.viewer ?? this.human ?? 0;
@@ -305,9 +319,12 @@ export class Lab {
     if (key === this.#thoughtKey) return;
     this.#thoughtKey = key;
     const epoch = ++this.#thoughtEpoch;
-    void worker.think(player).then((thoughts) => {
-      if (epoch !== this.#thoughtEpoch || !this.#thinks) return;
-      this.thoughts = thoughts ? { ...thoughts, player } : undefined;
-    });
+    void worker
+      .think(player)
+      .then((thoughts) => {
+        if (epoch !== this.#thoughtEpoch || !this.#thinks) return;
+        this.thoughts = thoughts ? { ...thoughts, player } : undefined;
+      })
+      .catch(this.fail);
   }
 }
