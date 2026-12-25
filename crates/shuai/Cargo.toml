@@ -24,6 +24,7 @@ miette = { workspace = true, features = ["fancy"] }
 serde.workspace = true
 serde_json.workspace = true
 shuai-client.workspace = true
+shuai-net.workspace = true
 shuai-sim.workspace = true
 sioc.workspace = true
 thiserror.workspace = true

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! just arena fighter expander [games]
+//! SHUAI_NETWORK=networks/shuai.safetensors just arena shuai fighter
 //! ```
 //!
 //! Each map is played twice with the bots on swapped sides, so an unfair map helps both.
@@ -9,9 +10,11 @@
 //! lab.
 
 use std::error::Error;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use shuai_net::{Network, Shuai};
 use shuai_sim::prelude::*;
 
 const LAB: &str = "http://127.0.0.1:8080";
@@ -31,7 +34,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("name two bots".into());
     };
     let names = [first.as_str(), second.as_str()];
-    let roster = Roster::default();
+    let mut roster = Roster::default();
+    if let Ok(path) = std::env::var("SHUAI_NETWORK") {
+        Shuai::join(
+            &mut roster,
+            Arc::new(Network::decode(&std::fs::read(path)?)?),
+        );
+    }
     for name in names {
         if roster.create(name).is_none() {
             return Err(format!("there is no bot named {name}, only {roster:?}").into());

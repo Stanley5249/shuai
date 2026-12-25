@@ -18,7 +18,7 @@ pub use roster::Roster;
 /// Plays one player of a simulated game.
 ///
 /// Every function from a view to a move is a bot, and a closure can carry memory.
-pub trait Bot {
+pub trait Bot: Send {
     /// Decides the next move from what the player sees now.
     fn decide(&mut self, view: &View) -> Option<Attack>;
 
@@ -31,7 +31,7 @@ pub trait Bot {
     }
 }
 
-impl<F: FnMut(&View) -> Option<Attack>> Bot for F {
+impl<F: FnMut(&View) -> Option<Attack> + Send> Bot for F {
     fn decide(&mut self, view: &View) -> Option<Attack> {
         self(view)
     }

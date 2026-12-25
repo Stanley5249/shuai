@@ -2628,6 +2628,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shuai-client",
+ "shuai-net",
  "shuai-sim",
  "sioc",
  "thiserror",

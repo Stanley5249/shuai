@@ -13,7 +13,7 @@ mod network;
 mod observer;
 
 pub use answer::{Answer, PASS};
-pub use bot::Shuai;
+pub use bot::{Shuai, Thoughts};
 pub use frame::Frame;
 pub use network::{Network, NetworkError, Shape};
 pub use observer::Observer;

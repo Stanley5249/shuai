@@ -4,9 +4,12 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use shuai_net::{Network, Shuai};
+use shuai_net::{Network, Shuai, Thoughts};
 use shuai_sim::prelude::*;
 use shuai_sim::update::ScoreUpdate;
+
+/// The best moves that `think` returns.
+const LISTED_MOVES: usize = 5;
 
 /// One request. All but `create`, `open` and `bots` need a game from one of the first two.
 #[derive(Debug, Deserialize)]
@@ -52,6 +55,9 @@ pub enum Request {
     Updates,
     /// Returns the game as the bytes of a replay file.
     Record,
+    /// Returns what the loaded network thinks of a player's position on the shown turn, or
+    /// `null` without a network or in a game that it cannot play.
+    Think { player: usize },
     /// Returns the names of the bots.
     Bots,
 }
@@ -80,6 +86,7 @@ pub struct Player {
 #[derive(Default)]
 pub struct Host {
     roster: Arc<Roster>,
+    network: Option<Arc<Network>>,
     sandbox: Option<Sandbox>,
     /// One per player.
     updates: Vec<Updates>,
@@ -92,8 +99,9 @@ impl Host {
         let reply = match Network::decode(file) {
             Ok(network) => {
                 let network = Arc::new(network);
+                self.network = Some(Arc::clone(&network));
                 let mut roster = Roster::default();
-                roster.add("shuai", move || Box::new(Shuai::new(Arc::clone(&network))));
+                Shuai::join(&mut roster, network);
                 self.roster = Arc::new(roster);
                 json!({ "ok": null })
             }
@@ -129,6 +137,9 @@ impl Host {
             request => request,
         };
         let sandbox = self.sandbox.as_mut().ok_or("there is no game yet")?;
+        if let Request::Think { player } = request {
+            return Ok(think(sandbox, self.network.as_ref(), player));
+        }
         if let Request::Updates = request {
             let game = sandbox.game();
             let updates: Vec<_> = (self.updates.iter_mut().enumerate())
@@ -193,11 +204,39 @@ fn play(sandbox: &mut Sandbox, request: Request) -> Result<Value, SandboxError> 
         Request::Leave { player } => sandbox.command(player)?.leave(player),
         Request::View { viewer } => return view(sandbox, viewer),
         Request::Record => return Ok(json!(sandbox.record().encode())),
-        Request::Create { .. } | Request::Open { .. } | Request::Updates | Request::Bots => {
+        Request::Create { .. }
+        | Request::Open { .. }
+        | Request::Updates
+        | Request::Think { .. }
+        | Request::Bots => {
             unreachable!("the host answers these itself")
         }
     }
     Ok(Value::Null)
+}
+
+fn think(sandbox: &Sandbox, network: Option<&Arc<Network>>, player: usize) -> Value {
+    let game = sandbox.game();
+    let thoughts = network.and_then(|network| {
+        if player >= game.player_count() || game.is_dead(player) {
+            return None;
+        }
+        let mut shuai = Shuai::new(Arc::clone(network));
+        sandbox.show(player, &mut shuai);
+        shuai.think(&game.view(player, false))
+    });
+    let Some(Thoughts {
+        win,
+        general,
+        moves,
+    }) = thoughts
+    else {
+        return Value::Null;
+    };
+    let moves: Vec<_> = (moves.iter().take(LISTED_MOVES))
+        .map(|(attack, chance)| json!({ "attack": attack, "chance": chance }))
+        .collect();
+    json!({ "win": win, "general": general, "moves": moves })
 }
 
 /// Returns a board without the diffs of the protocol, and what the lab shows around it.

@@ -1,11 +1,10 @@
-//! Plays whole matches for two with the simulator's [`Fighter`].
+//! Plays whole matches for two with a [`Bot`] of the simulator.
 
 use std::time::Duration;
 
 use miette::{IntoDiagnostic, Report, miette};
 use shuai_client::prelude::*;
-use shuai_sim::bot::{Bot, Fighter};
-use shuai_sim::prelude::{Grid, Score, Terrain, View};
+use shuai_sim::prelude::{Bot, Grid, Score, Terrain, View};
 use sioc::prelude::*;
 
 use crate::game::GameState;
@@ -16,7 +15,7 @@ const GAME_OVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How many turns to wait for the server to take the last attack.
 const MAX_WAIT: i64 = 4;
 
-/// Plays one match until `game_over`, or until `shutdown` is requested.
+/// Plays one match with a new bot until `game_over`, or until `shutdown` is requested.
 ///
 /// It treats swamps and tunnels as normal land, which only costs armies.
 ///
@@ -24,7 +23,10 @@ const MAX_WAIT: i64 = 4;
 /// Returns [`MatchError::Abandon`] if the match is not a normal game for two,
 /// [`MatchError::Eliminated`] if `game_over` does not follow a loss, and
 /// [`MatchError::Fatal`] if the state or the connection cannot be trusted.
-pub async fn play_fighter(context: MatchContext<'_>) -> Result<(), MatchError> {
+pub async fn play_whole_match(
+    context: MatchContext<'_>,
+    bot: Box<dyn Bot>,
+) -> Result<(), MatchError> {
     let MatchContext {
         start,
         rx,
@@ -32,24 +34,25 @@ pub async fn play_fighter(context: MatchContext<'_>) -> Result<(), MatchError> {
         shutdown,
         ..
     } = context;
-    (shutdown.run_until_cancelled(play(start, rx, tx)).await).unwrap_or(Ok(()))
+    (shutdown.run_until_cancelled(play(start, rx, tx, bot)).await).unwrap_or(Ok(()))
 }
 
 async fn play(
     start: Box<GameStartData>,
     rx: &mut SocketReceiver,
     tx: &GeneralsIoSender,
+    mut bot: Box<dyn Bot>,
 ) -> Result<(), MatchError> {
     check_supported(&start).map_err(|error| MatchError::Abandon(Report::from_err(error)))?;
     if start.usernames.len() != 2 {
         return Err(MatchError::Abandon(miette!(
-            "the fighter plays against one opponent"
+            "the bot plays against one opponent"
         )));
     }
     let mut game = GameState::default();
     game.start(start).into_diagnostic()?;
-    let mut fighter = Fighter::default();
     let mut last_turn = -1;
+    let mut last_attack = -1;
     let mut submitted = 0;
     loop {
         match next_event(rx).await? {
@@ -75,20 +78,26 @@ async fn play(
         // After a missed tick, the queue still holds the last attack. Another one would
         // keep every later attack a tick late.
         let is_queued = view.attack_index < i64::from(submitted);
-        if turn == last_turn || is_queued && turn - last_turn <= MAX_WAIT {
+        if turn == last_turn {
+            continue;
+        }
+        if is_queued && turn - last_attack <= MAX_WAIT {
+            last_turn = turn;
+            bot.watch(&view, None);
             continue;
         }
         last_turn = turn;
-        // The first decision plans the opening, which can take a second.
+        // A decision can take a second, such as the one that plans the fighter's opening.
         let attack;
-        (fighter, attack) = tokio::task::spawn_blocking(move || {
-            let attack = fighter.decide(&view);
-            (fighter, attack)
+        (bot, attack) = tokio::task::spawn_blocking(move || {
+            let attack = bot.decide(&view);
+            (bot, attack)
         })
         .await
         .into_diagnostic()?;
         if let Some(attack) = attack {
             submitted += 1;
+            last_attack = turn;
             let tile = |tile| i32::try_from(tile).expect("map tiles fit the wire type");
             tx.attack(tile(attack.start), tile(attack.end), attack.half, submitted)
                 .await
@@ -146,8 +155,8 @@ fn view(game: &GameState) -> Option<View> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
-    use shuai_sim::bot;
-    use shuai_sim::prelude::{Bot, Game, Updates, random_map};
+    use shuai_sim::bot::{self, Fighter};
+    use shuai_sim::prelude::{Game, Updates, random_map};
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -164,7 +173,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fighter_attacks_once_per_turn_unless_its_last_attack_is_still_queued() {
+    async fn a_bot_attacks_once_per_turn_unless_its_last_attack_is_still_queued() {
         let mut server = FakeServer::start().await;
         let (_client, tx, mut rx) = server.connect();
         assert!(matches!(rx.recv().await, Some(ServerPacket::Connect(_))));
@@ -188,7 +197,10 @@ mod tests {
             server.send(&json!(["game_won"]));
             server.send(&json!(["game_over"]));
         };
-        let (result, ()) = tokio::join!(play_fighter(context), script);
+        let (result, ()) = tokio::join!(
+            play_whole_match(context, Box::new(Fighter::default())),
+            script
+        );
         result.unwrap();
         tx.leave_game().await.unwrap();
         server.expect("leave_game").await;
@@ -196,7 +208,7 @@ mod tests {
 
     /// The simulator sends its games like the server does.
     #[test]
-    fn a_fighter_sees_what_the_simulator_shows() {
+    fn a_bot_sees_what_the_simulator_shows() {
         let mut game = Game::new(&random_map(&[0, 1], 1)).unwrap();
         let mut bots = [0, 1].map(|_| Box::new(bot::expander) as Box<dyn Bot>);
         let mut updates = Updates::default();
@@ -222,7 +234,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fighter_only_plays_normal_games_for_two() {
+    async fn a_bot_only_plays_normal_games_for_two() {
         let server = FakeServer::start().await;
         let (_client, tx, mut rx) = server.connect();
         for (field, value) in [
@@ -238,7 +250,7 @@ mod tests {
             let mut start = game_start_data();
             start[field] = value;
             let start = Box::new(serde_json::from_value(start).unwrap());
-            let played = play(start, &mut rx, &tx).await;
+            let played = play(start, &mut rx, &tx, Box::new(Fighter::default())).await;
             assert!(matches!(played, Err(MatchError::Abandon(_))), "{field}");
         }
     }

@@ -240,42 +240,44 @@ impl Sandbox {
         }
     }
 
+    /// Shows a bot what a player saw and did on every turn before the shown one.
+    ///
+    /// The bot can then judge the shown turn as if it had played until there.
+    pub fn show(&self, player: usize, bot: &mut dyn Bot) {
+        let turn = self.game().turn();
+        match &self.timeline {
+            Timeline::Past { playback, .. } => show(playback.replay(), turn, player, bot),
+            Timeline::Live { .. } => show(&self.record(), turn, player, bot),
+        }
+    }
+
     /// Returns the bots with the memory of every turn before `turn`.
     fn remember(&self, replay: &Replay, turn: u32) -> Vec<Option<Box<dyn Bot>>> {
-        let mut bots: Vec<_> = (self.players.iter())
-            .map(|name| {
-                create_bot(&self.roster, name.as_deref())
-                    .expect("the names were checked when they came in")
+        (self.players.iter().enumerate())
+            .map(|(player, name)| {
+                let mut bot = create_bot(&self.roster, name.as_deref())
+                    .expect("the names were checked when they came in")?;
+                show(replay, turn, player, &mut *bot);
+                Some(bot)
             })
-            .collect();
-        if bots.iter().any(Option::is_some) {
-            let mut playback = replay.play();
-            let mut moves = replay.moves.iter().peekable();
-            while playback.game().turn() < turn {
-                let now = playback.game().turn();
-                while (moves.peek()).is_some_and(|step| step.turn < now) {
-                    moves.next();
-                }
-                let played = |player| {
-                    let mut moves = moves.clone().take_while(|step| step.turn == now);
-                    let step = moves.find(|step| step.player == player)?;
-                    Some(Attack {
-                        start: step.start,
-                        end: step.end,
-                        half: step.half,
-                    })
-                };
-                for (player, bot) in bots.iter_mut().enumerate() {
-                    if let Some(bot) = bot
-                        && !playback.game().is_dead(player)
-                    {
-                        bot.watch(&playback.game().view(player, false), played(player));
-                    }
-                }
-                playback.tick();
-            }
-        }
-        bots
+            .collect()
+    }
+}
+
+fn show(replay: &Replay, end: u32, player: usize, bot: &mut dyn Bot) {
+    let mut playback = replay.play();
+    let mut moves = (replay.moves.iter())
+        .filter(|step| step.player == player)
+        .peekable();
+    while playback.game().turn() < end && !playback.game().is_dead(player) {
+        let turn = playback.game().turn();
+        let attack = moves.next_if(|step| step.turn == turn).map(|step| Attack {
+            start: step.start,
+            end: step.end,
+            half: step.half,
+        });
+        bot.watch(&playback.game().view(player, false), attack);
+        playback.tick();
     }
 }
 

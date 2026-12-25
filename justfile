@@ -77,9 +77,9 @@ serve: _sim-wasm
 [parallel]
 dev: _dev-server _dev-web
 
-# Compare two simulated bots, such as `just arena fighter expander 200`.
+# Compare two bots, such as `just arena fighter expander 200`. `SHUAI_NETWORK` adds `shuai`.
 arena *args:
-    cargo run --quiet --release -p shuai-sim --example arena -- {{ args }}
+    cargo run --quiet --release -p shuai-net --example arena -- {{ args }}
 
 # Report who won the recorded games of a bot, such as `just results replays shuai`.
 results *args:
