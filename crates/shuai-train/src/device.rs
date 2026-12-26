@@ -472,18 +472,22 @@ impl Stream {
         self.0.send(&format!("backward {half}"))
     }
 
-    /// Updates the weights from both halves and returns the gradient norm before clipping.
+    /// Starts to update the weights from both halves. The next batch can already follow.
     pub fn update(
         &mut self,
         rate: f32,
         max_norm: f32,
         keep: f32,
         sample: bool,
-    ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
+    ) -> Result<(), Box<dyn Error>> {
         let suffix = if sample { " stats" } else { "" };
         self.0.send(&format!(
             "update {rate:.8e} {max_norm:.8e} {keep:.8e}{suffix}"
-        ))?;
+        ))
+    }
+
+    /// Waits for the gradient norm of the last update before clipping.
+    pub fn norm(&mut self, sample: bool) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
         self.0.norm_reply(sample)
     }
 }

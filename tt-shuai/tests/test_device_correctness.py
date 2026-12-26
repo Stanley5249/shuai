@@ -8,7 +8,12 @@ import ttnn
 
 from tt_shuai.mesh import BF16, DRAM, FP32, MeshContext, first, gather_host, upload
 from tt_shuai.model import ShuaiModel
-from tt_shuai.ops.optimizer import StateLayout, adamw_ema_step, state_to_bf16
+from tt_shuai.ops.optimizer import (
+    StateLayout,
+    adamw_ema_step,
+    state_to_bf16,
+    step_settings,
+)
 from tt_shuai.reference import (
     OptimizerConfig,
     ReferenceOptimizer,
@@ -62,7 +67,6 @@ def test_adamw_ema_kernel_matches_cpu_reference(mesh: ttnn.MeshDevice):
         rate = 1e-3 * step
         max_norm = 0.5
         ref_norm = ref.step(grad_bf16, rate=rate, max_norm=max_norm)
-        cut = min(1.0, max_norm / max(ref_norm, 1e-12))
 
         grad_mats = unflatten_weights(shape, grad_bf16)
         stacked_grads = []
@@ -80,11 +84,13 @@ def test_adamw_ema_kernel_matches_cpu_reference(mesh: ttnn.MeshDevice):
             avg=avg,
             stacked_grads=stacked_grads,
             weights_bf16=w_bf16,
-            config=cfg,
-            step=step,
-            rate=rate,
-            cut=cut,
-            keep=0.95,
+            norm_sq=upload(mesh, torch.full((1, 1, 1, 1), ref_norm**2), dtype=FP32),
+            settings=upload(
+                mesh,
+                step_settings(cfg, step=step, rate=rate, max_norm=max_norm, keep=0.95),
+                dtype=ttnn.uint32,
+                layout=ttnn.ROW_MAJOR_LAYOUT,
+            ),
         )
 
     got_p = layout.unpack_host(first(p))

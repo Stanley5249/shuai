@@ -24,8 +24,7 @@ fn ppo_tags_each_epoch_and_publishes_sampled_steps() {
 while read -r command; do
     echo "$command" >> commands
     case "$command" in
-        'backward '*) ;;
-        'learn '*) echo done; echo done;;
+        'backward 1'*) ;;
         'update '*' stats '*) echo 'done 1 [{"matrix":"answer","gradient_l2":1,"max_abs":1,"zero_ratio":0,"update_ratio":null}]';;
         'update '*) echo 'done 1';;
         *) echo done;;

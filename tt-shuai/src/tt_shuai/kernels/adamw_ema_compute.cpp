@@ -8,6 +8,7 @@
 
 #include <cstdint>
 
+#include "api/compute/cb_api.h"
 #include "api/compute/common.h"
 #include "api/compute/compute_kernel_hw_startup.h"
 #include "api/compute/eltwise_unary/binop_with_scalar.h"
@@ -60,11 +61,16 @@ void kernel_main() {
         return;
     }
 
-    uint32_t args[13];
-    for (uint32_t i = 0; i < 13; ++i) {
-        args[i] = get_common_arg_val<uint32_t>(i);
+    // The numbers of the step, with the factor that clips the gradient in front.
+    constexpr uint32_t cb_step = 5, numbers = 12;
+    cb_wait_front(cb_step, 1);
+    uint32_t args[numbers];
+    for (uint32_t i = 0; i < numbers; ++i) {
+        args[i] = read_tile_value(cb_step, 0, i);
     }
-    const uint32_t export_dst = (args[12] != 0) ? 6 : 0;
+    if (read_tile_value(cb_step, 0, numbers) == 0) {
+        return;
+    }
 
     compute_kernel_hw_startup(cb_p, cb_p, cb_out_p);
 
@@ -109,7 +115,7 @@ void kernel_main() {
 
         pack_reconfig_data_format(cb_out_w);
         cb_reserve_back(cb_out_w, 1);
-        pack_tile(export_dst, cb_out_w);
+        pack_tile(0, cb_out_w);
         cb_push_back(cb_out_w, 1);
 
         tile_regs_release();

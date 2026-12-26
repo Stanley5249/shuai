@@ -5,6 +5,7 @@ EMA average, and AdamW moments resident on the Wormhole N300d mesh so training s
 zero weights or gradients across PCIe.
 """
 
+from collections.abc import Callable
 import dataclasses
 import json
 import os
@@ -286,47 +287,58 @@ def _state(model: ShuaiModel, weights: torch.Tensor, parts: list[str]) -> str:
 
 
 class _Waiter:
-    """Tells the trainer when the outputs of each half are in shared memory.
+    """Tells the trainer when the outputs of each half and the norm of each update are there.
 
     It has a thread of its own, because the worker copies inputs of one half while the card
     answers the other.
     """
 
     def __init__(self) -> None:
-        self.events: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self.items: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
     def _run(self) -> None:
-        while (event := self.events.get()) is not None:
+        while (item := self.items.get()) is not None:
+            event, answer = item
             ttnn.event_synchronize(event)
-            _reply("done")
+            _reply(answer())
+
+    def add(self, event: Any, answer: Callable[[], str] = lambda: "done") -> None:
+        """Sends the reply once the event has passed, after all earlier replies."""
+        self.items.put((event, answer))
 
     def close(self) -> None:
-        self.events.put(None)
+        self.items.put(None)
         self.thread.join()
 
 
-def _run_stream(stream: Stream, waiter: _Waiter, parts: list[str]) -> str | None:
-    """Runs one command. The waiter replies once for each half of `play` and `learn`."""
+def _run_stream(stream: Stream, waiter: _Waiter, parts: list[str]) -> None:
+    """Runs one command. The waiter replies once per answered half and once per update."""
     cmd, *args = parts
     if cmd == "play":
-        waiter.events.put(stream.play(*map(int, args)))
+        waiter.add(stream.play(*map(int, args)))
     elif cmd == "learn":
-        for event in stream.learn(int(args[0])):
-            waiter.events.put(event)
+        waiter.add(stream.learn(int(args[0])))
     elif cmd == "backward":
-        stream.backward(int(args[0]))
+        if event := stream.backward(int(args[0])):
+            waiter.add(event)
     elif cmd == "update":
         samples: list[Sample] | None = [] if args[3:] == ["stats"] else None
         rate, max_norm, keep = map(float, args[:3])
-        reply = f"done {stream.update(rate, max_norm, keep, samples):.8g}"
-        if samples is not None:
-            reply += " " + json.dumps(samples, allow_nan=False, separators=(",", ":"))
-        return reply
+        event = stream.update(rate, max_norm, keep, samples)
+
+        def answer() -> str:
+            reply = f"done {stream.read_norm():.8g}"
+            if samples is not None:
+                reply += " " + json.dumps(
+                    samples, allow_nan=False, separators=(",", ":")
+                )
+            return reply
+
+        waiter.add(event, answer)
     else:
         raise ValueError(f"unknown stream command: {cmd}")
-    return None
 
 
 def _serve_stream(
@@ -367,11 +379,9 @@ def _serve_stream(
             run_id, attempt, training_round, step = tag
             numbers = int(training_round), int(step), int(attempt)
             with flight_span(f"shuai.{parts[0]}", *numbers, text=run_id):
-                reply = _run_stream(stream, waiter, parts)
-            if reply:
-                _reply(reply)
-        elif reply := _run_stream(stream, waiter, parts):
-            _reply(reply)
+                _run_stream(stream, waiter, parts)
+        else:
+            _run_stream(stream, waiter, parts)
     waiter.close()
     ttnn.synchronize_device(mesh)
     stream.release()

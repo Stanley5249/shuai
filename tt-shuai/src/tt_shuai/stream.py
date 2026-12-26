@@ -5,6 +5,7 @@ batch runs as two halves. The host works on one half while the card computes the
 """
 
 from collections.abc import Callable
+import math
 from typing import Any
 
 import numpy as np
@@ -12,9 +13,9 @@ import numpy.typing as npt
 import torch
 import ttnn
 
-from tt_shuai.diagnostics import Sample
+from tt_shuai.diagnostics import Sample, matrix_statistics
 from tt_shuai.mesh import BF16, DRAM, allocate, mapper
-from tt_shuai.model import ShuaiModel
+from tt_shuai.model import SUM, ShuaiModel
 from tt_shuai.ops.gather import gather_boards
 from tt_shuai.shape import OUTPUTS, TOKENS
 from tt_shuai.sparse import CHUNK, CHUNK_PAGES, CHUNKS, FIELDS, PAGE
@@ -115,6 +116,9 @@ class Stream:
         self.where = np.zeros(((ticks + 1) * self.boards, FIELDS), dtype=np.uint32)
         self.where[:, 0] = self.addresses[0, 0]
         self.kept: list[Any] = []
+        self.done: list[Any] = []
+        # The backward pass of each half, which still reads its index.
+        self.reading: list[Any] = [None] * HALVES
         self._capture(samples=samples)
 
     def _inputs(self, half: int) -> ttnn.Tensor:
@@ -144,22 +148,25 @@ class Stream:
                 list(tape), model.tiles(self.slopes[half]), lambda: self._inputs(half)
             )
 
-        def reduce(
+        def finish(
             grads: list[dict[str, ttnn.Tensor]],
         ) -> tuple[list[ttnn.Tensor], ttnn.Tensor]:
-            return model.reduce_and_norm(*grads)
+            stacked, norm_sq = model.reduce_and_norm(*grads)
+            model.apply(stacked, norm_sq)
+            return stacked, norm_sq
 
         # Every program has to exist before the first trace.
         warm = [answer(0), learn(0)]
-        first = backward(0, warm[1][1])
-        stacked, norm = reduce([first, first])
-        model.optimizer_step(
-            stacked, norm, rate=0.0, max_norm=1.0, samples=[] if samples else None
-        )
+        one = backward(0, warm[1][1])
+        model.send_settings(rate=0.0, max_norm=1.0)
+        stacked, norm = finish([one, one])
+        if samples:
+            assert model.p is not None
+            matrix_statistics(model.layout, stacked, ttnn.clone(model.p), model.p, SUM)
         model.use_average()
         model.use_weights()
         ttnn.synchronize_device(self.mesh)
-        del warm, first, stacked, norm
+        del warm, one, stacked, norm
 
         def capture(run: Callable[[], Any]) -> tuple[Any, Any]:
             trace = ttnn.begin_trace_capture(self.mesh, cq_id=WORK)
@@ -175,16 +182,17 @@ class Stream:
         self.backwards = [
             capture(lambda h=h: backward(h, self.learns[h][1][1])) for h in halves
         ]
-        self.reduce_trace, (self.stacked, self.norm) = capture(
-            lambda: reduce([grads for _, grads in self.backwards])
+        self.finish_trace, (self.stacked, self.norm_sq) = capture(
+            lambda: finish([grads for _, grads in self.backwards])
         )
+        self.host_norm_sq = ttnn.allocate_tensor_on_host(self.norm_sq.spec, self.mesh)
 
     def release(self) -> None:
         for trace, _ in [*self.answers, *self.learns, *self.backwards]:
             ttnn.release_trace(self.mesh, trace)
-        ttnn.release_trace(self.mesh, self.reduce_trace)
+        ttnn.release_trace(self.mesh, self.finish_trace)
         self.kept.clear()
-        del self.answers, self.learns, self.backwards, self.stacked, self.norm
+        del self.answers, self.learns, self.backwards, self.stacked, self.norm_sq
 
     def _send_index(self, half: int, wanted: Numbers) -> None:
         """Sends where the wanted boards are. Each chip can only read its own."""
@@ -200,6 +208,9 @@ class Stream:
             layout=ttnn.ROW_MAJOR_LAYOUT,
             mesh_mapper=mapper(self.mesh, shard=0),
         )
+        if self.reading[half] is not None:
+            ttnn.wait_for_event(MOVE, self.reading[half])
+            self.reading[half] = None
         ttnn.copy_host_to_device_tensor(host, self.index[half], cq_id=MOVE)
 
     def _after(self, first: int, then: int) -> None:
@@ -235,26 +246,33 @@ class Stream:
         # A read on the other queue would hold back the inputs of the other half.
         return self._read(half, out, WORK)
 
-    def learn(self, batch: int) -> list[Any]:
-        """Starts the forward passes of a batch of `order`, and returns an event per half."""
+    def learn(self, batch: int) -> Any:
+        """Starts the forward passes of a batch of `order`.
+
+        Returns the event after which the outputs of the first half are in shared memory.
+        """
         base = batch * self.boards
         wanted = self.order[base : base + self.boards].reshape(HALVES, -1)
         for half in range(HALVES):
             self._send_index(half, wanted[half])
         self._after(MOVE, WORK)
-        done = []
+        self.done = []
         for trace, _ in self.learns:
             ttnn.execute_trace(self.mesh, trace, cq_id=WORK, blocking=False)
-            done.append(ttnn.record_event(self.mesh, WORK))
-        # One half can leave while the card computes the next.
-        events = []
-        for half, (_, (out, _)) in enumerate(self.learns):
-            ttnn.wait_for_event(MOVE, done[half])
-            events.append(self._read(half, out, MOVE))
-        return events
+            self.done.append(ttnn.record_event(self.mesh, WORK))
+        return self._leave(0)
 
-    def backward(self, half: int) -> None:
-        """Starts the backward pass from the slopes in shared memory."""
+    def _leave(self, half: int) -> Any:
+        """Reads the outputs of a half while the card computes something else."""
+        ttnn.wait_for_event(MOVE, self.done[half])
+        return self._read(half, self.learns[half][1][0], MOVE)
+
+    def backward(self, half: int) -> Any:
+        """Starts the backward pass from the slopes in shared memory.
+
+        Returns the event of the outputs of the next half, if there is one. Their read waits for
+        that half, so it must not come before these slopes in the queue.
+        """
         ttnn.copy_host_to_device_tensor(
             self.host_slopes[half], self.slopes[half], cq_id=MOVE
         )
@@ -262,17 +280,34 @@ class Stream:
         ttnn.execute_trace(
             self.mesh, self.backwards[half][0], cq_id=WORK, blocking=False
         )
+        self.reading[half] = ttnn.record_event(self.mesh, WORK)
+        return self._leave(half + 1) if half + 1 < HALVES else None
 
     def update(
         self, rate: float, max_norm: float, keep: float, samples: list[Sample] | None
-    ) -> float:
-        """Adds both halves and both chips and updates the weights."""
-        ttnn.execute_trace(self.mesh, self.reduce_trace, cq_id=WORK, blocking=False)
-        return self.model.optimizer_step(
-            self.stacked,
-            self.norm,
-            rate=rate,
-            max_norm=max_norm,
-            keep=keep,
-            samples=samples,
+    ) -> Any:
+        """Adds both halves and both chips and updates the weights.
+
+        Returns the event after which `read_norm` works. The card can meanwhile take the next
+        batch. Samples of the matrices make it wait.
+        """
+        model = self.model
+        assert model.p is not None
+        before = ttnn.clone(model.p) if samples is not None else None
+        model.send_settings(rate=rate, max_norm=max_norm, keep=keep, queue=MOVE)
+        self._after(MOVE, WORK)
+        ttnn.execute_trace(self.mesh, self.finish_trace, cq_id=WORK, blocking=False)
+        ttnn.copy_device_to_host_tensor(
+            self.norm_sq, self.host_norm_sq, blocking=False, cq_id=WORK
         )
+        event = ttnn.record_event(self.mesh, WORK)
+        if samples is not None and before is not None:
+            samples.extend(
+                matrix_statistics(model.layout, self.stacked, before, model.p, SUM)
+            )
+        return event
+
+    def read_norm(self) -> float:
+        """Returns the gradient norm of the last update before clipping."""
+        parts = ttnn.get_device_tensors(self.host_norm_sq)
+        return math.sqrt(float(ttnn.to_torch(parts[0]).flatten()[0]))

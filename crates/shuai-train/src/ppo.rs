@@ -625,11 +625,14 @@ pub fn train(
         for epoch in 1..=settings.epochs {
             let order = batches_of(&mut pools, &mut rng);
             stream.set_order(&order);
-            for (index, batch) in order.as_chunks::<BOARDS>().0.iter().enumerate() {
-                stream.device().trace_update(state.updates + 1);
+            let batches_in_order = order.as_chunks::<BOARDS>().0;
+            for (index, batch) in batches_in_order.iter().enumerate() {
+                if index == 0 {
+                    stream.device().trace_update(state.updates + 1);
+                    stream.learn(index)?;
+                }
                 let mut part = Score::default();
                 let (mut waited, mut grading) = (Duration::ZERO, Duration::ZERO);
-                stream.learn(index)?;
                 for (half, wanted) in batch.as_chunks::<HALF>().0.iter().enumerate() {
                     let clock = Instant::now();
                     stream.wait()?;
@@ -658,8 +661,13 @@ pub fn train(
                     && state.updates.is_multiple_of(gradient_interval);
                 let learning_rate = settings.rate * warmup * fall;
                 let stepping = Instant::now();
-                let (norm, rows) =
-                    stream.update(learning_rate, settings.grad_clip, AVERAGE_KEEP, sample)?;
+                stream.update(learning_rate, settings.grad_clip, AVERAGE_KEEP, sample)?;
+                // The card starts the next batch without waiting for the host to read the norm.
+                if index + 1 < batches_in_order.len() {
+                    stream.device().trace_update(state.updates + 1);
+                    stream.learn(index + 1)?;
+                }
+                let (norm, rows) = stream.norm(sample)?;
                 if !norm.is_finite() {
                     return Err(format!("gradient norm {norm} in round {}", state.round).into());
                 }

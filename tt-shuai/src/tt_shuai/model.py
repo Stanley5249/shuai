@@ -28,7 +28,13 @@ from tt_shuai.mesh import (
 )
 from tt_shuai.ops.attention import attn_bwd, attn_fwd
 from tt_shuai.ops.norm import rms_norm_bwd, rms_norm_fwd
-from tt_shuai.ops.optimizer import StateLayout, adamw_ema_step, state_to_bf16
+from tt_shuai.ops.optimizer import (
+    SETTINGS,
+    StateLayout,
+    adamw_ema_step,
+    state_to_bf16,
+    step_settings,
+)
 from tt_shuai.ops.outer import outer_product
 from tt_shuai.reference import OptimizerConfig
 from tt_shuai.shape import INPUTS, OUTPUTS, TILE, TOKENS, Shape
@@ -112,7 +118,11 @@ class ShuaiModel:
         self.avg: ttnn.Tensor | None = None
         self.m: ttnn.Tensor | None = None
         self.v: ttnn.Tensor | None = None
+        self.settings: ttnn.Tensor | None = None
         if with_optimizer:
+            self.settings = allocate(
+                (1, 1, 1, SETTINGS), ttnn.uint32, mesh, layout=ttnn.ROW_MAJOR_LAYOUT
+            )
             zeros = torch.zeros(state_shape, dtype=torch.float32)
             self.p = upload(mesh, zeros, dtype=FP32)
             self.avg = upload(mesh, zeros, dtype=FP32)
@@ -122,9 +132,9 @@ class ShuaiModel:
     def release(self) -> None:
         """Releases all device buffers and collective semaphores."""
         self.gather.release()
-        free(*self.weights.values(), self.p, self.avg, self.m, self.v)
+        free(*self.weights.values(), self.p, self.avg, self.m, self.v, self.settings)
         self.weights.clear()
-        self.p = self.avg = self.m = self.v = None
+        self.p = self.avg = self.m = self.v = self.settings = None
 
     def _copy_flat_state(self, host_state: torch.Tensor, target: ttnn.Tensor) -> None:
         host = ttnn.from_torch(
@@ -616,6 +626,53 @@ class ShuaiModel:
         assert norm_sq is not None
         return stacked_reduced, norm_sq
 
+    def send_settings(
+        self,
+        *,
+        rate: float,
+        max_norm: float,
+        keep: float | None = None,
+        queue: int = 0,
+    ) -> None:
+        """Counts a step and sends its numbers to the card for `apply`."""
+        assert self.settings is not None
+        self.steps += 1
+        page = step_settings(
+            self.optimizer_config,
+            step=self.steps,
+            rate=rate,
+            max_norm=max_norm,
+            keep=self.keep if keep is None else keep,
+        )
+        host = ttnn.from_torch(
+            page,
+            dtype=ttnn.uint32,
+            layout=ttnn.ROW_MAJOR_LAYOUT,
+            mesh_mapper=mapper(self.mesh),
+        )
+        ttnn.copy_host_to_device_tensor(host, self.settings, cq_id=queue)
+        self._using_average = False
+
+    def apply(self, stacked_grads: list[ttnn.Tensor], norm_sq: ttnn.Tensor) -> None:
+        """Clips, and runs AdamW, EMA and the BF16 refresh with the numbers on the card."""
+        assert self.p is not None
+        assert self.m is not None
+        assert self.v is not None
+        assert self.avg is not None
+        assert self.settings is not None
+        with flight_scope("adamw_ema"):
+            adamw_ema_step(
+                self.layout,
+                p=self.p,
+                m=self.m,
+                v=self.v,
+                avg=self.avg,
+                stacked_grads=stacked_grads,
+                weights_bf16=self.weights,
+                norm_sq=norm_sq,
+                settings=self.settings,
+            )
+
     def optimizer_step(
         self,
         stacked_grads: list[ttnn.Tensor],
@@ -626,43 +683,21 @@ class ShuaiModel:
         keep: float | None = None,
         samples: list[Sample] | None = None,
     ) -> float:
-        """Reads 1-scalar `norm_sq`, clips, and runs fused on-device AdamW + EMA + BF16 refresh."""
+        """Reads the norm, and updates the weights unless it is not finite."""
         assert self.p is not None
-        assert self.m is not None
-        assert self.v is not None
-        assert self.avg is not None
-
         norm_sq = float(first(norm_sq_tensor).float().reshape(-1)[0].item())
         norm = math.sqrt(norm_sq) if norm_sq >= 0.0 else float("nan")
         if not math.isfinite(norm):
             return norm
 
         before = ttnn.clone(self.p) if samples is not None else None
-        cut = min(1.0, max_norm / max(norm, 1e-12))
-        self.steps += 1
-        eff_keep = self.keep if keep is None else keep
-        with flight_scope("adamw_ema"):
-            adamw_ema_step(
-                self.layout,
-                p=self.p,
-                m=self.m,
-                v=self.v,
-                avg=self.avg,
-                stacked_grads=stacked_grads,
-                weights_bf16=self.weights,
-                config=self.optimizer_config,
-                step=self.steps,
-                rate=rate,
-                cut=cut,
-                keep=eff_keep,
-                export_avg=False,
-            )
+        self.send_settings(rate=rate, max_norm=max_norm, keep=keep)
+        self.apply(stacked_grads, norm_sq_tensor)
         if samples is not None and before is not None:
             with flight_scope("matrix_statistics"):
                 samples.extend(
                     matrix_statistics(self.layout, stacked_grads, before, self.p, SUM)
                 )
-        self._using_average = False
         return norm
 
 
