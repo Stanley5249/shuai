@@ -1266,7 +1266,7 @@ mod metrics_tests {
                 truth: Truth {
                     general: 0,
                     is_known: !general_hidden,
-                    valid_slots: vec![0, 1],
+                    valid_slots: [0, 1].into(),
                     land: vec![0],
                     enemy_army_patch: [0.; shuai_net::TOKENS],
                 },

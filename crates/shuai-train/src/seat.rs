@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use fastrand::Rng;
 use shuai_net::{CELLS, Frame, Observer, PASS, TOKENS};
@@ -11,6 +12,7 @@ use crate::loss::Truth;
 /// One player of a running game, as the network sees it.
 pub struct Seat {
     pub player: usize,
+    valid_slots: Arc<[u16]>,
     pub observer: Observer,
     pub first_contact: Option<u32>,
     pub first_sighting: Option<u32>,
@@ -22,7 +24,11 @@ impl Seat {
         let view = game.view(player, false);
         let frame = Frame::random(view.grid, rng);
         let observer = Observer::new(&view, frame).expect("a player sees the own general");
+        let valid_slots = (0..view.grid.size())
+            .map(|tile| u16::try_from(observer.frame().slot(tile)).expect("slots are few"))
+            .collect();
         let mut seat = Self {
+            valid_slots,
             player,
             observer,
             first_contact: None,
@@ -64,18 +70,13 @@ impl Seat {
 
     /// Reads what the fog hides. `home` is the opponent's general.
     pub fn truth(&self, game: &Game, home: usize) -> Truth {
-        let frame = self.observer.frame();
         let enemy = 1 - self.player;
-        let size = game.grid().size();
-        let mut valid_slots = Vec::with_capacity(size);
         let mut land = Vec::new();
         let mut patch_army = [0.0_f32; TOKENS];
-        for tile in 0..size {
-            let slot = frame.slot(tile);
-            valid_slots.push(u16::try_from(slot).expect("slots are few"));
+        for (tile, &slot) in self.valid_slots.iter().enumerate() {
             if game.owner(tile) == Some(enemy) {
-                land.push(u16::try_from(slot).expect("slots are few"));
-                let token = slot / CELLS;
+                land.push(slot);
+                let token = usize::from(slot) / CELLS;
                 if token < TOKENS {
                     patch_army[token] += game.army(tile).max(0) as f32;
                 }
@@ -85,9 +86,9 @@ impl Seat {
             *total = total.ln_1p() / 8.0;
         }
         Truth {
-            general: frame.slot(home),
+            general: usize::from(self.valid_slots[home]),
             is_known: self.observer.enemy_home().is_some(),
-            valid_slots,
+            valid_slots: Arc::clone(&self.valid_slots),
             land,
             enemy_army_patch: patch_army,
         }

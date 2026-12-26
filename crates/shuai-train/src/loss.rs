@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use shuai_net::{Answer, CELLS, OUTPUTS, PASS, TOKENS};
 
 use crate::bf16::Bf16;
@@ -17,7 +19,7 @@ pub struct Truth {
     /// Whether the player has seen that general.
     pub is_known: bool,
     /// All valid on-board tile slots (excludes off-board `24x24` padding slots).
-    pub valid_slots: Vec<u16>,
+    pub valid_slots: Arc<[u16]>,
     /// The slots that the opponent owns.
     pub land: Vec<u16>,
     /// Scaled log total enemy army (`ln(1 + army) / 8.0`) per `3x3` token patch.
@@ -25,6 +27,7 @@ pub struct Truth {
 }
 
 /// The network's answers for one board, and the gradient of the loss for them.
+#[derive(Default)]
 pub struct Lesson {
     outputs: Vec<f32>,
     slopes: Vec<f32>,
@@ -32,11 +35,17 @@ pub struct Lesson {
 
 impl Lesson {
     pub fn new(outputs: &[Bf16]) -> Self {
+        let mut lesson = Self::default();
+        lesson.reset(outputs);
+        lesson
+    }
+
+    pub fn reset(&mut self, outputs: &[Bf16]) {
         assert_eq!(outputs.len(), BOARD_OUTPUTS);
-        Self {
-            outputs: outputs.iter().map(|&number| number.into()).collect(),
-            slopes: vec![0.0; BOARD_OUTPUTS],
-        }
+        self.outputs.clear();
+        self.outputs.extend(outputs.iter().copied().map(f32::from));
+        self.slopes.clear();
+        self.slopes.resize(BOARD_OUTPUTS, 0.0);
     }
 
     pub fn answer(&self) -> Answer<'_> {
@@ -76,19 +85,19 @@ impl Lesson {
     /// on-board slots only, scaled by `weight`, avoiding wasted gradient on off-board `24x24` padding.
     /// Returns the chance that the old answer gave to the general's slot.
     pub fn learn_truth(&mut self, truth: &Truth, weight: f32) -> f32 {
-        let mut gen_logits = vec![f32::NEG_INFINITY; SLOTS];
-        for &slot in &truth.valid_slots {
+        let mut gen_logits = [f32::NEG_INFINITY; SLOTS];
+        for &slot in truth.valid_slots.iter() {
             let idx = usize::from(slot);
             gen_logits[idx] = self.answer().general(idx);
         }
         let chances = softmax(&gen_logits);
-        for &slot in &truth.valid_slots {
+        for &slot in truth.valid_slots.iter() {
             let idx = usize::from(slot);
             let slope = chances[idx] - f32::from(u8::from(idx == truth.general));
             self.slopes[Answer::general_output(idx)] = weight * GENERAL_WEIGHT * slope;
         }
         let share = weight * LAND_WEIGHT / 64.0;
-        for &slot in &truth.valid_slots {
+        for &slot in truth.valid_slots.iter() {
             let idx = usize::from(slot);
             self.slopes[Answer::land_output(idx)] = share * sigmoid(self.answer().enemy_land(idx));
         }

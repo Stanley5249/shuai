@@ -747,12 +747,9 @@ fn play_table(
     let mut chosen = [None; 2];
     let mut decisions = [0, 1].map(|player| {
         let seat = &now.seats[player];
-        let numbers: Vec<f32> = (outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS].iter())
-            .map(|&number| number.into())
-            .collect();
-        let answer = Answer::new(&numbers);
+        let outputs = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
         let actions = seat.actions();
-        let chances = move_chances(answer, &actions, settings);
+        let chances = move_chances(outputs, &actions, settings);
         let mut rest = table.rng.f32();
         let choice = chances
             .iter()
@@ -769,8 +766,8 @@ fn play_table(
             chances,
             choice,
             truth: seat.truth(&now.game, now.homes[1 - player]),
-            value: answer.value(),
-            win: 2.0 * sigmoid(answer.win()) - 1.0,
+            value: mean_output(outputs, Answer::value_outputs()),
+            win: 2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
             rewards: [0.0; 2],
             is_last: false,
             advantage: 0.0,
@@ -818,8 +815,23 @@ fn play_table(
     (decisions, finish)
 }
 
-fn move_chances(answer: Answer<'_>, actions: &[u16], settings: Settings) -> Vec<f32> {
-    probabilities(logits(answer, actions), settings.sharpness)
+fn mean_output(outputs: &[Bf16], indices: impl Iterator<Item = usize>) -> f32 {
+    indices.map(|i| f32::from(outputs[i])).sum::<f32>() * Answer::SHARE
+}
+
+fn move_chances(outputs: &[Bf16], actions: &[u16], settings: Settings) -> Vec<f32> {
+    let logits = actions
+        .iter()
+        .map(|&action| {
+            let action = usize::from(action);
+            if action == PASS {
+                mean_output(outputs, Answer::pass_outputs())
+            } else {
+                outputs[Answer::action_output(action)].into()
+            }
+        })
+        .collect();
+    probabilities(logits, settings.sharpness)
 }
 
 fn probabilities(mut logits: Vec<f32>, sharpness: f32) -> Vec<f32> {
@@ -843,9 +855,10 @@ fn estimate(device: &mut Device, tables: &mut [Table]) -> Result<Vec<[f32; 2]>, 
     let outputs = device.answer()?;
     Ok((outputs.par_chunks_exact(BOARD_OUTPUTS))
         .map(|outputs| {
-            let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
-            let answer = Answer::new(&numbers);
-            [answer.value(), 2.0 * sigmoid(answer.win()) - 1.0]
+            [
+                mean_output(outputs, Answer::value_outputs()),
+                2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
+            ]
         })
         .collect())
 }
@@ -929,9 +942,10 @@ fn grade(
     (batch.par_iter())
         .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
         .zip(slopes.par_chunks_exact_mut(BOARD_OUTPUTS))
-        .map(|((&index, outputs), slopes)| {
+        .with_min_len(8)
+        .map_init(Lesson::default, |lesson, ((&index, outputs), slopes)| {
             let decision = &decisions[index];
-            let mut lesson = Lesson::new(outputs);
+            lesson.reset(outputs);
             let raw = logits(lesson.answer(), &decision.actions);
             let logit_span = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max)
                 - raw.iter().copied().fold(f32::INFINITY, f32::min);
@@ -1000,7 +1014,7 @@ mod tests {
             truth: Truth {
                 general: 0,
                 is_known: false,
-                valid_slots: vec![0, 1],
+                valid_slots: [0, 1].into(),
                 land: vec![],
                 enemy_army_patch: [0.0; shuai_net::TOKENS],
             },
@@ -1012,6 +1026,30 @@ mod tests {
             value_target: 0.0,
             win_target: 0.0,
         }
+    }
+
+    #[test]
+    fn sparse_reads_match_a_full_answer() {
+        let mut rng = Rng::with_seed(47);
+        let outputs: Vec<Bf16> = (0..BOARD_OUTPUTS)
+            .map(|_| Bf16::from(rng.f32() - 0.5))
+            .collect();
+        let numbers: Vec<f32> = outputs.iter().copied().map(f32::from).collect();
+        let answer = Answer::new(&numbers);
+        let actions: Vec<u16> = (0..=u16::try_from(PASS).unwrap()).collect();
+        let settings = Settings::default();
+        assert_eq!(
+            move_chances(&outputs, &actions, settings),
+            probabilities(logits(answer, &actions), settings.sharpness)
+        );
+        assert_eq!(
+            mean_output(&outputs, Answer::value_outputs()).to_bits(),
+            answer.value().to_bits()
+        );
+        assert_eq!(
+            mean_output(&outputs, Answer::win_outputs()).to_bits(),
+            answer.win().to_bits()
+        );
     }
 
     #[test]
