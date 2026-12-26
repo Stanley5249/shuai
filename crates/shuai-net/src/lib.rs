@@ -12,6 +12,7 @@ mod bot;
 mod frame;
 mod network;
 mod observer;
+mod plan;
 mod search;
 mod strategy;
 mod tactics;
@@ -22,6 +23,7 @@ pub use bot::{Shuai, Thoughts};
 pub use frame::Frame;
 pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::Observer;
+pub use plan::{Plan, plans};
 pub use search::{
     SEARCH_WEIGHTS, SearchConfig, SearchWeights, SelfPlayCandidate, propose_selfplay_candidates,
     rank_candidates, static_board_eval,

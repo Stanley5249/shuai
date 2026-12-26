@@ -11,7 +11,7 @@ use shuai_sim::prelude::{Attack, Terrain, View};
 
 use crate::{Observer, Thoughts, is_safe_move};
 
-const INF: usize = usize::MAX / 4;
+pub(crate) const INF: usize = usize::MAX / 4;
 
 /// Sticky macro state across turns so attack waves and city takes never oscillate.
 #[derive(Debug, Default, Clone)]
@@ -385,14 +385,14 @@ impl Strategy {
 }
 
 #[derive(Clone, Copy)]
-struct Scores {
+pub(crate) struct Scores {
     my_army: i32,
     my_land: i32,
-    opp_army: i32,
+    pub(crate) opp_army: i32,
     opp_land: i32,
 }
 
-fn read_scores(view: &View) -> Scores {
+pub(crate) fn read_scores(view: &View) -> Scores {
     let mut scores = Scores {
         my_army: 0,
         my_land: 0,
@@ -431,7 +431,7 @@ fn count_cities(view: &View, observer: &Observer, me: Terrain, enemy: Terrain) -
     (mine, theirs)
 }
 
-fn available(view: &View, tile: usize, home: usize, home_reserve: i32) -> i32 {
+pub(crate) fn available(view: &View, tile: usize, home: usize, home_reserve: i32) -> i32 {
     let keep = if tile == home { home_reserve } else { 1 };
     (view.armies[tile] - keep).max(0)
 }
@@ -451,7 +451,7 @@ fn nearest_enemy_dist(
     nearest
 }
 
-fn compute_home_reserve(
+pub(crate) fn compute_home_reserve(
     view: &View,
     observer: &Observer,
     enemy: Terrain,
@@ -480,7 +480,7 @@ fn launch_threshold(my_army: i32, opp_army: i32, turn: u32) -> i32 {
     }
 }
 
-fn pick_best_city(
+pub(crate) fn pick_best_city(
     view: &View,
     scores: Scores,
     dist_home: &[usize],
@@ -509,7 +509,7 @@ fn pick_best_city(
 }
 
 /// Picks the most likely enemy general tile using the neural network's belief map.
-fn pick_enemy_target(
+pub(crate) fn pick_enemy_target(
     view: &View,
     observer: &Observer,
     thoughts: Option<&Thoughts>,
@@ -552,7 +552,7 @@ fn is_walkable(view: &View, observer: &Observer, tile: usize, avoid_neutral_citi
     true
 }
 
-fn bfs_distances(
+pub(crate) fn bfs_distances(
     view: &View,
     observer: &Observer,
     starts: &[usize],
@@ -819,9 +819,9 @@ fn gatherable_army(
     available(view, root, home, reserve) + candidates.into_iter().take(budget).sum::<i32>()
 }
 
-struct OwnedTree {
-    depth: Vec<usize>,
-    parent: Vec<usize>,
+pub(crate) struct OwnedTree {
+    pub(crate) depth: Vec<usize>,
+    pub(crate) parent: Vec<usize>,
 }
 
 fn owned_tree(view: &View, me: Terrain, root: usize, max_depth: usize) -> OwnedTree {
@@ -847,16 +847,17 @@ fn owned_tree(view: &View, me: Terrain, root: usize, max_depth: usize) -> OwnedT
     OwnedTree { depth, parent }
 }
 
-/// Computes a bounded-turn maximum-army gather subtree rooted at `root` and pulls from its
-/// deepest leaf so armies merge inward into one wave.
-fn gather_tree_move(
+/// Picks the land that gathers the most army into `root` within `budget` moves.
+///
+/// Returns the tree of ways to `root` and which tiles take part.
+pub(crate) fn gather_tree(
     view: &View,
     me: Terrain,
     home: usize,
     reserve: i32,
     root: usize,
     budget: usize,
-) -> Option<Attack> {
+) -> (OwnedTree, Vec<bool>) {
     let size = view.grid.size();
     let tree = owned_tree(view, me, root, budget);
     let mut selected = vec![false; size];
@@ -900,7 +901,20 @@ fn gather_tree_move(
         }
         edges_used += needed;
     }
+    (tree, selected)
+}
 
+/// Pulls from the deepest leaf of the best gather tree, so armies merge inward into one wave.
+fn gather_tree_move(
+    view: &View,
+    me: Terrain,
+    home: usize,
+    reserve: i32,
+    root: usize,
+    budget: usize,
+) -> Option<Attack> {
+    let size = view.grid.size();
+    let (tree, selected) = gather_tree(view, me, home, reserve, root, budget);
     let mut child_count = vec![0_usize; size];
     for tile in 0..size {
         if selected[tile] && tile != root && tree.parent[tile] != usize::MAX {

@@ -359,6 +359,14 @@ impl Observer {
             })
     }
 
+    /// Returns whether the rules allow a move now, as far as this player knows.
+    #[must_use]
+    pub fn can_play(&self, attack: Attack) -> bool {
+        self.is_mine(attack.start)
+            && self.armies[attack.start] > 1
+            && self.terrain[attack.end] != Terrain::Mountain
+    }
+
     fn is_mine(&self, tile: usize) -> bool {
         self.terrain[tile] == Terrain::Player(u8::from(self.player == 1))
     }
