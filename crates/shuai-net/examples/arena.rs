@@ -13,6 +13,7 @@
 //! - `--threads N`       Worker thread budget (defaults to all available CPU cores).
 //! - `--seed N`          Starting map pair seed (default: `0`).
 //! - `--no-replays`      Skip writing `.gior` replay files.
+//! - `--replays FOLDER` Write the replay of every game into a folder.
 //! - `--results FILE`   Write one CSV row per game, from the first model's perspective.
 //! - `--reference`       Use stock [`Network`] evaluator instead of the pre-packed AVX2 backend.
 //! - `--verify-kernel`   Verify max output difference of the fast CPU backend against [`Network`].
@@ -50,6 +51,7 @@ struct Cli {
     seed_offset: u64,
     threads: usize,
     no_replays: bool,
+    replays: Option<PathBuf>,
     results: Option<PathBuf>,
     reference: bool,
     verify_kernel: bool,
@@ -60,6 +62,7 @@ fn parse_cli() -> Result<Cli, Box<dyn Error>> {
     let mut seed_offset = 0_u64;
     let mut threads = std::thread::available_parallelism()?.get();
     let mut no_replays = false;
+    let mut replays = None;
     let mut results = None;
     let mut reference = false;
     let mut verify_kernel = false;
@@ -78,6 +81,7 @@ fn parse_cli() -> Result<Cli, Box<dyn Error>> {
                 seed_offset = it.next().ok_or("missing value for --seed")?.parse()?;
             }
             "--no-replays" => no_replays = true,
+            "--replays" => replays = Some(PathBuf::from(it.next().ok_or("missing folder")?)),
             "--results" => results = Some(PathBuf::from(it.next().ok_or("missing results path")?)),
             "--reference" => reference = true,
             "--verify-kernel" => verify_kernel = true,
@@ -102,6 +106,7 @@ fn parse_cli() -> Result<Cli, Box<dyn Error>> {
         seed_offset,
         threads,
         no_replays,
+        replays,
         results,
         reference,
         verify_kernel,
@@ -1536,7 +1541,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .as_nanos();
     let started = Instant::now();
     let next_game = AtomicU64::new(0);
-    let replay_slots = AtomicUsize::new(if cli.no_replays { 0 } else { LISTED });
+    let replay_slots = AtomicUsize::new(match (&cli.replays, cli.no_replays) {
+        (Some(_), _) => usize::MAX,
+        (None, true) => 0,
+        (None, false) => LISTED,
+    });
 
     let mut outcomes: Vec<Outcome> = std::thread::scope(|scope| {
         let play_some = || {
@@ -1619,7 +1628,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     print_side_summary("first ", &mut agg[0]);
     print_side_summary("second", &mut agg[1]);
 
-    if !cli.no_replays {
+    if let Some(folder) = &cli.replays {
+        fs::create_dir_all(folder)?;
+        for one in &outcomes {
+            if let Some(replay) = &one.replay {
+                let path = folder.join(format!("{:05}.gior", one.number));
+                fs::File::create_new(path)?.write_all(&replay.encode())?;
+            }
+        }
+    } else if !cli.no_replays {
         let folder =
             std::env::var_os("REPLAYS").map_or_else(|| PathBuf::from("replays"), PathBuf::from);
         for (number, turns, mut replay) in outcomes
@@ -1905,7 +1922,8 @@ fn play_one(
         if swapped { 1 - side } else { side }
     });
     let should_record = allow_record
-        && winner != Some(0)
+        // A list of lost games is short, but a folder holds every game.
+        && (winner != Some(0) || replay_slots.load(Ordering::Relaxed) > LISTED)
         && replay_slots
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |rem| {
                 rem.checked_sub(1)
