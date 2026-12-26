@@ -11,6 +11,7 @@
 //! - `--threads N`       Worker thread budget (defaults to all available CPU cores).
 //! - `--seed N`          Starting map pair seed (default: `0`).
 //! - `--no-replays`      Skip writing `.gior` replay files.
+//! - `--results FILE`   Write one CSV row per game, from the first model's perspective.
 //! - `--reference`       Use stock [`Network`] evaluator instead of the pre-packed AVX2 backend.
 //! - `--verify-kernel`   Verify max output difference of the fast CPU backend against [`Network`].
 
@@ -44,6 +45,7 @@ struct Cli {
     seed_offset: u64,
     threads: usize,
     no_replays: bool,
+    results: Option<PathBuf>,
     reference: bool,
     verify_kernel: bool,
 }
@@ -53,6 +55,7 @@ fn parse_cli() -> Result<Cli, Box<dyn Error>> {
     let mut seed_offset = 0_u64;
     let mut threads = std::thread::available_parallelism()?.get();
     let mut no_replays = false;
+    let mut results = None;
     let mut reference = false;
     let mut verify_kernel = false;
 
@@ -70,11 +73,12 @@ fn parse_cli() -> Result<Cli, Box<dyn Error>> {
                 seed_offset = it.next().ok_or("missing value for --seed")?.parse()?;
             }
             "--no-replays" => no_replays = true,
+            "--results" => results = Some(PathBuf::from(it.next().ok_or("missing results path")?)),
             "--reference" => reference = true,
             "--verify-kernel" => verify_kernel = true,
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: arena <first> <second> [games] [--threads N] [--seed N] [--no-replays] [--reference] [--verify-kernel]"
+                    "usage: arena <first> <second> [games] [--threads N] [--seed N] [--no-replays] [--results FILE] [--reference] [--verify-kernel]"
                 );
                 std::process::exit(0);
             }
@@ -93,6 +97,7 @@ fn parse_cli() -> Result<Cli, Box<dyn Error>> {
         seed_offset,
         threads,
         no_replays,
+        results,
         reference,
         verify_kernel,
     })
@@ -1478,6 +1483,7 @@ unsafe fn attend_batch_avx2_tasks(
 )]
 fn main() -> Result<(), Box<dyn Error>> {
     let cli = parse_cli()?;
+    let mut results = cli.results.as_ref().map(fs::File::create_new).transpose()?;
     let entries = [parse_entry(&cli.first)?, parse_entry(&cli.second)?];
 
     let game_threads = usize::try_from(cli.games)
@@ -1555,6 +1561,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
 
     outcomes.sort_unstable_by_key(|outcome| outcome.number);
+    if let Some(file) = results.as_mut() {
+        writeln!(file, "seed,seat,result,ticks")?;
+        for game in &outcomes {
+            let result = match game.winner {
+                Some(0) => "W",
+                Some(_) => "L",
+                None => "D",
+            };
+            writeln!(
+                file,
+                "{},{},{result},{}",
+                cli.seed_offset + game.number / 2,
+                game.number % 2,
+                game.turns
+            )?;
+        }
+    }
 
     let count = |winner| {
         outcomes
