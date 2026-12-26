@@ -202,7 +202,7 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 
 ## Test a frozen candidate
 
-Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/generals-bot) with its dependencies built. Set `HUMAN_DIR` to its root and `HUMAN_PYTHON` to its Python executable. The adapter checks for a clean tracked tree and uses the local endpoint built into revision `8e41f136b5ee1b089c89bc3d1cf3f69458009b32`. Stop the lab first. The example is a two-game smoke test.
+Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/generals-bot) with its dependencies built. Set `HUMAN_DIR` to its root and `HUMAN_PYTHON` to its Python executable. The adapter checks for a clean tracked tree at revision `8e41f136b5ee1b089c89bc3d1cf3f69458009b32` and points it at the duel's port. The example is a two-game smoke test.
 
 ```sh
 cargo build --release --bin shuai
@@ -213,7 +213,7 @@ just duel target/release/shuai scripts/human "$out/smoke" 3100000000 1
 
 `just duel` runs `just audit` automatically. To verify a saved run again, use `just audit "$out/smoke"`. The example seed is public. Exclude it from formal reports.
 
-Both executables receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. The default port is 8080 for Human.exe. Other clients can use `DUEL_PORT=0` for a free port. The server assigns seats before arrival, disables built-in players and hides lab routes. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
+Both executables receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. The default port is 8080. `DUEL_PORT=0` takes a free one, so duels can run side by side. `scripts/duels <folder> <first seed> <pairs> [jobs]` does that against Human.exe with the policy in `SHUAI_POLICY`. The server assigns seats before arrival, disables built-in players and hides lab routes. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
 
 Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first seed, candidate, opponent revision and pair count before playing. Keep a fresh seed range per run. For a formal report use 100 complete map pairs per opponent. Count wins over all 200 games, including draws in the denominator. Against a strong opponent, also report the non-loss rate (wins plus draws divided by valid games) to distinguish holding a draw from losing. Keep the win rate separate. Resample whole pairs for uncertainty. Report each opponent separately. Keep evaluation replays, moves and results out of training, reward design, search tuning and checkpoint selection. Changing seeds cannot undo tuning against an opponent.
 
