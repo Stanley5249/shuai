@@ -9,7 +9,9 @@ import dataclasses
 import json
 import os
 from pathlib import Path
+import queue
 import sys
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -283,18 +285,38 @@ def _state(model: ShuaiModel, weights: torch.Tensor, parts: list[str]) -> str:
     return "done"
 
 
-def _run_stream(stream: Stream, parts: list[str]) -> str | None:
-    """Runs one command. Only `wait`, `update` and state commands get a reply."""
+class _Waiter:
+    """Tells the trainer when the outputs of each half are in shared memory.
+
+    It has a thread of its own, because the worker copies inputs of one half while the card
+    answers the other.
+    """
+
+    def __init__(self) -> None:
+        self.events: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        while (event := self.events.get()) is not None:
+            ttnn.event_synchronize(event)
+            _reply("done")
+
+    def close(self) -> None:
+        self.events.put(None)
+        self.thread.join()
+
+
+def _run_stream(stream: Stream, waiter: _Waiter, parts: list[str]) -> str | None:
+    """Runs one command. The waiter replies once for each half of `play` and `learn`."""
     cmd, *args = parts
     if cmd == "play":
-        stream.play(int(args[0]), int(args[1]), int(args[2]))
+        waiter.events.put(stream.play(*map(int, args)))
     elif cmd == "learn":
-        stream.learn(int(args[0]), int(args[1]))
+        for event in stream.learn(int(args[0])):
+            waiter.events.put(event)
     elif cmd == "backward":
         stream.backward(int(args[0]))
-    elif cmd == "wait":
-        stream.wait(int(args[0]))
-        return "done"
     elif cmd == "update":
         samples: list[Sample] | None = [] if args[3:] == ["stats"] else None
         rate, max_norm, keep = map(float, args[:3])
@@ -327,8 +349,11 @@ def _serve_stream(
         **shared,
     )
     model.load_weights(weights, reset_optimizer=True)
+    # A thread gets the interpreter as soon as a call into TTNN returns.
+    sys.setswitchinterval(1e-5)
+    waiter = _Waiter()
     _reply("ready")
-    busy = {"play", "learn", "backward", "wait", "update"}
+    busy = {"play", "learn", "backward", "update"}
     for raw_line in sys.stdin:
         parts = raw_line.split()
         tag: list[str] = []
@@ -342,11 +367,12 @@ def _serve_stream(
             run_id, attempt, training_round, step = tag
             numbers = int(training_round), int(step), int(attempt)
             with flight_span(f"shuai.{parts[0]}", *numbers, text=run_id):
-                reply = _run_stream(stream, parts)
+                reply = _run_stream(stream, waiter, parts)
             if reply:
                 _reply(reply)
-        elif reply := _run_stream(stream, parts):
+        elif reply := _run_stream(stream, waiter, parts):
             _reply(reply)
+    waiter.close()
     ttnn.synchronize_device(mesh)
     stream.release()
     model.release()

@@ -2800,6 +2800,7 @@ version = "0.1.0"
 dependencies = [
  "fastrand",
  "getrandom 0.4.4",
+ "libc",
  "memmap2",
  "parquet",
  "parquet_derive",

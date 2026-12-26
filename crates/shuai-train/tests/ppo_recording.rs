@@ -24,7 +24,8 @@ fn ppo_tags_each_epoch_and_publishes_sampled_steps() {
 while read -r command; do
     echo "$command" >> commands
     case "$command" in
-        'play '*|'learn '*|'backward '*) ;;
+        'backward '*) ;;
+        'learn '*) echo done; echo done;;
         'update '*' stats '*) echo 'done 1 [{"matrix":"answer","gradient_l2":1,"max_abs":1,"zero_ratio":0,"update_ratio":null}]';;
         'update '*) echo 'done 1';;
         *) echo done;;
@@ -63,10 +64,8 @@ done
     for step in 1..=4 {
         let suffix = format!(" @ {id} 1 1 {step}");
         let batch = (step - 1) % 2;
-        for half in 0..2 {
-            for call in [format!("learn {batch} {half}"), format!("backward {half}")] {
-                assert!(commands.lines().any(|s| s == format!("{call}{suffix}")));
-            }
+        for call in [&format!("learn {batch}"), "backward 0", "backward 1"] {
+            assert!(commands.lines().any(|s| s == format!("{call}{suffix}")));
         }
         let call = commands
             .lines()

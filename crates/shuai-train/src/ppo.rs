@@ -30,7 +30,8 @@ use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::practice::tick_with_moves;
 use crate::save;
 use crate::seat::Seat;
-use crate::sparse::SparseBoard;
+use crate::sparse::{Place, Sheet};
+use crate::team::{Cores, Team, run_when_idle};
 
 const TABLES: usize = BOARDS / 2;
 const HALF_TABLES: usize = HALF / 2;
@@ -39,6 +40,10 @@ const WARMUP_STEPS: f32 = 200.0;
 const SAVE: usize = 10;
 /// Threads that plan the openings of the next games while the others play.
 const PLANNERS: usize = 5;
+/// Cores that the team leaves to the threads of TTNN, which wait for the card, and to planners.
+const SPARE_CORES: usize = 8;
+/// Decisions that a thread grades at a time.
+const GRADED: usize = 8;
 
 /// What one run may change. `SHUAI_PPO="gamma=0.999,epochs=2"` overrides the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -237,8 +242,6 @@ struct Table {
     next: Receiver<Start>,
     rng: Rng,
     potential: f32,
-    /// What both seats see before their next moves.
-    boards: [SparseBoard; 2],
 }
 
 impl Table {
@@ -246,21 +249,17 @@ impl Table {
         let first = order(planners, rng.u64(..), progress, small_maps);
         let next = order(planners, rng.u64(..), progress, small_maps);
         let now = first.recv().expect("the planners outlive the tables");
-        let mut table = Self {
+        Self {
             potential: now.potential(),
             now,
             next,
             rng,
-            boards: Default::default(),
-        };
-        table.encode();
-        table
+        }
     }
 
-    fn encode(&mut self) {
-        for (board, seat) in self.boards.iter_mut().zip(&self.now.seats) {
-            board.encode(&seat.observer);
-        }
+    /// Writes what both seats see before their next moves. `table` counts within the half.
+    fn show(&self, table: usize, sheet: &Sheet<'_>) -> [Place; 2] {
+        [0, 1].map(|seat| sheet.add(2 * table + seat, &self.now.seats[seat].observer))
     }
 
     fn restart(&mut self, planners: &ThreadPool, progress: f32, small_maps: f32) {
@@ -523,6 +522,8 @@ pub fn train(
         shape: [shape.width, shape.layers, shape.heads, shape.hidden],
         settings,
     };
+    let cores = Cores::split(SPARE_CORES);
+    cores.leave_team();
     let mut stream = Stream::start(python, shape, first.weights(), settings.ticks)?;
     if let Some(path) = &resume {
         let saved: Progress = serde_json::from_slice(&fs::read(schedule_path(path))?)?;
@@ -555,14 +556,21 @@ pub fn train(
         })));
     }
 
-    let planners = Arc::new(ThreadPoolBuilder::new().num_threads(PLANNERS).build()?);
+    let planners = Arc::new(
+        ThreadPoolBuilder::new()
+            .num_threads(PLANNERS)
+            .start_handler(|_| run_when_idle())
+            .build()?,
+    );
     let begin = state.round as f32 / state.rounds as f32;
     let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
     let mut tables: Vec<Table> = (rngs.into_par_iter())
         .map(|rng| Table::new(&planners, begin, settings.small_maps, rng))
         .collect();
+    let mut team = Team::on(&cores);
     play(
         &mut stream,
+        &mut team,
         &mut tables,
         &planners,
         begin,
@@ -589,6 +597,7 @@ pub fn train(
         let mut batches = Vec::new();
         let (mut decisions, last) = play(
             &mut stream,
+            &mut team,
             &mut tables,
             &planners,
             progress,
@@ -620,15 +629,14 @@ pub fn train(
                 stream.device().trace_update(state.updates + 1);
                 let mut part = Score::default();
                 let (mut waited, mut grading) = (Duration::ZERO, Duration::ZERO);
-                for half in 0..HALVES {
-                    stream.learn(index, half)?;
-                }
+                stream.learn(index)?;
                 for (half, wanted) in batch.as_chunks::<HALF>().0.iter().enumerate() {
                     let clock = Instant::now();
-                    stream.wait(half)?;
+                    stream.wait()?;
                     waited += clock.elapsed();
                     let clock = Instant::now();
                     part = part.plus(grade(
+                        &mut team,
                         &decisions,
                         wanted,
                         stream.batch(half),
@@ -785,18 +793,16 @@ fn schedule_path(checkpoint: &Path) -> PathBuf {
     checkpoint.with_extension("schedule.json")
 }
 
-fn boards_of(tables: &[Table]) -> Vec<&SparseBoard> {
-    tables.iter().flat_map(|table| &table.boards).collect()
-}
-
 type Played = (Vec<Vec<Decision>>, Vec<[f32; 2]>);
 
 /// Plays `ticks` ticks of all games.
 ///
 /// Returns the decisions of each tick, and the critic's estimates for the positions after them.
 /// While the card answers one half of the games, the host moves the other half.
+#[expect(clippy::too_many_arguments, reason = "one caller names them all")]
 fn play(
     stream: &mut Stream,
+    team: &mut Team,
     tables: &mut [Table],
     planners: &ThreadPool,
     progress: f32,
@@ -812,8 +818,17 @@ fn play(
             tick % settings.ticks
         }
     };
-    for (half, tables) in tables.as_chunks::<HALF_TABLES>().0.iter().enumerate() {
-        stream.play(slot(0), half, &boards_of(tables))?;
+    for (half, tables) in tables
+        .as_chunks_mut::<HALF_TABLES>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        let (_, sheet) = stream.turn(half);
+        let places = team.map(tables.iter_mut().enumerate(), |(index, table)| {
+            table.show(index, &sheet)
+        });
+        stream.play(slot(0), half, places.as_flattened())?;
     }
     let mut rounds = Vec::with_capacity(ticks);
     for tick in 0..ticks {
@@ -821,25 +836,25 @@ fn play(
         let (halves, _) = tables.as_chunks_mut::<HALF_TABLES>();
         for (half, tables) in halves.iter_mut().enumerate() {
             let start = Instant::now();
-            stream.wait(half)?;
+            stream.wait()?;
             let answered = Instant::now();
-            let played: Vec<([Decision; 2], Option<Finish>)> = (tables.par_iter_mut())
-                .zip(stream.outputs(half).par_chunks_exact(2 * BOARD_OUTPUTS))
-                .map(|(table, outputs)| {
-                    let played = play_table(
-                        table,
-                        outputs,
-                        planners,
-                        progress,
-                        settings,
-                        rollout.recording,
-                    );
-                    table.encode();
-                    played
-                })
-                .collect();
-            stream.play(slot(tick + 1), half, &boards_of(tables))?;
-            for (pair, finish) in played {
+            let (outputs, sheet) = stream.turn(half);
+            let outputs = outputs.as_chunks::<{ 2 * BOARD_OUTPUTS }>().0;
+            let games = tables.iter_mut().zip(outputs).enumerate();
+            let played = team.map(games, |(index, (table, outputs))| {
+                let (pair, finish) = play_table(
+                    table,
+                    outputs,
+                    planners,
+                    progress,
+                    settings,
+                    rollout.recording,
+                );
+                (pair, finish, table.show(index, &sheet))
+            });
+            let places: Vec<[Place; 2]> = played.iter().map(|&(_, _, places)| places).collect();
+            stream.play(slot(tick + 1), half, places.as_flattened())?;
+            for (pair, finish, _) in played {
                 decisions.extend(pair);
                 if let Some(finish) = finish {
                     rollout.finish(finish);
@@ -854,10 +869,11 @@ fn play(
     }
     let mut last = Vec::with_capacity(BOARDS);
     for half in 0..HALVES {
-        stream.wait(half)?;
+        stream.wait()?;
         last.extend(
             stream
-                .outputs(half)
+                .turn(half)
+                .0
                 .as_chunks::<BOARD_OUTPUTS>()
                 .0
                 .iter()
@@ -1098,7 +1114,9 @@ struct GradeScratch {
     logs: Vec<f32>,
 }
 
+#[expect(clippy::too_many_arguments, reason = "one caller names them all")]
 fn grade(
+    team: &mut Team,
     decisions: &[Decision],
     batch: &[u32],
     Batch { outputs, slopes }: Batch<'_>,
@@ -1108,13 +1126,15 @@ fn grade(
     deviation: f32,
 ) -> Score {
     let share = 1.0 / BOARDS as f32;
-    (batch.par_iter())
-        .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
-        .zip(slopes.par_chunks_exact_mut(BOARD_OUTPUTS))
-        .with_min_len(8)
-        .map_init(
-            GradeScratch::default,
-            |scratch, ((&index, outputs), slopes)| {
+    let boards = (batch.chunks(GRADED))
+        .zip(outputs.chunks(GRADED * BOARD_OUTPUTS))
+        .zip(slopes.chunks_mut(GRADED * BOARD_OUTPUTS));
+    let scores = team.map(boards, |((batch, outputs), slopes)| {
+        let scratch = &mut GradeScratch::default();
+        (batch.iter())
+            .zip(outputs.as_chunks::<BOARD_OUTPUTS>().0)
+            .zip(slopes.as_chunks_mut::<BOARD_OUTPUTS>().0)
+            .map(|((&index, outputs), slopes)| {
                 let decision = &decisions[index as usize];
                 let lesson = &mut scratch.lesson;
                 lesson.reset(outputs);
@@ -1183,9 +1203,10 @@ fn grade(
                     policy_gradient_sq,
                     hidden_nll: -is_hidden * found.max(1e-9).ln(),
                 }
-            },
-        )
-        .reduce(Score::default, Score::plus)
+            })
+            .fold(Score::default(), Score::plus)
+    });
+    scores.into_iter().fold(Score::default(), Score::plus)
 }
 
 const _: () = assert!(PASS <= u16::MAX as usize);
@@ -1328,6 +1349,7 @@ mod tests {
                 slopes: &mut slopes,
             };
             grade(
+                &mut Team::new(1),
                 std::slice::from_ref(&good),
                 &[0],
                 batch,
@@ -1356,7 +1378,16 @@ mod tests {
                 slopes: &mut slopes,
             };
             let one = std::slice::from_ref(&played);
-            let score = grade(one, &[0], batch, Settings::default(), false, 0.0, 1.0);
+            let score = grade(
+                &mut Team::new(1),
+                one,
+                &[0],
+                batch,
+                Settings::default(),
+                false,
+                0.0,
+                1.0,
+            );
             (f32::from(slopes[action]), score.kl)
         };
         assert_eq!(slope_at(0.0), (0.0, 0.0));

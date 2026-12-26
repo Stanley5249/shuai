@@ -1,7 +1,8 @@
 use std::error::Error;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::ops::Range;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
@@ -9,7 +10,7 @@ use memmap2::MmapMut;
 use shuai_net::{INPUTS, OUTPUTS, Shape, TOKENS};
 
 use crate::bf16::Bf16;
-use crate::sparse::{HALF_WORDS, Place, SparseBoard, place};
+use crate::sparse::{HALF_WORDS, Place, Sheet};
 
 /// The boards that the device computes at once.
 pub const BOARDS: usize = 1024;
@@ -349,11 +350,20 @@ impl Device {
     }
 
     /// Skips the log lines of TTNN, which share the output.
+    ///
+    /// A stream keeps asking instead of sleeping. A thread that wakes up between busy ones can
+    /// wait longer for a core than the card needs for an answer.
     fn wait_for(&mut self, prefix: &str) -> Result<String, Box<dyn Error>> {
         let mut line = String::new();
         loop {
             line.clear();
-            if self.replies.read_line(&mut line)? == 0 {
+            let length = loop {
+                match self.replies.read_line(&mut line) {
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => std::hint::spin_loop(),
+                    other => break other?,
+                }
+            };
+            if length == 0 {
                 return Err(format!("the worker stopped before it was {prefix}").into());
             }
             let trimmed = line.trim();
@@ -388,12 +398,9 @@ impl Stream {
         if ticks * BOARDS > shape.size() {
             return Err("the network is too small for the order of a round".into());
         }
-        Ok(Self(Device::start_with(
-            python,
-            shape,
-            weights,
-            Some(ticks),
-        )?))
+        let device = Device::start_with(python, shape, weights, Some(ticks))?;
+        never_block(device.replies.get_ref())?;
+        Ok(Self(device))
     }
 
     /// Returns the device for weights, checkpoints and tracing.
@@ -401,10 +408,15 @@ impl Stream {
         &mut self.0
     }
 
-    /// Returns the outputs of a half after [`Self::wait`].
-    pub fn outputs(&self, half: usize) -> &[Bf16] {
-        let outputs = numbers(&self.0.map[self.0.parts.outputs.clone()]);
-        &outputs[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS]
+    /// Returns the outputs of a half after [`Self::wait`], and room for its next boards.
+    pub fn turn(&mut self, half: usize) -> (&[Bf16], Sheet<'_>) {
+        let parts = &self.0.parts;
+        let (start, middle) = (parts.inputs.start, parts.outputs.start);
+        let (inputs, outputs) = self.0.map[start..parts.outputs.end].split_at_mut(middle - start);
+        (
+            &numbers(outputs)[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS],
+            Sheet::new(&mut numbers_mut(inputs)[half * HALF_WORDS..][..HALF_WORDS]),
+        )
     }
 
     /// Returns the outputs of a half after [`Self::wait`], and room for their slopes.
@@ -419,22 +431,21 @@ impl Stream {
         }
     }
 
-    /// Stores the boards of a half as those of `tick` and starts to answer them.
+    /// Keeps the boards of a half as those of `tick` and starts to answer them.
+    ///
+    /// `places` tells where the last sheet of the half has them.
     pub fn play(
         &mut self,
         tick: usize,
         half: usize,
-        boards: &[&SparseBoard],
+        places: &[Place],
     ) -> Result<(), Box<dyn Error>> {
         let range = self.0.parts.inputs.clone();
-        let (words, rest) = numbers_mut(&mut self.0.map[range]).split_at_mut(HALVES * HALF_WORDS);
-        let (places, _) = rest.as_chunks_mut::<{ size_of::<Place>() / 4 }>();
-        let chunks = place(
-            boards,
-            &mut words[half * HALF_WORDS..][..HALF_WORDS],
-            &mut places[half * HALF..][..HALF],
-        );
-        self.0.send(&format!("play {tick} {half} {chunks}"))
+        let table = &mut numbers_mut(&mut self.0.map[range])[HALVES * HALF_WORDS..];
+        let (table, _) = table.as_chunks_mut::<{ size_of::<Place>() / 4 }>();
+        table[half * HALF..][..HALF].copy_from_slice(places);
+        let last = places.iter().map(|place| place[0]).max().unwrap_or(0);
+        self.0.send(&format!("play {tick} {half} {}", last + 1))
     }
 
     /// Chooses the decisions of every batch, numbered `tick * BOARDS + board`.
@@ -445,14 +456,15 @@ impl Stream {
         numbers_mut(&mut self.0.map[range])[..order.len()].copy_from_slice(order);
     }
 
-    /// Starts to answer half a batch of the order.
-    pub fn learn(&mut self, batch: usize, half: usize) -> Result<(), Box<dyn Error>> {
-        self.0.send(&format!("learn {batch} {half}"))
+    /// Starts to answer both halves of a batch of the order.
+    pub fn learn(&mut self, batch: usize) -> Result<(), Box<dyn Error>> {
+        self.0.send(&format!("learn {batch}"))
     }
 
-    /// Waits for the outputs of a half.
-    pub fn wait(&mut self, half: usize) -> Result<(), Box<dyn Error>> {
-        self.0.run(&format!("wait {half}"))
+    /// Waits for the outputs of the next half, in the order of [`Self::play`] and
+    /// [`Self::learn`], which starts both halves.
+    pub fn wait(&mut self) -> Result<(), Box<dyn Error>> {
+        self.0.wait_for("done").map(drop)
     }
 
     /// Starts the backward pass of a half from its slopes.
@@ -489,6 +501,22 @@ impl Drop for Device {
         let _ = self.child.wait();
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+fn never_block(pipe: &ChildStdout) -> Result<(), Box<dyn Error>> {
+    // SAFETY: The descriptor is open, and the flags are plain numbers.
+    #[expect(
+        unsafe_code,
+        reason = "the standard library cannot set this for a pipe"
+    )]
+    let result = unsafe {
+        let flags = libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)
+    };
+    if result < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
 }
 
 fn share(path: &Path, size: usize) -> Result<MmapMut, Box<dyn Error>> {

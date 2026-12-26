@@ -16,6 +16,7 @@ test = true
 [dependencies]
 fastrand.workspace = true
 getrandom.workspace = true
+libc.workspace = true
 memmap2.workspace = true
 parquet.workspace = true
 parquet_derive.workspace = true

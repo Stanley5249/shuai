@@ -30,6 +30,7 @@ mod practice;
 mod profile;
 mod seat;
 mod sparse;
+mod team;
 mod tune_search;
 
 use std::error::Error;

@@ -114,7 +114,6 @@ class Stream:
         # The address, first word and length of every board on the card.
         self.where = np.zeros(((ticks + 1) * self.boards, FIELDS), dtype=np.uint32)
         self.where[:, 0] = self.addresses[0, 0]
-        self.pending: list[Any] = [None] * HALVES
         self.kept: list[Any] = []
         self._capture(samples=samples)
 
@@ -206,13 +205,18 @@ class Stream:
     def _after(self, first: int, then: int) -> None:
         ttnn.wait_for_event(then, ttnn.record_event(self.mesh, first))
 
-    def _forward(self, half: int, trace: Any, out: ttnn.Tensor) -> None:
-        self._after(MOVE, WORK)
-        ttnn.execute_trace(self.mesh, trace, cq_id=WORK, blocking=False)
-        self.pending[half] = out, ttnn.record_event(self.mesh, WORK)
+    def _read(self, half: int, out: ttnn.Tensor, queue: int) -> Any:
+        """Starts to copy outputs to shared memory and returns the event of their arrival."""
+        ttnn.copy_device_to_host_tensor(
+            out, self.host_outputs[half], blocking=False, cq_id=queue
+        )
+        return ttnn.record_event(self.mesh, queue)
 
-    def play(self, tick: int, half: int, chunks: int) -> None:
-        """Keeps the inputs of a half as `tick` and starts to answer them."""
+    def play(self, tick: int, half: int, chunks: int) -> Any:
+        """Keeps the inputs of a half as `tick` and starts to answer them.
+
+        Returns the event after which the outputs are in shared memory.
+        """
         slot = tick * HALVES + half
         for source, target in zip(
             self.host_chunks[half][:chunks], self.slots[slot], strict=False
@@ -225,27 +229,29 @@ class Stream:
             [self.addresses[slot][chunk], first, words], axis=1
         )
         self._send_index(half, np.arange(base, base + size, dtype=np.uint32))
+        self._after(MOVE, WORK)
         trace, out = self.answers[half]
-        self._forward(half, trace, out)
+        ttnn.execute_trace(self.mesh, trace, cq_id=WORK, blocking=False)
+        # A read on the other queue would hold back the inputs of the other half.
+        return self._read(half, out, WORK)
 
-    def learn(self, batch: int, half: int) -> None:
-        """Starts the forward pass of half a batch of `order`."""
-        size = self.boards // HALVES
-        base = batch * self.boards + half * size
-        self._send_index(half, self.order[base : base + size])
-        trace, (out, _) = self.learns[half]
-        self._forward(half, trace, out)
-
-    def wait(self, half: int) -> None:
-        """Blocks until the outputs of a half are in shared memory.
-
-        The read starts here, because it would hold back the writes of the other half.
-        """
-        out, done = self.pending[half]
-        ttnn.wait_for_event(MOVE, done)
-        ttnn.copy_device_to_host_tensor(
-            out, self.host_outputs[half], blocking=True, cq_id=MOVE
-        )
+    def learn(self, batch: int) -> list[Any]:
+        """Starts the forward passes of a batch of `order`, and returns an event per half."""
+        base = batch * self.boards
+        wanted = self.order[base : base + self.boards].reshape(HALVES, -1)
+        for half in range(HALVES):
+            self._send_index(half, wanted[half])
+        self._after(MOVE, WORK)
+        done = []
+        for trace, _ in self.learns:
+            ttnn.execute_trace(self.mesh, trace, cq_id=WORK, blocking=False)
+            done.append(ttnn.record_event(self.mesh, WORK))
+        # One half can leave while the card computes the next.
+        events = []
+        for half, (_, (out, _)) in enumerate(self.learns):
+            ttnn.wait_for_event(MOVE, done[half])
+            events.append(self._read(half, out, MOVE))
+        return events
 
     def backward(self, half: int) -> None:
         """Starts the backward pass from the slopes in shared memory."""

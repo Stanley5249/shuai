@@ -4,11 +4,13 @@
 //! zero, with the byte offset in the board above the BF16 bits. Boards lie in chunks that the
 //! worker sends whole. `tt-shuai/src/tt_shuai/sparse.py` describes the same form.
 
-use rayon::prelude::*;
+use std::cell::RefCell;
+use std::sync::Mutex;
+
 use shuai_net::{GLOBALS, Observer};
 
 use crate::bf16::Bf16;
-use crate::device::{BOARD_INPUTS, CHIPS, HALF};
+use crate::device::{BOARD_INPUTS, CHIPS, chip_of};
 
 /// Words before the list of a board: the shared numbers in pairs, padded.
 const HEADER: usize = 24;
@@ -28,14 +30,14 @@ pub type Place = [u32; 3];
 
 /// One observation as it travels.
 #[derive(Debug, Default)]
-pub struct SparseBoard {
+struct SparseBoard {
     words: Vec<u32>,
     listed: usize,
 }
 
 impl SparseBoard {
     /// Replaces the board with what `observer` sees.
-    pub fn encode(&mut self, observer: &Observer) {
+    fn encode(&mut self, observer: &Observer) {
         // Every number fits, so that no write has to grow the list.
         self.words.resize(HEADER + BOARD_INPUTS + ALIGN, 0);
         let (header, list) = self.words.split_at_mut(HEADER);
@@ -66,44 +68,70 @@ const fn narrow(number: usize) -> u32 {
     number as u32
 }
 
-/// Copies the boards of a half into its chunks and returns how many chunks they use.
-///
-/// # Panics
-/// Panics if a chip has more words than its chunks hold.
-pub fn place(boards: &[&SparseBoard], words: &mut [u32], places: &mut [Place]) -> usize {
-    const SHARE: usize = HALF / CHIPS;
-    assert!(boards.len() == HALF && places.len() == HALF && words.len() == HALF_WORDS);
-    let mut room: Vec<&mut [u32]> = words
-        .as_chunks_mut::<CHUNK>()
-        .0
-        .iter_mut()
-        .map(|chunk| &mut chunk[..])
-        .collect();
-    let mut jobs = Vec::with_capacity(HALF);
-    let mut used = 0;
-    for (chip, (boards, places)) in (boards.as_chunks::<SHARE>().0.iter())
-        .zip(places.as_chunks_mut::<SHARE>().0)
-        .enumerate()
-    {
-        let mut chunk = 0;
-        for (&board, place) in boards.iter().zip(places) {
-            let source = board.words();
-            if room[chunk * CHIPS + chip].len() < source.len() {
-                chunk += 1;
-                assert!(chunk < CHUNKS, "the observations of a chip need more room");
-            }
-            let free = std::mem::take(&mut room[chunk * CHIPS + chip]);
-            *place = [chunk, CHUNK - free.len(), board.listed].map(narrow);
-            let (target, rest) = free.split_at_mut(source.len());
-            room[chunk * CHIPS + chip] = rest;
-            jobs.push((target, source));
+/// The chunks of one half while threads fill them.
+pub struct Sheet<'a> {
+    chips: [Mutex<Room<'a>>; CHIPS],
+}
+
+struct Room<'a> {
+    /// What is left of each chunk, from the last chunk to the first.
+    chunks: Vec<&'a mut [u32]>,
+}
+
+impl<'a> Sheet<'a> {
+    /// # Panics
+    /// Panics if there are not [`HALF_WORDS`] words.
+    pub fn new(words: &'a mut [u32]) -> Self {
+        assert_eq!(words.len(), HALF_WORDS);
+        let mut chips = [const { Vec::new() }; CHIPS];
+        for (index, chunk) in words
+            .as_chunks_mut::<CHUNK>()
+            .0
+            .iter_mut()
+            .enumerate()
+            .rev()
+        {
+            chips[index % CHIPS].push(&mut chunk[..]);
         }
-        used = used.max(chunk + 1);
+        Self {
+            chips: chips.map(|chunks| Mutex::new(Room { chunks })),
+        }
     }
-    (jobs.into_par_iter().with_min_len(8)).for_each(|(target, source)| {
-        target.copy_from_slice(source);
-    });
-    used
+
+    /// Writes what `observer` sees where the chip of `board` can read it.
+    ///
+    /// # Panics
+    /// Panics if the chip has no room left.
+    pub fn add(&self, board: usize, observer: &Observer) -> Place {
+        thread_local! {
+            static BOARD: RefCell<SparseBoard> = RefCell::default();
+        }
+        BOARD.with_borrow_mut(|sparse| {
+            sparse.encode(observer);
+            let words = sparse.words();
+            let (chunk, first, target) = {
+                let mut room = self.chips[chip_of(board)]
+                    .lock()
+                    .expect("copies do not fail");
+                room.take(words.len())
+            };
+            target.copy_from_slice(words);
+            [chunk, first, sparse.listed].map(narrow)
+        })
+    }
+}
+
+impl<'a> Room<'a> {
+    fn take(&mut self, size: usize) -> (usize, usize, &'a mut [u32]) {
+        if self.chunks.last().is_some_and(|free| free.len() < size) {
+            self.chunks.pop();
+        }
+        let free = (self.chunks.pop()).expect("the observations of a chip need more room");
+        let (chunk, first) = (CHUNKS - 1 - self.chunks.len(), CHUNK - free.len());
+        let (target, rest) = free.split_at_mut(size);
+        self.chunks.push(rest);
+        (chunk, first, target)
+    }
 }
 
 #[cfg(test)]
@@ -113,7 +141,9 @@ mod tests {
     use shuai_sim::prelude::*;
 
     use super::*;
+    use crate::device::HALF;
     use crate::seat::{Seat, encode_observer};
+    use crate::team::Team;
 
     fn seat_after(ticks: usize, seed: u64) -> Seat {
         let mut game = Game::new(&random_map(&[1, 2], seed)).unwrap();
@@ -149,16 +179,12 @@ mod tests {
     #[test]
     fn placed_boards_hold_the_dense_inputs() {
         let seats: Vec<Seat> = (0..4).map(|i| seat_after(40 * i, 19 + i as u64)).collect();
-        let mut boards: Vec<SparseBoard> = (0..HALF).map(|_| SparseBoard::default()).collect();
-        // A second use must not see the rest of a longer list.
-        for turn in [1, 0] {
-            for (index, board) in boards.iter_mut().enumerate() {
-                board.encode(&seats[(index + turn) % 4].observer);
-            }
-        }
         let mut words = vec![u32::MAX; HALF_WORDS];
-        let mut places = vec![[0; 3]; HALF];
-        let used = place(&boards.iter().collect::<Vec<_>>(), &mut words, &mut places);
+        let sheet = Sheet::new(&mut words);
+        let places = Team::new(3).map(0..HALF, |index| {
+            sheet.add(index, &seats[index % 4].observer)
+        });
+        let used = 1 + places.iter().map(|place| place[0]).max().unwrap() as usize;
         assert!(used > 1 && used < CHUNKS);
         for (index, &at) in places.iter().enumerate() {
             assert!((at[0] as usize) < used && (at[1] as usize).is_multiple_of(ALIGN));
