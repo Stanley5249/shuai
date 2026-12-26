@@ -48,6 +48,8 @@ A path after the round count continues from those weights. `SHUAI_PPO="rate=1e-4
 - `entropy` close to `uniform_entropy` means random play.
 - `kl` compares the rollout distribution with the policy just before each update over all legal moves. The round log averages those batches. `ratio_outside_clip` counts the fraction of chosen action ratios outside the PPO interval, even when the loss still has a gradient.
 
+Set `keep_percent` in `SHUAI_PPO` to 25, 50 or 100 (default). PPO normalizes advantages across the full rollout and keeps the largest absolute values before shuffling. Ties favor earlier decisions. With 64 ticks and one epoch this gives 16, 32 or 64 optimizer updates. Choose a tick count that keeps whole batches. Repeat the setting on resume.
+
 A resumed run keeps the schedule and starts new games, so it does not repeat the uninterrupted run.
 
 Both trainers publish the Parquet tables below. PPO also appends to `metrics.jsonl` for live readers. Each attempt starts with its settings. Use Parquet for rollback-aware analysis. Burn-in games that finish before round one are excluded. Games still in progress retain their opening and burn-in moves for replay. Sampled decisions begin at `warmup_ticks`.

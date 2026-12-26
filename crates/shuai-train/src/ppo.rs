@@ -44,6 +44,9 @@ struct Settings {
     ticks: usize,
     /// How often a round learns from each decision.
     epochs: usize,
+    /// Percentage of decisions kept by absolute normalized advantage.
+    #[serde(default = "all_decisions")]
+    keep_percent: usize,
     gamma: f32,
     /// How far the advantage looks past the critic's estimate.
     lambda: f32,
@@ -72,11 +75,16 @@ struct Settings {
     last_round: usize,
 }
 
+const fn all_decisions() -> usize {
+    100
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             ticks: 64,
             epochs: 1,
+            keep_percent: all_decisions(),
             gamma: 0.999,
             lambda: 0.95,
             clip: 0.2,
@@ -111,6 +119,11 @@ impl Settings {
         let settings: Self = serde_json::from_value(settings)?;
         if settings.ticks == 0 || settings.epochs == 0 {
             return Err("PPO needs at least one tick and one epoch".into());
+        }
+        if !matches!(settings.keep_percent, 25 | 50 | 100)
+            || !settings.ticks.is_multiple_of(100 / settings.keep_percent)
+        {
+            return Err("keep_percent must be 25, 50 or 100 and retain whole batches".into());
         }
         Ok(settings)
     }
@@ -486,7 +499,7 @@ pub fn train(
 
         let decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
         let (mean, deviation) = spread(&decisions);
-        let mut order: Vec<usize> = (0..decisions.len()).collect();
+        let mut order = training_indices(&decisions, mean, deviation, settings.keep_percent);
         let mut total = Score::default();
         let mut norms = 0.0;
         let mut first_kl = None;
@@ -863,6 +876,24 @@ fn judge(rounds: &mut [Vec<Decision>], last: &[[f32; 2]], settings: Settings) {
     }
 }
 
+fn training_indices(
+    decisions: &[Decision],
+    mean: f32,
+    deviation: f32,
+    percent: usize,
+) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..decisions.len()).collect();
+    if percent < 100 {
+        let keep = order.len() / (100 / percent);
+        let magnitude = |i: usize| ((decisions[i].advantage - mean) / deviation).abs();
+        order.select_nth_unstable_by(keep, |&i, &j| {
+            magnitude(j).total_cmp(&magnitude(i)).then(i.cmp(&j))
+        });
+        order.truncate(keep);
+    }
+    order
+}
+
 fn spread(decisions: &[Decision]) -> (f32, f32) {
     let count = decisions.len().max(1) as f32;
     let mean = decisions.iter().map(|one| one.advantage).sum::<f32>() / count;
@@ -981,6 +1012,33 @@ mod tests {
             value_target: 0.0,
             win_target: 0.0,
         }
+    }
+
+    #[test]
+    fn filtering_ranks_both_tails_after_centering() {
+        let decisions = [3.0, 4.0, 0.0, 9.0, 4.0, 3.0, 5.0, 4.0].map(|advantage| Decision {
+            advantage,
+            ..decision(0.0, 0.0, false)
+        });
+        let (mean, deviation) = spread(&decisions);
+        let selected = |percent| training_indices(&decisions, mean, deviation, percent);
+        assert_eq!(selected(100), (0..8).collect::<Vec<_>>());
+        let mut half = selected(50);
+        half.sort_unstable();
+        assert_eq!(half, [0, 2, 3, 5]);
+        let mut quarter = selected(25);
+        quarter.sort_unstable();
+        assert_eq!(quarter, [2, 3]);
+    }
+
+    #[test]
+    fn old_schedules_keep_every_decision() {
+        let mut old = serde_json::to_value(Settings::default()).unwrap();
+        old.as_object_mut().unwrap().remove("keep_percent");
+        assert_eq!(
+            serde_json::from_value::<Settings>(old).unwrap(),
+            Settings::default()
+        );
     }
 
     #[test]
