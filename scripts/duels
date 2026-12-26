@@ -7,6 +7,6 @@ out=$1 first=$2 pairs=$3 jobs=${4:-8}
 mkdir "$out"
 export DUEL_PORT=0 out root
 seq "$first" $((first + pairs - 1)) | xargs -P "$jobs" -I{} sh -c '
-    bun "$root/web/server/duel.ts" "${SHUAI_BIN:-$root/target/release/shuai}" "$root/scripts/human" \
+    bun "$root/web/server/duel.ts" "${SHUAI_BIN:-$root/target/release/shuai}" "${HUMAN_START:-$root/scripts/human}" \
         "$out/{}" {} 1 >"$out/{}.log" 2>&1 || echo "pair {} failed: $(tail -1 "$out/{}.log")"'
 cat "$out"/*/games.jsonl | grep -o '"outcome":"[a-z]*"' | sort | uniq -c

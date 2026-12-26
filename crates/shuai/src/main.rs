@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
-use shuai_net::{Evaluator, Network, SearchConfig, Shuai};
+use shuai_net::{Evaluator, LatentConfig, Network, SearchConfig, Shuai};
 use shuai_sim::prelude::{Attack, Bot, View};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt::format::FmtSpan};
@@ -127,14 +127,22 @@ async fn main() -> Result<()> {
         Ok("planned") => Shuai::planned,
         Ok("search") => Shuai::search,
         Ok("hybrid") => Shuai::hybrid,
+        Ok("latent") if network.shape().dynamics == 0 => {
+            return Err(miette!("SHUAI_POLICY=latent needs a network with dynamics"));
+        }
+        Ok("latent") => Shuai::latent,
         Ok("standard") | Err(std::env::VarError::NotPresent) => Shuai::new,
         _ => {
             return Err(miette!(
-                "SHUAI_POLICY must be standard, raw, planned, search or hybrid"
+                "SHUAI_POLICY must be standard, raw, planned, search, hybrid or latent"
             ));
         }
     };
     let (search_config, search_budget) = parse_search_env(evaluator.is_some())?;
+    let latent_config = LatentConfig {
+        simulations: search_config.simulations,
+        ..LatentConfig::default()
+    };
     let server = std::env::var("SHUAI_SERVER");
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
@@ -154,7 +162,9 @@ async fn main() -> Result<()> {
                     .wrap_err("SHUAI_SERVER does not answer")?;
                 return play_whole_match(context, Box::new(bot)).await;
             }
-            let mut bot = build(Arc::clone(&network)).with_search_config(search_config);
+            let mut bot = build(Arc::clone(&network))
+                .with_search_config(search_config)
+                .with_latent_config(latent_config);
             if let Some(eval) = &evaluator {
                 bot = bot.with_evaluator(Arc::clone(eval));
             }

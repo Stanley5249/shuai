@@ -1,0 +1,10 @@
+#!/bin/sh
+# Starts one of the pinned older revisions of Human.exe for `scripts/duels`.
+set -eu
+adapter=$(cd "$(dirname "$0")" && pwd)/human_past.py
+case $GENERALS_IO_ENDPOINT in http://127.0.0.1:*) ;; *) exit 1 ;; esac
+cd "${HUMAN_DIR:?Set HUMAN_DIR to a checkout of an older revision}"
+case $(git rev-parse HEAD) in 9c4f8d2*|d2ea1cc*) ;; *) exit 1 ;; esac
+git diff --quiet HEAD --
+exec "${HUMAN_PYTHON:-python}" "$adapter" -name Human -userID "$GENERALS_IO_USER_ID" \
+    -g custom -roomID "$GENERALS_IO_ROOM" --no-ui --no-log
