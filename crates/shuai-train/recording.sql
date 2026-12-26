@@ -1,12 +1,17 @@
 -- Set runs to a directory or glob before loading these views.
-CREATE OR REPLACE TEMP MACRO records(dataset) AS TABLE
+CREATE OR REPLACE TEMP MACRO records(dataset, merge_columns := false) AS TABLE
     SELECT regexp_replace(filename, '/rounds/[^/]+/[^/]+$', '') AS run,
            * EXCLUDE (filename)
     FROM read_parquet(getvariable('runs') || '/rounds/*/' || dataset || '.parquet',
-                      filename = true, hive_partitioning = false);
+                      filename = true, hive_partitioning = false, union_by_name = merge_columns);
 
-CREATE OR REPLACE TEMP VIEW rounds AS FROM records('rounds');
-CREATE OR REPLACE TEMP VIEW updates AS FROM records('updates');
+-- Schema 2 rounds recorded before flight correlation lack these two columns.
+CREATE OR REPLACE TEMP VIEW rounds AS
+    FROM records('rounds', true)
+    UNION ALL BY NAME SELECT NULL::VARCHAR AS run_id, NULL::UBIGINT AS attempt_id WHERE false;
+CREATE OR REPLACE TEMP VIEW updates AS
+    SELECT u.*, r.run_id, r.attempt_id
+    FROM records('updates') u JOIN rounds r USING (run, round_id);
 CREATE OR REPLACE TEMP VIEW games AS
     SELECT *, winner IS NULL AS truncated FROM records('games');
 CREATE OR REPLACE TEMP VIEW players AS FROM records('players');

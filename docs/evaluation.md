@@ -68,7 +68,7 @@ PY
 
 Open the exported JSON in the Lab under Replay > Choose File. The Lab checks the executed moves and winner against the simulator. JSON preserves the final tick even if both players waited. To share a standard `.gior`, use the Lab download or run `cargo run -p shuai-train -- export-replay <game.json> <output.gior>`. Keep the JSON for trailing waits and keep original server files for audits.
 
-The trainer writes Parquet with Snappy compression. DuckDB reads completed rounds directly. Schema 2 records all finished games, including timeouts. Start a new recording directory if resuming a checkpoint from schema 1. Keep the earlier directory for its sampled `.gior` files.
+The trainer writes Parquet with Zstd level 1. DuckDB reads completed rounds directly, including older Snappy files. Schema 2 records all finished games, including timeouts. Start a new recording directory if resuming a checkpoint from schema 1. Keep the earlier directory for its sampled `.gior` files.
 
 - `maps.setup` holds the original setup, including tile order, teams and speed. Join on `(run, game_id)`. Sort `moves` and `exits` by `sequence` within a game to preserve same-tick order. Both use zero-based ticks.
 - `decisions` contains both players' choices for about one game in 32. A null source means pass. Compare with executed `moves` by player and tick. Search advantages are signed integers in units of 1/127. They are null when the trainer stored no search target.
@@ -77,6 +77,18 @@ The trainer writes Parquet with Snappy compression. DuckDB reads completed round
 - `games` includes timeouts with a null winner. `player_games` records the first observed enemy tile, first observed enemy general and first executed attack on that general. Attack and final score data come from the simulator after play.
 
 The trainer publishes each complete directory under `rounds/` by rename. `run.json` records settings and restart points. On resume, rounds after the restored checkpoint move to `superseded/`. A recording failure prints a warning and stops recording. Training and checkpointing continue independently. Check for missing round numbers before comparing results.
+
+### Match a training update to a TT flight
+
+With `SHUAI_RECORD` set, use `RUST_LOG=shuai_train=debug` for one log event per optimizer update. The run keeps its `run_id` across restarts. Each process gets a new `attempt_id` so repeating a round after a rollback does not reuse the same identifiers. Older rounds without these fields return null.
+
+For a device trace, build the release binary first and run `tt-pilot record -- target/release/shuai-train self-play 731 "$out/model.safetensors" 60` with the native optimizer. Replace `42` with the flight number.
+
+```sh
+tt-pilot query 42 --json "SELECT name, text AS run_id, c AS attempt_id, a AS round_id, b AS optimizer_step, end_ns - start_ns AS host_ns FROM events WHERE name LIKE 'shuai.%'" > "$out/spans.json"
+```
+
+Join `shuai.learn` and `shuai.step` to `updates` on `(run_id, attempt_id, round_id, optimizer_step)`. Join `shuai.answer` to `rounds` on the first three fields. Its step is zero because self-play precedes learning. The spans measure host command duration, including waits.
 
 ### Continuing training
 

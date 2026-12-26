@@ -30,6 +30,14 @@ pub struct Device {
     map: MmapMut,
     parts: Parts,
     native_optimizer: bool,
+    flight: Option<Flight>,
+}
+
+struct Flight {
+    run_id: String,
+    attempt_id: usize,
+    round_id: usize,
+    optimizer_step: usize,
 }
 
 /// The answers to learn from, and room for the gradient of the loss for each.
@@ -137,9 +145,32 @@ impl Device {
             map,
             parts,
             native_optimizer,
+            flight: None,
         };
         device.wait_for("ready")?;
         Ok(device)
+    }
+
+    /// Tags work on the TT timeline without an extra IPC round trip.
+    pub fn trace_round(&mut self, run_id: &str, attempt_id: usize, round_id: usize) {
+        self.flight = (self.native_optimizer
+            && std::env::var_os("TT_METAL_FLIGHT_RECORDER").is_some())
+        .then(|| Flight {
+            run_id: run_id.to_owned(),
+            attempt_id,
+            round_id,
+            optimizer_step: 0,
+        });
+    }
+
+    pub fn trace_update(&mut self, optimizer_step: usize) {
+        if let Some(flight) = &mut self.flight {
+            flight.optimizer_step = optimizer_step;
+        }
+    }
+
+    pub fn end_round(&mut self) {
+        self.flight = None;
     }
 
     /// Returns whether the worker owns the AdamW+EMA optimizer on device.
@@ -239,7 +270,17 @@ impl Device {
 
     fn run_reply(&mut self, command: &str) -> Result<String, Box<dyn Error>> {
         let commands = self.commands.as_mut().ok_or("the worker has stopped")?;
-        writeln!(commands, "{command}")?;
+        if let Some(f) = &self.flight
+            && (command == "answer" || command == "learn" || command.starts_with("step "))
+        {
+            writeln!(
+                commands,
+                "{command} @ {} {} {} {}",
+                f.run_id, f.attempt_id, f.round_id, f.optimizer_step
+            )?;
+        } else {
+            writeln!(commands, "{command}")?;
+        }
         self.wait_for("done")
     }
 

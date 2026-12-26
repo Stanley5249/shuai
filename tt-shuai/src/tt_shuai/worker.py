@@ -16,7 +16,7 @@ import numpy as np
 import torch
 import ttnn
 
-from tt_shuai.mesh import BF16, MeshContext, allocate, first, mapper
+from tt_shuai.mesh import BF16, MeshContext, allocate, first, flight_span, mapper
 from tt_shuai.model import ShuaiModel
 from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
 
@@ -213,6 +213,20 @@ class _WorkerState:
         return f"done {norm:.8g}"
 
     def dispatch(self, parts: list[str]) -> str:
+        cmd = parts[0]
+        if cmd in {"answer", "learn", "step"} and len(parts) >= 6 and parts[-5] == "@":
+            run_id, attempt, training_round, step = parts[-4:]
+            with flight_span(
+                f"shuai.{cmd}",
+                int(training_round),
+                int(step),
+                int(attempt),
+                text=run_id,
+            ):
+                return self._execute(parts[:-5])
+        return self._execute(parts)
+
+    def _execute(self, parts: list[str]) -> str:
         cmd = parts[0]
         reply = "done"
         if cmd == "load":

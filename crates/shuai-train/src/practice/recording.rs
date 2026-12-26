@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-use parquet::basic::Compression;
+use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 use parquet::file::writer::SerializedFileWriter;
 use parquet::record::RecordWriter;
@@ -19,6 +19,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(ParquetRecordWriter)]
 struct RoundSummary {
+    run_id: String,
+    attempt_id: usize,
     round_id: usize,
     environment_steps: usize,
     played_s: f32,
@@ -243,7 +245,7 @@ where
     for<'a> &'a [T]: RecordWriter<T>,
 {
     let props = WriterProperties::builder()
-        .set_compression(Compression::SNAPPY)
+        .set_compression(Compression::ZSTD(ZstdLevel::try_new(1)?))
         .build();
     let mut writer = SerializedFileWriter::new(Vec::new(), rows.schema()?, props.into())?;
     if !rows.is_empty() {
@@ -256,6 +258,8 @@ where
 }
 
 pub(super) struct Recorder {
+    pub(super) run_id: String,
+    pub(super) attempt_id: usize,
     root: PathBuf,
     _lock: File,
 }
@@ -317,9 +321,22 @@ impl Recorder {
             }
             json!({"config": config, "attempts": []})
         };
+        if run.get("run_id").is_none() {
+            run["run_id"] = json!(format!(
+                "{:016x}",
+                getrandom::u64().map_err(std::io::Error::other)?
+            ));
+        }
+        let run_id = run["run_id"]
+            .as_str()
+            .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("invalid run_id")?
+            .to_owned();
         let attempts = run["attempts"].as_array_mut().ok_or("missing attempts")?;
         let archive = root.join("superseded").join(attempts.len().to_string());
+        let attempt_id = attempts.len() + 1;
         attempts.push(json!({
+            "attempt_id":attempt_id, "compression":"zstd-1",
             "first_round": start, "revision": revision, "dirty": dirty,
             "started_unix_s": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs(),
         }));
@@ -340,7 +357,12 @@ impl Recorder {
                 fs::rename(entry.path(), archive.join(entry.file_name()))?;
             }
         }
-        Ok(Self { root, _lock: lock })
+        Ok(Self {
+            root,
+            _lock: lock,
+            run_id,
+            attempt_id,
+        })
     }
 
     pub(super) fn publish(
@@ -383,6 +405,8 @@ impl Recorder {
         write(
             &dir.join("rounds.parquet"),
             &[RoundSummary {
+                run_id: self.run_id.clone(),
+                attempt_id: self.attempt_id,
                 round_id,
                 environment_steps: TABLES * TURNS,
                 played_s,
@@ -422,10 +446,14 @@ mod tests {
         writer.publish(1, 1., 0., 0, &[], vec![]).unwrap();
         assert_eq!(rows(&root.join("rounds/000001/games.parquet")), 0);
         writer.publish(2, 1., 0., 0, &[], vec![]).unwrap();
+        let run_id = writer.run_id.clone();
+        assert_eq!(writer.attempt_id, 1);
         drop(writer);
         assert!(Recorder::open(root.clone(), 1, &config).is_err());
         assert!(Recorder::open(root.clone(), 2, &json!({})).is_err());
         let writer = Recorder::open(root.clone(), 2, &config).unwrap();
+        assert_eq!(writer.run_id, run_id);
+        assert_eq!(writer.attempt_id, 2);
         assert!(root.join("rounds/000001").exists());
         assert!(root.join("superseded/1/000002").exists());
         assert!(!root.join("rounds/000002").exists());
@@ -497,6 +525,15 @@ mod tests {
         ] {
             assert_eq!(rows(&dir.join(format!("{name}.parquet"))), count);
         }
+        let file =
+            SerializedFileReader::new(File::open(dir.join("moves.parquet")).unwrap()).unwrap();
+        assert!(
+            file.metadata()
+                .row_group(0)
+                .columns()
+                .iter()
+                .all(|col| matches!(col.compression(), Compression::ZSTD(_)))
+        );
         assert!(!dir.join(format!("{id}.gior")).exists());
     }
 }

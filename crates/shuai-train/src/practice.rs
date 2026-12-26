@@ -429,6 +429,16 @@ pub fn practice(
             Budget::Rounds(rounds) => (round - 1) as f32 / rounds.get().max(1) as f32,
             Budget::Time(_) => done,
         };
+        let _span = recorder.as_ref().map(|writer| {
+            device.trace_round(&writer.run_id, writer.attempt_id, round);
+            tracing::info_span!(
+                "self_play",
+                run_id = %writer.run_id,
+                attempt_id = writer.attempt_id,
+                round_id = round,
+            )
+            .entered()
+        });
         let round_start = Instant::now();
         let mut profile = RoundProfile::from_env();
         let mut finished = Vec::new();
@@ -467,6 +477,7 @@ pub fn practice(
                     .collect();
                 let read_ns = RoundProfile::elapsed_ns(batch_t0);
                 let learn_t0 = profile.now();
+                device.trace_update(opt_steps + 1);
                 let batch = device.learn()?;
                 let learn_ns = RoundProfile::elapsed_ns(learn_t0);
                 let grade_t0 = profile.now();
@@ -495,6 +506,12 @@ pub fn practice(
                     step_ns,
                 );
                 if recorder.is_some() {
+                    tracing::debug!(
+                        optimizer_step = opt_steps,
+                        gradient_norm = norm,
+                        learning_rate = rate,
+                        "optimizer update"
+                    );
                     updates.push(recording::Update::new(
                         round, opt_steps, rate, norm, metrics,
                     ));
@@ -502,6 +519,7 @@ pub fn practice(
                 batches += 1;
             }
         }
+        device.end_round();
         profile.print(round);
 
         let tier_summary = format_tiers(&finished);
@@ -529,7 +547,11 @@ pub fn practice(
                 eprintln!("recording stopped at round {round}: {error}");
                 recorder = None;
             } else {
-                eprintln!("recorded round {round} in {:?}", started.elapsed());
+                tracing::info!(
+                    optimizer_step = opt_steps,
+                    elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                    "published training records"
+                );
             }
         }
         if round % SAVE == 0 || done >= 1.0 {
