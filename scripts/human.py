@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, os.getcwd())
 
-from base.client import generals  # noqa: E402
+from base.client import generals
 
 fixed_endpoint = generals.get_server_endpoint
 

@@ -19,7 +19,9 @@ use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use shuai_net::{Answer, Network, OpeningPlan, OpeningStep, PASS};
+use shuai_net::{
+    Answer, Network, OpeningPlan, OpeningStep, PASS, Strategy, Thoughts, tactical_move,
+};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
@@ -41,7 +43,7 @@ const SAVE: usize = 10;
 /// Threads that plan the openings of the next games while the others play.
 const PLANNERS: usize = 5;
 /// Cores that the team leaves to the threads of TTNN, which wait for the card, and to planners.
-const SPARE_CORES: usize = 8;
+pub const SPARE_CORES: usize = 8;
 /// Decisions that a thread grades at a time.
 const GRADED: usize = 8;
 
@@ -79,6 +81,10 @@ struct Settings {
     /// Rounds in which only the critic learns, because a random critic misleads the policy.
     /// The policy stays close to the one that played.
     critic_rounds: usize,
+    /// The share of games against the hand-written strategy, which plays unlike the policy.
+    /// Its moves teach nothing, so this needs `keep_percent` below 100.
+    #[serde(default)]
+    rival: f32,
     /// Ends a short test after this round but keeps the schedule of the whole run.
     last_round: usize,
 }
@@ -107,6 +113,7 @@ impl Default for Settings {
             small_maps: 1.0,
             burn_in: 600,
             critic_rounds: 10,
+            rival: 0.0,
             last_round: usize::MAX,
         }
     }
@@ -133,6 +140,12 @@ impl Settings {
         {
             return Err("keep_percent must be 25, 50 or 100 and retain whole batches".into());
         }
+        // A rival takes one seat of its game, so half its share of decisions has to go.
+        if settings.rival > 0.0
+            && settings.rival / 2.0 > 0.8 * (1.0 - settings.keep_percent as f32 / 100.0)
+        {
+            return Err("keep_percent leaves no room for the moves of the rival".into());
+        }
         Ok(settings)
     }
 
@@ -144,20 +157,20 @@ impl Settings {
 }
 
 /// A game at the first decision that the network has to make.
-struct Start {
+pub struct Start {
     seed: u64,
     setup: Setup,
     log: Option<GameLog>,
     tier: Tier,
-    game: Game,
+    pub game: Game,
     homes: [usize; 2],
 
-    seats: [Seat; 2],
-    limit: u32,
+    pub seats: [Seat; 2],
+    pub limit: u32,
 }
 
 impl Start {
-    fn new(seed: u64, progress: f32, small_maps: f32) -> Self {
+    pub fn new(seed: u64, progress: f32, small_maps: f32) -> Self {
         let mut rng = Rng::with_seed(seed);
         let tier = pick_tier(progress, small_maps, &mut rng);
         let (setup, _, mut game, homes, limit) = build_game(tier, &mut rng);
@@ -248,14 +261,18 @@ struct Table {
     next: Receiver<Start>,
     rng: Rng,
     potential: f32,
+    /// The seat that the hand-written strategy plays in this game.
+    rival: Option<(usize, Strategy)>,
 }
 
 impl Table {
-    fn new(planners: &ThreadPool, progress: f32, small_maps: f32, mut rng: Rng) -> Self {
+    fn new(planners: &ThreadPool, progress: f32, settings: Settings, mut rng: Rng) -> Self {
+        let small_maps = settings.small_maps;
         let first = order(planners, rng.u64(..), progress, small_maps);
         let next = order(planners, rng.u64(..), progress, small_maps);
         let now = first.recv().expect("the planners outlive the tables");
         Self {
+            rival: pick_rival(settings.rival, &mut rng),
             potential: now.potential(),
             now,
             next,
@@ -268,11 +285,17 @@ impl Table {
         [0, 1].map(|seat| sheet.add(2 * table + seat, &self.now.seats[seat].observer))
     }
 
-    fn restart(&mut self, planners: &ThreadPool, progress: f32, small_maps: f32) {
+    fn restart(&mut self, planners: &ThreadPool, progress: f32, settings: Settings) {
         self.now = self.next.recv().expect("the planners outlive the tables");
-        self.next = order(planners, self.rng.u64(..), progress, small_maps);
+        self.next = order(planners, self.rng.u64(..), progress, settings.small_maps);
         self.potential = self.now.potential();
+        self.rival = pick_rival(settings.rival, &mut self.rng);
     }
+}
+
+fn pick_rival(share: f32, rng: &mut Rng) -> Option<(usize, Strategy)> {
+    // A run without rivals keeps its stream of random numbers.
+    (share > 0.0 && rng.f32() < share).then(|| (rng.usize(0..2), Strategy::default()))
 }
 
 fn order(planners: &ThreadPool, seed: u64, progress: f32, small_maps: f32) -> Receiver<Start> {
@@ -296,6 +319,8 @@ struct Decision {
     /// The shaped reward of the tick and the reward of its result.
     rewards: [f32; 2],
     is_last: bool,
+    /// Whether the policy made it.
+    is_own: bool,
     advantage: f32,
     value_target: f32,
     win_target: f32,
@@ -303,6 +328,8 @@ struct Decision {
 
 #[derive(Default, Clone, Copy)]
 struct Tally {
+    /// Games against the rival, and how many of them the policy won.
+    rival: [usize; 2],
     decided: usize,
     open: usize,
     ticks: u64,
@@ -571,7 +598,7 @@ pub fn train(
     let begin = state.round as f32 / state.rounds as f32;
     let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
     let mut tables: Vec<Table> = (rngs.into_par_iter())
-        .map(|rng| Table::new(&planners, begin, settings.small_maps, rng))
+        .map(|rng| Table::new(&planners, begin, settings, rng))
         .collect();
     let mut team = Team::on(&cores);
     play(
@@ -729,7 +756,8 @@ pub fn train(
         let games = |tier: Tier| {
             let one = rollout.tally[tier as usize];
             let ticks = one.ticks.checked_div(one.decided as u64).unwrap_or(0);
-            json!({"decided": one.decided, "open": one.open, "ticks": ticks})
+            json!({"decided": one.decided, "open": one.open, "ticks": ticks,
+                "rival_games": one.rival[0], "rival_beaten": one.rival[1]})
         };
         stream.device().end_round();
         let learned = clock.elapsed().as_secs_f32() - played;
@@ -908,6 +936,10 @@ impl Rollout {
             self.games.push(*game);
         }
         let one = &mut self.tally[finish.tier as usize];
+        if let Some(is_won) = finish.beat_rival {
+            one.rival[0] += 1;
+            one.rival[1] += usize::from(is_won);
+        }
         if finish.is_decided {
             one.decided += 1;
             one.ticks += u64::from(finish.ticks);
@@ -918,6 +950,8 @@ impl Rollout {
 }
 
 struct Finish {
+    /// Whether the policy beat the rival, if it played one.
+    beat_rival: Option<bool>,
     record: Option<Box<GameRecord>>,
     tier: Tier,
     is_decided: bool,
@@ -941,7 +975,7 @@ fn play_table(
         let seat = &now.seats[player];
         let outputs = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
         let actions = seat.actions();
-        let chances = move_chances(outputs, &actions, settings);
+        let chances = move_chances(outputs, &actions, settings.sharpness);
         let mut rest = table.rng.f32();
         let choice = chances
             .iter()
@@ -951,6 +985,17 @@ fn play_table(
             })
             .unwrap_or(actions.len() - 1);
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
+        let mut is_own = true;
+        if let Some((rival, strategy)) = &mut table.rival
+            && *rival == player
+        {
+            is_own = false;
+            let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
+            let view = now.game.view(player, false);
+            let thoughts = Thoughts::read(&seat.observer, &numbers);
+            chosen[player] =
+                tactical_move(&view).or_else(|| strategy.choose(&view, &seat.observer, &thoughts));
+        }
         if let Some(log) = &mut now.log {
             log.choose(now.game.turn(), player, chosen[player], actions.len());
         }
@@ -962,6 +1007,7 @@ fn play_table(
             win: 2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
             rewards: [0.0; 2],
             is_last: false,
+            is_own,
             advantage: 0.0,
             value_target: 0.0,
             win_target: 0.0,
@@ -988,6 +1034,7 @@ fn play_table(
         decision.is_last = is_last;
     }
     let finish = is_last.then(|| Finish {
+        beat_rival: (table.rival.as_ref()).map(|&(rival, _)| winner == Some(1 - rival)),
         record: now
             .log
             .take()
@@ -997,7 +1044,7 @@ fn play_table(
         ticks,
     });
     if is_last {
-        table.restart(planners, progress, settings.small_maps);
+        table.restart(planners, progress, settings);
     } else {
         for seat in &mut now.seats {
             seat.update(&now.game);
@@ -1006,11 +1053,11 @@ fn play_table(
     (decisions, finish)
 }
 
-fn mean_output(outputs: &[Bf16], indices: impl Iterator<Item = usize>) -> f32 {
+pub fn mean_output(outputs: &[Bf16], indices: impl Iterator<Item = usize>) -> f32 {
     indices.map(|i| f32::from(outputs[i])).sum::<f32>() * Answer::SHARE
 }
 
-fn move_chances(outputs: &[Bf16], actions: &[u16], settings: Settings) -> Vec<f32> {
+pub fn move_chances(outputs: &[Bf16], actions: &[u16], sharpness: f32) -> Vec<f32> {
     let logits = actions
         .iter()
         .map(|&action| {
@@ -1022,7 +1069,7 @@ fn move_chances(outputs: &[Bf16], actions: &[u16], settings: Settings) -> Vec<f3
             }
         })
         .collect();
-    probabilities(logits, settings.sharpness)
+    probabilities(logits, sharpness)
 }
 
 fn probabilities(mut logits: Vec<f32>, sharpness: f32) -> Vec<f32> {
@@ -1073,7 +1120,14 @@ fn training_pools(
         pools[chip_of(index)].push(u32::try_from(index).expect("a round fits in u32"));
     }
     if percent < 100 {
-        let magnitude = |i: u32| ((decisions[i as usize].advantage - mean) / deviation).abs();
+        let magnitude = |i: u32| {
+            let decision = &decisions[i as usize];
+            if decision.is_own {
+                ((decision.advantage - mean) / deviation).abs()
+            } else {
+                -1.0
+            }
+        };
         for pool in &mut pools {
             let keep = pool.len() / (100 / percent);
             pool.select_nth_unstable_by(keep, |&i, &j| {
@@ -1099,11 +1153,10 @@ fn batches_of(pools: &mut [Vec<u32>; CHIPS], rng: &mut Rng) -> Vec<u32> {
 }
 
 fn spread(decisions: &[Decision]) -> (f32, f32) {
-    let count = decisions.len().max(1) as f32;
-    let mean = decisions.iter().map(|one| one.advantage).sum::<f32>() / count;
-    let square = (decisions.iter())
-        .map(|one| (one.advantage - mean).powi(2))
-        .sum::<f32>();
+    let own = || decisions.iter().filter(|one| one.is_own);
+    let count = own().count().max(1) as f32;
+    let mean = own().map(|one| one.advantage).sum::<f32>() / count;
+    let square = own().map(|one| (one.advantage - mean).powi(2)).sum::<f32>();
     (mean, (square / count).sqrt().max(1e-6))
 }
 
@@ -1245,6 +1298,7 @@ mod tests {
             win: value,
             rewards: [reward; 2],
             is_last,
+            is_own: true,
             advantage: 0.0,
             value_target: 0.0,
             win_target: 0.0,
@@ -1262,7 +1316,7 @@ mod tests {
         let actions: Vec<u16> = (0..=u16::try_from(PASS).unwrap()).collect();
         let settings = Settings::default();
         assert_eq!(
-            move_chances(&outputs, &actions, settings),
+            move_chances(&outputs, &actions, settings.sharpness),
             probabilities(logits(answer, &actions), settings.sharpness)
         );
         assert_eq!(
