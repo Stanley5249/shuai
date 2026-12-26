@@ -4,8 +4,9 @@
 //! just arena networks/a.safetensors networks/b.safetensors [games]
 //! ```
 //!
-//! Use `raw:`, `planned:`, `search:`, `hybrid:`, or unprefixed (standard) before either weight path.
+//! Use `raw:`, `planned:`, `latent:`, `search:`, `hybrid:`, or unprefixed (standard) before either weight path.
 //! Styles of the strategy use brackets too: `standard[patience=2,watch=12]:path`.
+//! The latent search takes `latent[sims=64,width=16,depth=16,scale=0.1,replies=likely]:path`.
 //! Search options use bracket syntax: `search[sims=64,batch=16,cpuct=1.35,static=0.25]:path`.
 //!
 //! Optional flags:
@@ -26,7 +27,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Instant, SystemTime};
 
-use shuai_net::{Evaluator, INPUTS, Network, OUTPUTS, SearchConfig, Shape, Shuai, Style, TOKENS};
+use shuai_net::{
+    Evaluator, INPUTS, LatentConfig, Network, OUTPUTS, Replies, SearchConfig, Shape, Shuai, Style,
+    TOKENS,
+};
 use shuai_sim::prelude::*;
 
 const LAB: &str = "http://127.0.0.1:8080";
@@ -143,6 +147,7 @@ struct Entry {
     network: Arc<Network>,
     build: BotBuilder,
     config: SearchConfig,
+    latent: LatentConfig,
     style: Style,
 }
 
@@ -1743,6 +1748,7 @@ fn verify_fast_kernel(
 fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
     let mut config = SearchConfig::default();
     let mut style = Style::default();
+    let mut latent = LatentConfig::default();
     let (build, path): (BotBuilder, &str) = match spec.split_once(':') {
         Some((prefix, path)) => {
             let (mode_str, opts) = match prefix.split_once('[') {
@@ -1755,7 +1761,22 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
                         .split_once('=')
                         .ok_or_else(|| format!("bad search option: {item}"))?;
                     match k {
-                        "sims" => config.simulations = v.parse()?,
+                        "sims" => {
+                            config.simulations = v.parse()?;
+                            latent.simulations = config.simulations;
+                        }
+                        "width" => latent.width = v.parse()?,
+                        "depth" => latent.depth = v.parse()?,
+                        "scale" => latent.scale = v.parse()?,
+                        "visits" => latent.visits = v.parse()?,
+                        "replies" => {
+                            latent.replies = match v {
+                                "unknown" => Replies::Unknown,
+                                "likely" => Replies::Likely,
+                                "harmful" => Replies::Harmful,
+                                _ => return Err(format!("unknown replies: {v}").into()),
+                            }
+                        }
                         "batch" => config.batch_size = v.parse::<usize>()?.max(1),
                         "cpuct" => config.c_puct = v.parse()?,
                         "static" => {
@@ -1777,6 +1798,7 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
                 "planned" => (Shuai::planned, path),
                 "search" => (Shuai::search, path),
                 "hybrid" => (Shuai::hybrid, path),
+                "latent" => (Shuai::latent, path),
                 "standard" => (Shuai::new, path),
                 _ => (Shuai::new, spec),
             }
@@ -1788,6 +1810,7 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
         network: Arc::new(Network::decode(&std::fs::read(path)?)?),
         build,
         config,
+        latent,
         style,
     })
 }
@@ -1814,6 +1837,7 @@ fn play_one(
         let entry = &entries[index];
         (entry.build)(Arc::clone(&entry.network))
             .with_search_config(entry.config)
+            .with_latent_config(entry.latent)
             .with_style(entry.style)
             .with_evaluator(Arc::clone(&evals[index]))
     });

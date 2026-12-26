@@ -3,8 +3,8 @@ use std::sync::Arc;
 use shuai_sim::prelude::{Attack, Bot, Roster, View};
 
 use crate::{
-    Answer, CELLS, Evaluator, Frame, INPUTS, Network, OUTPUTS, Observer, OpeningPlan, OpeningStep,
-    SearchConfig, strategy, tactical_move,
+    Answer, CELLS, Evaluator, Findings, Frame, INPUTS, LatentConfig, Network, OUTPUTS, Observer,
+    OpeningPlan, OpeningStep, PASS, SearchConfig, TOKENS, search_latent, strategy, tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by optional opening planning, exact
@@ -20,6 +20,8 @@ pub struct Shuai {
     planned_opening: bool,
     strategy: strategy::Strategy,
     search_config: SearchConfig,
+    latent_config: LatentConfig,
+    findings: Option<Findings>,
     mode: Mode,
 }
 
@@ -39,11 +41,15 @@ enum Mode {
     Planned,
     Search,
     Hybrid,
+    Latent,
 }
 
 impl Mode {
     fn plans_opening(self) -> bool {
-        matches!(self, Self::Standard | Self::Planned | Self::Hybrid)
+        matches!(
+            self,
+            Self::Standard | Self::Planned | Self::Hybrid | Self::Latent
+        )
     }
 }
 
@@ -106,6 +112,8 @@ impl Shuai {
             planned_opening: false,
             strategy: strategy::Strategy::default(),
             search_config: SearchConfig::default(),
+            latent_config: LatentConfig::default(),
+            findings: None,
             mode: Mode::Standard,
         }
     }
@@ -172,6 +180,28 @@ impl Shuai {
             mode: Mode::Hybrid,
             ..Self::new(network)
         }
+    }
+
+    /// Plays like [`Self::planned`], but searches in the latent space of a network with dynamics.
+    #[must_use]
+    pub fn latent(network: Arc<Network>) -> Self {
+        Self {
+            mode: Mode::Latent,
+            ..Self::new(network)
+        }
+    }
+
+    /// Sets how [`Self::latent`] searches.
+    #[must_use]
+    pub fn with_latent_config(mut self, config: LatentConfig) -> Self {
+        self.latent_config = config;
+        self
+    }
+
+    /// Returns what the latent search of the last decision found, if there was one.
+    #[must_use]
+    pub fn findings(&self) -> Option<&Findings> {
+        self.findings.as_ref()
     }
 
     /// Offers a network as the bot `shuai`.
@@ -369,7 +399,34 @@ impl Shuai {
         }
     }
 
+    fn imagine(&mut self, view: &View, should_stop: &dyn Fn() -> bool) -> Option<Attack> {
+        let observer = self.observer.as_ref()?;
+        let frame = observer.frame();
+        if !frame.is_fast_board() {
+            return self.evaluate(view)?.1.moves.first()?.0;
+        }
+        let mut inputs = vec![0.0; TOKENS * INPUTS];
+        observer.encode(&mut inputs);
+        let (rows, columns) = frame.token_grid();
+        let latent = self.network.represent(&inputs, 1, rows, columns);
+        let outputs = self.network.answers(&latent);
+        let actions: Vec<usize> = observer.actions().chain([PASS]).collect();
+        let found = search_latent(
+            &self.network,
+            latent,
+            &outputs,
+            &actions,
+            view.turn,
+            self.latent_config,
+            should_stop,
+        );
+        let attack = frame.attack(found.actions.first()?.action);
+        self.findings = Some(found);
+        attack
+    }
+
     fn choose(&mut self, view: &View, should_stop: &dyn Fn() -> bool) -> Option<Attack> {
+        self.findings = None;
         self.observe(view);
         let observer = self.observer.as_ref()?;
         if self.mode.plans_opening() {
@@ -394,6 +451,9 @@ impl Shuai {
                     }
                 }
             }
+        }
+        if self.mode == Mode::Latent {
+            return self.imagine(view, should_stop);
         }
         let (outputs, thoughts) = self.evaluate(view)?;
         if matches!(self.mode, Mode::Search | Mode::Hybrid) {
