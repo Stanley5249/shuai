@@ -727,8 +727,9 @@ struct ReplayScratch {
     owner: Vec<i8>,
     army: Vec<i32>,
     is_city: Vec<bool>,
-    known_city_enemy: [Vec<bool>; 2],
+    known_city_owner: [Vec<i8>; 2],
     cities: Vec<usize>,
+    last_inferred_cities: [f32; 2],
 }
 
 #[expect(
@@ -823,10 +824,11 @@ fn replay_one(game: &GameMeta, metrics: &mut Metrics, scratch: &mut ReplayScratc
         scratch.army[g] = 1;
     }
     let city_count = scratch.cities.len();
-    for known in &mut scratch.known_city_enemy {
+    for known in &mut scratch.known_city_owner {
         known.clear();
-        known.resize(city_count, false);
+        known.resize(city_count, -1);
     }
+    scratch.last_inferred_cities = [0.0, 0.0];
 
     // Track exact movement pathologies and Verus opening detection directly on game.moves.
     let open_moves_p0 = game
@@ -1088,7 +1090,7 @@ fn replay_one(game: &GameMeta, metrics: &mut Metrics, scratch: &mut ReplayScratc
                 let opp_i8 = i8::try_from(opp).expect("2 players");
                 let src = usize::from(order.source);
                 let dst = usize::from(order.target);
-                if scratch.owner[src] != p_i8 || scratch.army[src] < 2 {
+                if scratch.owner[src] != p_i8 || scratch.army[src] < 2 || scratch.owner[dst] == -2 {
                     continue;
                 }
                 let moving = if order.half {
@@ -1251,25 +1253,31 @@ fn replay_one(game: &GameMeta, metrics: &mut Metrics, scratch: &mut ReplayScratc
                 }
             }
         }
-        // Lower-bound by cities visible or remembered under opponent control.
+        // Lower-bound by cities visible or remembered under opponent control (matches observer.rs).
         for (ci, &c) in scratch.cities.iter().enumerate() {
             let own = scratch.owner[c];
             for p in 0..2 {
                 let p_i8 = i8::try_from(p).expect("2 players");
                 let opp_i8 = i8::try_from(1 - p).expect("2 players");
                 if is_visible_to(c, width, height, p_i8, &scratch.owner) {
-                    scratch.known_city_enemy[p][ci] = own == opp_i8;
-                } else if scratch.known_city_enemy[p][ci] {
-                    // Stays remembered as enemy while fogged.
+                    scratch.known_city_owner[p][ci] = own;
+                } else if scratch.known_city_owner[p][ci] == p_i8 {
+                    // Own land is never fogged, so losing visibility means the opponent took it.
+                    scratch.known_city_owner[p][ci] = opp_i8;
                 }
             }
         }
         for p in 0..2 {
-            let vis_enemy = scratch.known_city_enemy[p].iter().filter(|&&b| b).count() as f32;
+            let opp_i8 = i8::try_from(1 - p).expect("2 players");
+            let vis_enemy = scratch.known_city_owner[p]
+                .iter()
+                .filter(|&&o| o == opp_i8)
+                .count() as f32;
             if vis_enemy > inferred_cities[p] {
                 inferred_cities[p] = vis_enemy;
             }
         }
+        scratch.last_inferred_cities = inferred_cities;
         prev_army = total_army;
         prev_land = total_land;
 
@@ -1706,4 +1714,216 @@ fn main() -> Result<(), Box<dyn Error>> {
         print_single(&args.primary, &primary, elapsed_s);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shuai_net::{Frame, Observer};
+    use shuai_sim::prelude::{Attack, Game, Terrain, random_map};
+
+    fn meta_from_game(setup: Setup, game: &Game) -> GameMeta {
+        let scores = game.scores();
+        let mut players: [Option<PlayerRow>; 2] = [None, None];
+        for s in scores {
+            if s.player < 2 {
+                players[s.player] = Some(PlayerRow {
+                    contact: None,
+                    sighting: None,
+                    general_attack: None,
+                    final_army: s.army,
+                    final_land: s.land,
+                });
+            }
+        }
+        let moves = game
+            .moves()
+            .iter()
+            .map(|m| RawMove {
+                tick: m.turn,
+                player: u8::try_from(m.player).expect("2 players"),
+                source: u16::try_from(m.start).expect("tile fits u16"),
+                target: u16::try_from(m.end).expect("tile fits u16"),
+                half: m.half,
+            })
+            .collect();
+        GameMeta {
+            warmup_ticks: 0,
+            end_tick: game.turn(),
+            winner: game.winning_team().map(|t| usize::from(t - 1)),
+            setup: Some(setup),
+            moves,
+            players,
+        }
+    }
+
+    #[test]
+    fn replay_matches_game_and_observer_on_played_matches() {
+        let mut rng = fastrand::Rng::with_seed(2026);
+        for seed in 10_u64..14 {
+            let setup = random_map(&[1, 2], seed);
+            let mut game = Game::new(&setup).expect("valid map");
+            let mut observers = [
+                Observer::new(&game.view(0, false), Frame::new(setup.grid).expect("frame"))
+                    .expect("observer 0"),
+                Observer::new(&game.view(1, false), Frame::new(setup.grid).expect("frame"))
+                    .expect("observer 1"),
+            ];
+            let mut obs_inferred_end = [0.0_f32; 2];
+
+            for _ in 0..220 {
+                if game.winning_team().is_some() {
+                    break;
+                }
+                for (seat, obs) in observers.iter_mut().enumerate() {
+                    let view = game.view(seat, false);
+                    let me = Terrain::Player(u8::try_from(seat).expect("2 seats"));
+                    let mut choices = Vec::new();
+                    for tile in 0..view.grid.size() {
+                        if view.terrain[tile] == me && view.armies[tile] >= 2 {
+                            for nb in view.grid.neighbors(tile) {
+                                if view.terrain[nb] != Terrain::Mountain {
+                                    choices.push((tile, nb));
+                                }
+                            }
+                        }
+                    }
+                    if choices.is_empty() {
+                        obs.moved(None);
+                    } else {
+                        let pick = usize::try_from(
+                            rng.u32(..u32::try_from(choices.len()).expect("fits u32")),
+                        )
+                        .expect("fits usize");
+                        let (start, end) = choices[pick];
+                        let half = rng.u8(..5) == 0;
+                        let atk = Attack { start, end, half };
+                        game.push_attack(seat, atk, i64::from(game.turn()));
+                        obs.moved(Some(atk));
+                    }
+                }
+                game.tick();
+                if game.winning_team().is_none() {
+                    for (seat, obs) in observers.iter_mut().enumerate() {
+                        let v = game.view(seat, false);
+                        obs.update(&v);
+                        obs_inferred_end[seat] = obs.inferred_enemy_cities();
+                    }
+                }
+            }
+
+            let meta = meta_from_game(setup.clone(), &game);
+            let mut metrics = Metrics::default();
+            let mut scratch = ReplayScratch::default();
+            replay_one(&meta, &mut metrics, &mut scratch);
+
+            assert_eq!(metrics.sim_mismatches, 0, "seed {seed} mismatch");
+            let full = game.view(0, true);
+            for tile in 0..full.grid.size() {
+                let expected_owner = match full.terrain[tile] {
+                    Terrain::Player(p) => i8::try_from(p).expect("fits i8"),
+                    Terrain::Mountain => -2,
+                    _ => -1,
+                };
+                assert_eq!(
+                    scratch.owner[tile], expected_owner,
+                    "seed {seed} tile {tile} owner mismatch"
+                );
+                assert_eq!(
+                    scratch.army[tile], full.armies[tile],
+                    "seed {seed} tile {tile} army mismatch"
+                );
+            }
+            if game.winning_team().is_none() {
+                for seat in 0..2 {
+                    assert!(
+                        (scratch.last_inferred_cities[seat] - obs_inferred_end[seat]).abs() < 1e-5,
+                        "seed {seed} seat {seat} inferred_cities: replay={} obs={}",
+                        scratch.last_inferred_cities[seat],
+                        obs_inferred_end[seat]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replay_matches_game_on_mutual_general_capture_swap_land() {
+        // 2x3 grid: A at 0, B at 1, extra land below so mutual capture halves & swaps everything.
+        let setup: Setup = "A B .\n. . .".parse().expect("valid setup");
+        let mut game = Game::new(&setup).expect("valid game");
+
+        // Grow armies on both generals for 10 ticks, then claim an adjacent tile each, then grow.
+        for _ in 0..10 {
+            game.tick();
+        }
+        game.push_attack(
+            0,
+            Attack {
+                start: 0,
+                end: 3,
+                half: true,
+            },
+            0,
+        );
+        game.push_attack(
+            1,
+            Attack {
+                start: 1,
+                end: 4,
+                half: true,
+            },
+            0,
+        );
+        game.tick();
+        for _ in 0..10 {
+            game.tick();
+        }
+
+        // Both generals now have > 4 armies and attack each other's general simultaneously.
+        game.push_attack(
+            0,
+            Attack {
+                start: 0,
+                end: 1,
+                half: false,
+            },
+            1,
+        );
+        game.push_attack(
+            1,
+            Attack {
+                start: 1,
+                end: 0,
+                half: false,
+            },
+            1,
+        );
+        game.tick();
+        // Run a few more ticks after swap to verify general positions and growth stayed aligned.
+        for _ in 0..6 {
+            game.tick();
+        }
+        assert!(
+            game.winning_team().is_none(),
+            "mutual capture keeps playing"
+        );
+
+        let meta = meta_from_game(setup, &game);
+        let mut metrics = Metrics::default();
+        let mut scratch = ReplayScratch::default();
+        replay_one(&meta, &mut metrics, &mut scratch);
+
+        assert_eq!(metrics.sim_mismatches, 0);
+        let full = game.view(0, true);
+        for tile in 0..full.grid.size() {
+            let expected_owner = match full.terrain[tile] {
+                Terrain::Player(p) => i8::try_from(p).expect("fits i8"),
+                Terrain::Mountain => -2,
+                _ => -1,
+            };
+            assert_eq!(scratch.owner[tile], expected_owner, "tile {tile} owner");
+            assert_eq!(scratch.army[tile], full.armies[tile], "tile {tile} army");
+        }
+    }
 }

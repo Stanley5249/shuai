@@ -148,16 +148,35 @@ struct Completion {
     notified: std::sync::atomic::AtomicBool,
     lock: Mutex<()>,
     cv: Condvar,
+    panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
 }
 
 impl Completion {
     fn new(count: usize) -> Self {
         Self {
             remaining: AtomicUsize::new(count),
-            notified: std::sync::atomic::AtomicBool::new(false),
+            notified: std::sync::atomic::AtomicBool::new(count == 0),
             lock: Mutex::new(()),
             cv: Condvar::new(),
+            panic: Mutex::new(None),
         }
+    }
+
+    fn record_panic(&self, payload: Box<dyn std::any::Any + Send>) {
+        let mut slot = self
+            .panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(payload);
+        }
+    }
+
+    fn take_panic(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.panic
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     fn finish_one(&self) {
@@ -187,6 +206,23 @@ impl Completion {
         while !self.notified.load(Ordering::Acquire) {
             std::hint::spin_loop();
         }
+    }
+}
+
+struct WaitOnDrop<'a>(&'a Completion);
+
+impl Drop for WaitOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.wait();
+    }
+}
+
+struct FinishOnDrop(*const Completion);
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        // SAFETY: caller's `WaitOnDrop` keeps `*self.0` alive until `finish_one()` completes.
+        unsafe { (*self.0).finish_one() };
     }
 }
 
@@ -248,10 +284,15 @@ impl ForkPool {
                         q.tasks.pop_front()
                     };
                     if let Some(task) = task {
-                        // SAFETY: caller blocks on `done` until all chunks finish.
-                        unsafe {
-                            (task.func)(task.ctx, task.chunk);
-                            (*task.done).finish_one();
+                        // Ensure `finish_one` always executes and worker survives task panics.
+                        let _finish = FinishOnDrop(task.done);
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            // SAFETY: caller's `WaitOnDrop` blocks on `done` until all chunks end.
+                            unsafe { (task.func)(task.ctx, task.chunk) };
+                        }));
+                        if let Err(payload) = res {
+                            // SAFETY: `task.done` remains live until `_finish` drops below.
+                            unsafe { (*task.done).record_panic(payload) };
                         }
                     }
                 }
@@ -314,22 +355,26 @@ impl ForkPool {
                 cv.notify_all();
             }
         }
-        // Run chunk 0 on the calling thread while helpers run chunks 1..split.
+        // Always wait for all helpers before unwinding `ctx` and `done` off the stack.
+        let wait_guard = WaitOnDrop(&done);
         f(0, split);
-        done.wait();
-    }
-
-    fn shutdown(&self) {
-        let (lock, cv) = &*self.queue;
-        let mut q = lock.lock().expect("fork queue not poisoned");
-        q.shutdown = true;
-        cv.notify_all();
+        drop(wait_guard);
+        if let Some(payload) = done.take_panic() {
+            std::panic::resume_unwind(payload);
+        }
     }
 }
 
 impl Drop for ForkPool {
     fn drop(&mut self) {
-        self.shutdown();
+        {
+            let (lock, cv) = &*self.queue;
+            let mut q = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.shutdown = true;
+            cv.notify_all();
+        }
         for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
@@ -505,8 +550,14 @@ impl FastCpuEvaluator {
         #[cfg(target_arch = "x86_64")]
         let use_avx2 = std::is_x86_feature_detected!("avx2")
             && std::is_x86_feature_detected!("fma")
+            && INPUTS > 0
+            && OUTPUTS.is_multiple_of(16)
+            && shape.width > 0
+            && shape.hidden > 0
+            && shape.heads > 0
             && shape.width.is_multiple_of(16)
             && shape.hidden.is_multiple_of(16)
+            && shape.width.is_multiple_of(shape.heads)
             && (shape.width / shape.heads).is_multiple_of(8);
         #[cfg(not(target_arch = "x86_64"))]
         let use_avx2 = false;
@@ -524,6 +575,10 @@ impl FastCpuEvaluator {
     }
 
     fn forward_fast_batch(&self, inputs: &[f32], count: usize) -> Vec<f32> {
+        assert_eq!(inputs.len(), count * TOKENS * INPUTS);
+        if count == 0 {
+            return Vec::new();
+        }
         #[cfg(target_arch = "x86_64")]
         if self.use_avx2 {
             // When evaluating multiple boards (e.g. PUCT batch=8..16) and idle cores are
@@ -810,6 +865,7 @@ fn ensure_len(buf: &mut Vec<f32>, len: usize) {
 unsafe fn add_place_avx2(x: &mut [f32], place: &[f32], count: usize) {
     use std::arch::x86_64::{_mm256_add_ps, _mm256_loadu_ps, _mm256_storeu_ps};
     let board_len = place.len();
+    assert_eq!(x.len(), count * board_len);
     for b in 0..count {
         let dst = &mut x[b * board_len..(b + 1) * board_len];
         let mut i = 0;
@@ -843,6 +899,7 @@ unsafe fn rmsnorm_avx2_range(
         _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps,
         _mm256_setzero_ps, _mm256_storeu_ps,
     };
+    assert!(row_end * width <= src.len());
     let inv_width = 1.0 / width as f32;
     for row in row_start..row_end {
         let base = row * width;
@@ -914,9 +971,10 @@ unsafe fn gemm_packed_avx2_panels(
 
     let k_total = right.rows;
     let n_total = right.cols;
-    debug_assert_eq!(left.len(), rows * k_total);
-    debug_assert_eq!(c_len, rows * n_total);
-    debug_assert!(n_total.is_multiple_of(16));
+    assert_eq!(left.len(), rows * k_total);
+    assert_eq!(c_len, rows * n_total);
+    assert!(n_total.is_multiple_of(16));
+    assert!(panel_end <= right.n_panels);
 
     let a_ptr = left.as_ptr();
     let b_base = right.as_f32_ptr();
@@ -1180,9 +1238,10 @@ unsafe fn exp_ps_avx2(x: std::arch::x86_64::__m256) -> std::arch::x86_64::__m256
         _mm256_cvtps_epi32, _mm256_fmadd_ps, _mm256_fnmadd_ps, _mm256_max_ps, _mm256_min_ps,
         _mm256_mul_ps, _mm256_round_ps, _mm256_set1_epi32, _mm256_set1_ps, _mm256_slli_epi32,
     };
+    // Put `x` as the second operand of min/max so NaN propagates as NaN on x86 SSE/AVX.
     let clamped = _mm256_max_ps(
-        _mm256_min_ps(x, _mm256_set1_ps(88.0)),
         _mm256_set1_ps(-88.0),
+        _mm256_min_ps(_mm256_set1_ps(88.0), x),
     );
     let log2e = _mm256_set1_ps(std::f32::consts::LOG2_E);
     let ln2_hi = _mm256_set1_ps(0.693_359_4);
@@ -1234,11 +1293,14 @@ unsafe fn attend_batch_avx2_tasks(
         _mm256_set1_ps, _mm256_setzero_ps, _mm256_storeu_ps, _mm256_sub_ps,
     };
 
+    assert!(heads > 0 && width.is_multiple_of(heads));
     let depth = width / heads;
+    assert!(depth > 0 && depth.is_multiple_of(8));
     let scale = 1.0 / (depth as f32).sqrt();
     let stride = 3 * width;
     let mixed_board = tokens * stride;
     let att_board = tokens * width;
+    assert!(task_end * mixed_board <= mixed.len() * heads);
     let zero = _mm256_setzero_ps();
 
     HEAD_SCRATCH.with_borrow_mut(|hs| {
@@ -1273,7 +1335,7 @@ unsafe fn attend_batch_avx2_tasks(
             for i in 0..tokens {
                 let qi = unsafe { qp.add(i * depth) };
                 let score_row = &mut scores[i * tokens..(i + 1) * tokens];
-                let mut most = f32::MIN;
+                let mut most = f32::NEG_INFINITY;
                 if depth == 32 {
                     let q0 = unsafe { _mm256_loadu_ps(qi) };
                     let q1 = unsafe { _mm256_loadu_ps(qi.add(8)) };
@@ -1798,5 +1860,161 @@ fn play_one(
         winner,
         turns: game.turn(),
         stats,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn exp_ps_avx2_accuracy_and_nan_propagation() {
+        if !std::is_x86_feature_detected!("avx2") || !std::is_x86_feature_detected!("fma") {
+            return;
+        }
+        let mut xs = Vec::new();
+        for i in 0..=1200 {
+            xs.push(-0.1 * f32::from(u16::try_from(i).expect("fits")));
+        }
+        while !xs.len().is_multiple_of(8) {
+            xs.push(0.0);
+        }
+        let mut max_abs = 0.0_f32;
+        let mut max_rel = 0.0_f32;
+        for chunk in xs.as_chunks::<8>().0 {
+            let mut out = [0.0_f32; 8];
+            // SAFETY: checked `avx2` + `fma` above.
+            unsafe {
+                let v = std::arch::x86_64::_mm256_loadu_ps(chunk.as_ptr());
+                let e = exp_ps_avx2(v);
+                std::arch::x86_64::_mm256_storeu_ps(out.as_mut_ptr(), e);
+            }
+            for (&x, &got) in chunk.iter().zip(&out) {
+                let expected = x.exp();
+                let abs = (got - expected).abs();
+                max_abs = max_abs.max(abs);
+                if expected > 1e-30 {
+                    max_rel = max_rel.max(abs / expected);
+                }
+            }
+        }
+        assert!(max_abs < 1e-6, "exp_ps_avx2 max_abs={max_abs}");
+        assert!(max_rel < 2e-6, "exp_ps_avx2 max_rel={max_rel}");
+
+        // Verify NaN is never masked into a finite value.
+        let nan_in = [f32::NAN, -1.0, 0.0, -50.0, f32::NAN, -88.0, -100.0, 0.0];
+        let mut nan_out = [0.0_f32; 8];
+        // SAFETY: checked `avx2` + `fma` above.
+        unsafe {
+            let v = std::arch::x86_64::_mm256_loadu_ps(nan_in.as_ptr());
+            let e = exp_ps_avx2(v);
+            std::arch::x86_64::_mm256_storeu_ps(nan_out.as_mut_ptr(), e);
+        }
+        assert!(nan_out[0].is_nan());
+        assert!(nan_out[4].is_nan());
+        assert!((nan_out[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fast_cpu_matches_reference_across_shapes_and_batches() {
+        let active = Arc::new(AtomicUsize::new(1));
+        let pool = ForkPool::start(4, active);
+        let shapes = [
+            // depth == 32 fast path
+            Shape {
+                width: 64,
+                layers: 2,
+                heads: 2,
+                hidden: 192,
+            },
+            // depth == 16 general AVX2 path
+            Shape {
+                width: 48,
+                layers: 2,
+                heads: 3,
+                hidden: 96,
+            },
+            // non-multiple-of-16 fallback path
+            Shape {
+                width: 24,
+                layers: 1,
+                heads: 3,
+                hidden: 48,
+            },
+        ];
+
+        let mut rng = fastrand::Rng::with_seed(1337);
+        for shape in shapes {
+            let net = Arc::new(Network::random(shape, &mut rng));
+            let single = FastCpuEvaluator::new(Arc::clone(&net), None);
+            let parallel = FastCpuEvaluator::new(Arc::clone(&net), Some(Arc::clone(&pool)));
+            if !shape.width.is_multiple_of(16) {
+                assert!(!single.use_avx2);
+            }
+            assert_eq!(single.forward_batch(&[], 0), [] as [f32; 0]);
+            assert_eq!(parallel.forward_batch(&[], 0), [] as [f32; 0]);
+
+            for count in [1_usize, 4, 8] {
+                let inputs: Vec<f32> = (0..count * TOKENS * INPUTS)
+                    .map(|_| rng.f32() * 2.0 - 1.0)
+                    .collect();
+                let ref_out = net.forward_batch(&inputs, count);
+                let single_out = single.forward_batch(&inputs, count);
+                let parallel_out = parallel.forward_batch(&inputs, count);
+
+                let max_diff = ref_out
+                    .iter()
+                    .zip(&single_out)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f32, f32::max);
+                let par_diff = single_out
+                    .iter()
+                    .zip(&parallel_out)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f32, f32::max);
+                assert!(
+                    max_diff < 1e-4,
+                    "shape={shape:?} count={count} max_diff={max_diff}"
+                );
+                assert!(
+                    par_diff < 1e-6,
+                    "shape={shape:?} count={count} par_diff={par_diff}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fork_pool_survives_caller_and_worker_panics() {
+        let active = Arc::new(AtomicUsize::new(1));
+        let pool = ForkPool::start(4, active);
+
+        // 1. Caller panic on chunk 0 must still wait for all helpers before unwinding.
+        let completed = AtomicUsize::new(0);
+        let caller_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.parallel_chunks(4, |chunk, _| {
+                assert_ne!(chunk, 0, "simulated caller panic");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                completed.fetch_add(1, Ordering::Relaxed);
+            });
+        }));
+        assert!(caller_panic.is_err());
+        assert_eq!(completed.load(Ordering::Relaxed), 3);
+
+        // 2. Worker panic on chunk 2 must not deadlock and must propagate to caller.
+        let worker_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.parallel_chunks(4, |chunk, _| {
+                assert_ne!(chunk, 2, "simulated worker panic");
+            });
+        }));
+        assert!(worker_panic.is_err());
+
+        // 3. Pool remains healthy and usable after both panics.
+        let sum = AtomicUsize::new(0);
+        pool.parallel_chunks(4, |chunk, _| {
+            sum.fetch_add(chunk + 1, Ordering::Relaxed);
+        });
+        assert_eq!(sum.load(Ordering::Relaxed), 10);
     }
 }

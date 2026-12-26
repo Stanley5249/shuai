@@ -33,7 +33,16 @@ const BOARD_OUTPUTS: usize = TOKENS * OUTPUTS;
 const LISTED_REPLAYS: usize = 10;
 
 type BotBuilder = fn(Arc<Network>) -> Shuai;
-type ReplyFlag = Arc<(Mutex<bool>, Condvar)>;
+type ReplySlot = Arc<(Mutex<ReplyState>, Condvar)>;
+
+static SHM_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReplyState {
+    Pending,
+    Done,
+    Failed(String),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PolicyMode {
@@ -177,7 +186,11 @@ impl TtProcess {
 
         let in_bytes = max_batch * BOARD_INPUTS * size_of::<f32>();
         let out_bytes = max_batch * BOARD_OUTPUTS * size_of::<f32>();
-        let shm_path = PathBuf::from(format!("/dev/shm/shuai-tt-arena-{}", std::process::id()));
+        let seq = SHM_SEQ.fetch_add(1, Ordering::Relaxed);
+        let shm_path = PathBuf::from(format!(
+            "/dev/shm/shuai-tt-arena-{}-{seq}",
+            std::process::id()
+        ));
         let map = share_mmap(&shm_path, in_bytes + out_bytes)?;
 
         let mut words = python_cmd.split_whitespace();
@@ -254,14 +267,28 @@ impl TtProcess {
             if self.replies.read_line(&mut line).into_diagnostic()? == 0 {
                 return Err(miette!("TT inference worker exited during 'load'"));
             }
-            if let Some(rest) = line.trim().strip_prefix("loaded ") {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("loaded ") {
                 return rest.parse::<usize>().into_diagnostic();
+            }
+            if trimmed.starts_with("error") {
+                return Err(miette!(
+                    "TT inference worker failed during 'load': {trimmed}"
+                ));
             }
         }
     }
 
     fn infer(&mut self, slot: usize, count: usize) -> Result<&[f32]> {
-        assert!((1..=self.max_batch).contains(&count));
+        if slot >= 2 {
+            return Err(miette!("invalid TT slot {slot}"));
+        }
+        if !(1..=self.max_batch).contains(&count) {
+            return Err(miette!(
+                "invalid TT batch count {count} (max_batch={})",
+                self.max_batch
+            ));
+        }
         let commands = self
             .commands
             .as_mut()
@@ -287,6 +314,10 @@ impl TtProcess {
             line.clear();
             if self.replies.read_line(&mut line).into_diagnostic()? == 0 {
                 return Err(miette!("TT inference worker exited before '{expected}'"));
+            }
+            let trimmed = line.trim();
+            if trimmed.starts_with("error") {
+                return Err(miette!("TT inference worker reported error: {trimmed}"));
             }
         }
         Ok(())
@@ -329,15 +360,35 @@ fn floats_mut(bytes: &mut [u8]) -> &mut [f32] {
     values
 }
 
+trait BatchWorker: Send {
+    fn max_batch(&self) -> usize;
+    fn input_slice_mut(&mut self) -> &mut [f32];
+    fn infer(&mut self, slot: usize, count: usize) -> Result<&[f32]>;
+}
+
+impl BatchWorker for TtProcess {
+    fn max_batch(&self) -> usize {
+        self.max_batch
+    }
+
+    fn input_slice_mut(&mut self) -> &mut [f32] {
+        Self::input_slice_mut(self)
+    }
+
+    fn infer(&mut self, slot: usize, count: usize) -> Result<&[f32]> {
+        Self::infer(self, slot, count)
+    }
+}
+
 struct TtRequest {
     inputs_ptr: *const f32,
     outputs_ptr: *mut f32,
     count: usize,
-    done: ReplyFlag,
+    done: ReplySlot,
 }
 
-// SAFETY: The submitting thread blocks on `done` until the dispatcher finishes reading
-// `inputs_ptr` and writing `outputs_ptr`, guaranteeing exclusive lifetime validity.
+// SAFETY: The submitting thread blocks on `done` until the dispatcher marks `Done` or `Failed`,
+// guaranteeing exclusive lifetime validity of `inputs_ptr` and `outputs_ptr` throughout.
 unsafe impl Send for TtRequest {}
 
 struct DispatchQueue {
@@ -345,6 +396,7 @@ struct DispatchQueue {
     boards: [usize; 2],
     waiting_games: usize,
     shutdown: bool,
+    failed: Option<String>,
 }
 
 #[derive(Default)]
@@ -356,35 +408,38 @@ struct TtTelemetry {
 
 struct DynamicTtHub {
     max_batch: usize,
-    active_games: Arc<AtomicUsize>,
     queue: Arc<(Mutex<DispatchQueue>, Condvar)>,
     telemetry: Arc<TtTelemetry>,
     dispatcher: Option<std::thread::JoinHandle<()>>,
 }
 
 impl DynamicTtHub {
-    fn start(proc: TtProcess, active_games: Arc<AtomicUsize>, linger_us: u64) -> Self {
-        let max_batch = proc.max_batch;
+    fn start<W: BatchWorker + 'static>(
+        worker: W,
+        active_games: Arc<AtomicUsize>,
+        linger_us: u64,
+    ) -> Self {
+        let max_batch = worker.max_batch();
         let queue = Arc::new((
             Mutex::new(DispatchQueue {
                 slots: [VecDeque::new(), VecDeque::new()],
                 boards: [0, 0],
                 waiting_games: 0,
                 shutdown: false,
+                failed: None,
             }),
             Condvar::new(),
         ));
         let telemetry = Arc::new(TtTelemetry::default());
         let q_clone = Arc::clone(&queue);
-        let active_clone = Arc::clone(&active_games);
+        let active_clone = active_games;
         let tel_clone = Arc::clone(&telemetry);
 
         let dispatcher = std::thread::spawn(move || {
-            dispatcher_loop(proc, &q_clone, &active_clone, &tel_clone, linger_us);
+            dispatcher_loop(worker, &q_clone, &active_clone, &tel_clone, linger_us);
         });
         Self {
             max_batch,
-            active_games,
             queue,
             telemetry,
             dispatcher: Some(dispatcher),
@@ -392,10 +447,10 @@ impl DynamicTtHub {
     }
 
     fn slot_evaluator(&self, slot: usize, fallback: Arc<Network>) -> Arc<dyn Evaluator> {
+        assert!(slot < 2, "TT hub supports slots 0 and 1, got {slot}");
         Arc::new(TtSlotEvaluator {
             slot,
             max_batch: self.max_batch,
-            active_games: Arc::clone(&self.active_games),
             queue: Arc::clone(&self.queue),
             fallback,
         })
@@ -418,7 +473,9 @@ impl DynamicTtHub {
     fn shutdown(&mut self) {
         {
             let (lock, cv) = &*self.queue;
-            let mut q = lock.lock().expect("dispatch queue not poisoned");
+            let mut q = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             q.shutdown = true;
             cv.notify_all();
         }
@@ -434,19 +491,82 @@ impl Drop for DynamicTtHub {
     }
 }
 
-fn dispatcher_loop(
-    mut proc: TtProcess,
+fn notify_reply(done: &ReplySlot, state: ReplyState) {
+    let (rlock, rcv) = &**done;
+    *rlock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
+    rcv.notify_one();
+}
+
+fn fail_all_pending(
+    queue: &Arc<(Mutex<DispatchQueue>, Condvar)>,
+    picked: &mut Vec<TtRequest>,
+    reason: &str,
+) {
+    let mut to_fail: Vec<TtRequest> = Vec::new();
+    to_fail.append(picked);
+    {
+        let (lock, cv) = &**queue;
+        let mut q = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.failed.is_none() {
+            q.failed = Some(reason.to_owned());
+        }
+        q.shutdown = true;
+        q.boards = [0, 0];
+        q.waiting_games = 0;
+        for slot in &mut q.slots {
+            to_fail.extend(slot.drain(..));
+        }
+        cv.notify_all();
+    }
+    for req in to_fail {
+        notify_reply(&req.done, ReplyState::Failed(reason.to_owned()));
+    }
+}
+
+struct FailOnUnwind<'a> {
+    queue: &'a Arc<(Mutex<DispatchQueue>, Condvar)>,
+    picked: Vec<TtRequest>,
+    armed: bool,
+}
+
+impl Drop for FailOnUnwind<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            fail_all_pending(
+                self.queue,
+                &mut self.picked,
+                "TT dispatcher thread panicked unexpectedly",
+            );
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single event loop owns linger coalescing, fair slot scheduling, and error propagation"
+)]
+fn dispatcher_loop<W: BatchWorker>(
+    mut worker: W,
     queue: &Arc<(Mutex<DispatchQueue>, Condvar)>,
     active_games: &Arc<AtomicUsize>,
     telemetry: &Arc<TtTelemetry>,
     linger_us: u64,
 ) {
-    let max_batch = proc.max_batch;
+    let max_batch = worker.max_batch();
     let linger = Duration::from_micros(linger_us);
-    let mut picked: Vec<TtRequest> = Vec::with_capacity(max_batch);
+    let mut guard = FailOnUnwind {
+        queue,
+        picked: Vec::with_capacity(max_batch),
+        armed: true,
+    };
+    let mut skipped = [0_u8; 2];
 
     loop {
-        picked.clear();
+        guard.picked.clear();
         let (slot, total_boards) = {
             let (lock, cv) = &**queue;
             let mut q = lock.lock().expect("dispatch queue not poisoned");
@@ -454,6 +574,7 @@ fn dispatcher_loop(
                 q = cv.wait(q).expect("dispatch queue not poisoned");
             }
             if q.boards[0] == 0 && q.boards[1] == 0 && q.shutdown {
+                guard.armed = false;
                 return;
             }
 
@@ -473,17 +594,32 @@ fn dispatcher_loop(
                     if rem.is_zero() {
                         break;
                     }
-                    let (guard, timeout) = cv
+                    let (wait_guard, timeout) = cv
                         .wait_timeout(q, rem)
                         .expect("dispatch queue not poisoned");
-                    q = guard;
+                    q = wait_guard;
                     if timeout.timed_out() {
                         break;
                     }
                 }
             }
 
-            let chosen_slot = usize::from(q.boards[1] > q.boards[0]);
+            // Pick the fuller slot, with a starvation cap so mixed workloads stay balanced.
+            let chosen_slot = if q.boards[0] > 0 && skipped[0] >= 2 {
+                0
+            } else if q.boards[1] > 0 && skipped[1] >= 2 {
+                1
+            } else {
+                usize::from(q.boards[1] > q.boards[0])
+            };
+            let other_slot = 1 - chosen_slot;
+            skipped[chosen_slot] = 0;
+            if q.boards[other_slot] > 0 {
+                skipped[other_slot] = skipped[other_slot].saturating_add(1);
+            } else {
+                skipped[other_slot] = 0;
+            }
+
             let mut acc = 0_usize;
             while let Some(front) = q.slots[chosen_slot].front() {
                 if acc > 0 && acc + front.count > max_batch {
@@ -493,7 +629,7 @@ fn dispatcher_loop(
                 q.boards[chosen_slot] -= req.count;
                 q.waiting_games = q.waiting_games.saturating_sub(1);
                 acc += req.count;
-                picked.push(req);
+                guard.picked.push(req);
                 if acc >= max_batch {
                     break;
                 }
@@ -503,19 +639,25 @@ fn dispatcher_loop(
 
         let t0 = Instant::now();
         {
-            let shm_in = proc.input_slice_mut();
+            let shm_in = worker.input_slice_mut();
             let mut offset = 0_usize;
-            for req in &picked {
+            for req in &guard.picked {
                 let len = req.count * BOARD_INPUTS;
-                // SAFETY: caller blocks on `req.done` until notified below.
+                // SAFETY: caller blocks on `req.done` until `Done` or `Failed` is signaled below.
                 let src = unsafe { std::slice::from_raw_parts(req.inputs_ptr, len) };
                 shm_in[offset..offset + len].copy_from_slice(src);
                 offset += len;
             }
         }
-        let outputs = proc
-            .infer(slot, total_boards)
-            .expect("TT inference worker remains alive during arena");
+        let outputs = match worker.infer(slot, total_boards) {
+            Ok(out) => out,
+            Err(err) => {
+                let reason = format!("TT inference worker failed: {err}");
+                fail_all_pending(queue, &mut guard.picked, &reason);
+                guard.armed = false;
+                return;
+            }
+        };
         let exec_ns = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
         telemetry.calls.fetch_add(1, Ordering::Relaxed);
         telemetry
@@ -524,15 +666,13 @@ fn dispatcher_loop(
         telemetry.exec_ns.fetch_add(exec_ns, Ordering::Relaxed);
 
         let mut offset = 0_usize;
-        for req in picked.drain(..) {
+        for req in guard.picked.drain(..) {
             let len = req.count * BOARD_OUTPUTS;
             // SAFETY: caller blocks on `req.done` until notified below, and owns `outputs_ptr`.
             let dst = unsafe { std::slice::from_raw_parts_mut(req.outputs_ptr, len) };
             dst.copy_from_slice(&outputs[offset..offset + len]);
             offset += len;
-            let (rlock, rcv) = &*req.done;
-            *rlock.lock().expect("reply lock not poisoned") = true;
-            rcv.notify_one();
+            notify_reply(&req.done, ReplyState::Done);
         }
     }
 }
@@ -540,7 +680,6 @@ fn dispatcher_loop(
 struct TtSlotEvaluator {
     slot: usize,
     max_batch: usize,
-    active_games: Arc<AtomicUsize>,
     queue: Arc<(Mutex<DispatchQueue>, Condvar)>,
     fallback: Arc<Network>,
 }
@@ -561,31 +700,58 @@ impl Evaluator for TtSlotEvaluator {
 
     fn forward_batch(&self, inputs: &[f32], count: usize) -> Vec<f32> {
         assert_eq!(inputs.len(), count * BOARD_INPUTS);
+        if count == 0 {
+            return Vec::new();
+        }
         let mut out = vec![0.0_f32; count * BOARD_OUTPUTS];
         let mut out_offset = 0_usize;
         for chunk in inputs.chunks(self.max_batch * BOARD_INPUTS) {
             let chunk_boards = chunk.len() / BOARD_INPUTS;
             let out_len = chunk_boards * BOARD_OUTPUTS;
-            let done: ReplyFlag = Arc::new((Mutex::new(false), Condvar::new()));
-            {
+            let done: ReplySlot = Arc::new((Mutex::new(ReplyState::Pending), Condvar::new()));
+            let early_error: Option<String> = {
                 let (lock, cv) = &*self.queue;
-                let mut q = lock.lock().expect("dispatch queue not poisoned");
-                q.boards[self.slot] += chunk_boards;
-                q.waiting_games += 1;
-                q.slots[self.slot].push_back(TtRequest {
-                    inputs_ptr: chunk.as_ptr(),
-                    outputs_ptr: out[out_offset..out_offset + out_len].as_mut_ptr(),
-                    count: chunk_boards,
-                    done: Arc::clone(&done),
-                });
-                let active = self.active_games.load(Ordering::Relaxed).max(1);
-                let _ = active;
-                cv.notify_one();
+                let mut q = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(reason) = &q.failed {
+                    Some(reason.clone())
+                } else if q.shutdown {
+                    Some("TT hub already shut down".to_owned())
+                } else {
+                    q.boards[self.slot] += chunk_boards;
+                    q.waiting_games += 1;
+                    q.slots[self.slot].push_back(TtRequest {
+                        inputs_ptr: chunk.as_ptr(),
+                        outputs_ptr: out[out_offset..out_offset + out_len].as_mut_ptr(),
+                        count: chunk_boards,
+                        done: Arc::clone(&done),
+                    });
+                    cv.notify_one();
+                    None
+                }
+            };
+            if let Some(reason) = early_error {
+                panic!("{reason}");
             }
-            let (rlock, rcv) = &*done;
-            let mut finished = rlock.lock().expect("reply lock not poisoned");
-            while !*finished {
-                finished = rcv.wait(finished).expect("reply lock not poisoned");
+            // Wait unconditionally until dispatcher finishes touching `chunk`/`out` pointers.
+            let failed_reason: Option<String> = {
+                let (rlock, rcv) = &*done;
+                let mut state = rlock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                while *state == ReplyState::Pending {
+                    state = rcv
+                        .wait(state)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                match &*state {
+                    ReplyState::Failed(reason) => Some(reason.clone()),
+                    ReplyState::Done | ReplyState::Pending => None,
+                }
+            };
+            if let Some(reason) = failed_reason {
+                panic!("{reason}");
             }
             out_offset += out_len;
         }
@@ -692,9 +858,11 @@ fn play_one(
             break;
         }
         for (seat, bot) in bots.iter_mut().enumerate() {
-            let view = game.view(seat, false);
-            if let Some(attack) = bot.decide_timed(&view) {
-                game.push_attack(seat, attack, i64::from(game.turn()));
+            if !game.is_dead(seat) {
+                let view = game.view(seat, false);
+                if let Some(attack) = bot.decide_timed(&view) {
+                    game.push_attack(seat, attack, i64::from(game.turn()));
+                }
             }
         }
         game.tick();
@@ -1062,4 +1230,163 @@ fn report_side(label: &str, s: &mut SideStats) {
     println!(
         "  {label}: land@50={land50:4.1} army@300={army300:5.1} cities@300={cities300:4.2} stack@300={conc300:4.1}% | turn mean={mean_ms:6.2}ms p50={p50_ms:6.2}ms p95={p95_ms:6.2}ms p99={p99_ms:6.2}ms ({n} turns)"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shuai_net::Shape;
+
+    enum FailureMode {
+        None,
+        ErrorOnCall(usize),
+        PanicOnCall(usize),
+    }
+
+    struct MockWorker {
+        max_batch: usize,
+        inputs: Vec<f32>,
+        outputs: Vec<f32>,
+        calls: usize,
+        failure: FailureMode,
+    }
+
+    impl MockWorker {
+        fn new(max_batch: usize, failure: FailureMode) -> Self {
+            Self {
+                max_batch,
+                inputs: vec![0.0; max_batch * BOARD_INPUTS],
+                outputs: vec![0.0; max_batch * BOARD_OUTPUTS],
+                calls: 0,
+                failure,
+            }
+        }
+    }
+
+    impl BatchWorker for MockWorker {
+        fn max_batch(&self) -> usize {
+            self.max_batch
+        }
+
+        fn input_slice_mut(&mut self) -> &mut [f32] {
+            &mut self.inputs
+        }
+
+        fn infer(&mut self, slot: usize, count: usize) -> Result<&[f32]> {
+            self.calls += 1;
+            match self.failure {
+                FailureMode::ErrorOnCall(n) if self.calls == n => {
+                    return Err(miette!("simulated worker error on call {n}"));
+                }
+                FailureMode::PanicOnCall(n) if self.calls == n => {
+                    panic!("simulated worker panic on call {n}");
+                }
+                _ => {}
+            }
+            #[expect(clippy::cast_precision_loss, reason = "slot is 0 or 1")]
+            let slot_bias = (slot + 1) as f32 * 100.0;
+            for b in 0..count {
+                let tag = self.inputs[b * BOARD_INPUTS];
+                let out_slice = &mut self.outputs[b * BOARD_OUTPUTS..(b + 1) * BOARD_OUTPUTS];
+                out_slice.fill(slot_bias + tag);
+            }
+            Ok(&self.outputs[..count * BOARD_OUTPUTS])
+        }
+    }
+
+    fn tiny_net() -> Arc<Network> {
+        let mut rng = fastrand::Rng::with_seed(7);
+        Arc::new(Network::random(
+            Shape {
+                width: 16,
+                layers: 1,
+                heads: 2,
+                hidden: 32,
+            },
+            &mut rng,
+        ))
+    }
+
+    #[test]
+    fn hub_coalesces_batches_and_routes_two_slots() {
+        let active = Arc::new(AtomicUsize::new(4));
+        let mut hub = DynamicTtHub::start(MockWorker::new(8, FailureMode::None), active, 500);
+        let fallback = tiny_net();
+        let ev0 = hub.slot_evaluator(0, Arc::clone(&fallback));
+        let ev1 = hub.slot_evaluator(1, fallback);
+
+        assert_eq!(ev0.forward_batch(&[], 0), [] as [f32; 0]);
+
+        std::thread::scope(|scope| {
+            for t in 0..4_usize {
+                let ev = if t % 2 == 0 {
+                    Arc::clone(&ev0)
+                } else {
+                    Arc::clone(&ev1)
+                };
+                let expected_bias = if t % 2 == 0 { 100.0_f32 } else { 200.0_f32 };
+                scope.spawn(move || {
+                    for iter in 0..10_usize {
+                        let count = 2;
+                        let mut inp = vec![0.0_f32; count * BOARD_INPUTS];
+                        #[expect(clippy::cast_precision_loss, reason = "small test counters")]
+                        let tag0 = (t * 100 + iter * 2) as f32;
+                        #[expect(clippy::cast_precision_loss, reason = "small test counters")]
+                        let tag1 = (t * 100 + iter * 2 + 1) as f32;
+                        inp[0] = tag0;
+                        inp[BOARD_INPUTS] = tag1;
+                        let out = ev.forward_batch(&inp, count);
+                        assert_eq!(out.len(), count * BOARD_OUTPUTS);
+                        assert!((out[0] - (expected_bias + tag0)).abs() < 1e-6);
+                        assert!((out[BOARD_OUTPUTS] - (expected_bias + tag1)).abs() < 1e-6);
+                    }
+                });
+            }
+        });
+
+        let (calls, boards, _) = hub.snapshot_telemetry();
+        assert_eq!(boards, 4 * 10 * 2);
+        assert!(calls > 0 && calls <= boards);
+        hub.shutdown();
+    }
+
+    #[test]
+    fn hub_propagates_worker_error_without_deadlock() {
+        let active = Arc::new(AtomicUsize::new(2));
+        let mut hub =
+            DynamicTtHub::start(MockWorker::new(4, FailureMode::ErrorOnCall(2)), active, 0);
+        let ev = hub.slot_evaluator(0, tiny_net());
+
+        // First call succeeds.
+        let inp = vec![3.0_f32; BOARD_INPUTS];
+        let out = ev.forward(&inp);
+        assert!((out[0] - 103.0).abs() < 1e-6);
+
+        // Second call fails cleanly without hanging.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ev.forward(&inp);
+        }));
+        assert!(res.is_err());
+
+        // Subsequent call also fails immediately without hanging.
+        let res2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ev.forward(&inp);
+        }));
+        assert!(res2.is_err());
+        hub.shutdown();
+    }
+
+    #[test]
+    fn hub_propagates_worker_panic_without_deadlock() {
+        let active = Arc::new(AtomicUsize::new(2));
+        let mut hub =
+            DynamicTtHub::start(MockWorker::new(4, FailureMode::PanicOnCall(1)), active, 0);
+        let ev = hub.slot_evaluator(0, tiny_net());
+        let inp = vec![1.0_f32; BOARD_INPUTS];
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ev.forward(&inp);
+        }));
+        assert!(res.is_err());
+        hub.shutdown();
+    }
 }
