@@ -107,9 +107,16 @@ impl Observer {
                 self.seen_at[tile] = view.turn;
             } else if matches!(self.terrain[tile], Terrain::Player(_)) {
                 // Our own land is never hidden, so the opponent took what is.
+                // Reset stale own-army count on freshly-lost tiles instead of carrying our old stack.
+                let was_mine = self.is_mine(tile);
                 self.terrain[tile] = enemy;
                 let recruits = self.is_city[tile] || self.enemy_home == Some(tile);
-                self.armies[tile] += farmed + if recruits { recruited } else { 0 };
+                let growth = farmed + if recruits { recruited } else { 0 };
+                if was_mine {
+                    self.armies[tile] = 1 + growth;
+                } else {
+                    self.armies[tile] += growth;
+                }
             } else if !self.is_seen[tile] {
                 self.terrain[tile] = terrain;
             }
@@ -137,7 +144,8 @@ impl Observer {
                 self.enemy_scores.truncate(MAX_LAG);
                 self.enemy_scores.push_front((score.army, score.land));
                 // On a clean 1-tick even turn without farm or land drop, opponent army grows by
-                // `1 + opponent_cities` (general + cities) unless combat occurred.
+                // `1 + opponent_cities` unless combat occurred. Use asymmetric smoothing so combat
+                // dips on even turns do not systematically bias the estimate downward.
                 if view.turn == prev_turn + 1
                     && view.turn > 0
                     && view.turn.is_multiple_of(2)
@@ -145,10 +153,16 @@ impl Observer {
                     && let Some((prev_army, prev_land)) = prev_enemy
                 {
                     let delta = score.army - prev_army;
-                    if score.land >= prev_land && (1..=32).contains(&delta) {
+                    let land_delta = i64::from(score.land) - i64::from(prev_land);
+                    if (0..=1).contains(&land_delta) && (1..=32).contains(&delta) {
                         let observed = (delta - 1) as f32;
+                        let alpha = if observed >= self.inferred_enemy_cities {
+                            0.50
+                        } else {
+                            0.12
+                        };
                         self.inferred_enemy_cities =
-                            0.65 * self.inferred_enemy_cities + 0.35 * observed;
+                            (1.0 - alpha) * self.inferred_enemy_cities + alpha * observed;
                     }
                 }
             }
@@ -247,14 +261,19 @@ impl Observer {
     /// Returns whether the opponent's general may be on a tile.
     #[must_use]
     pub fn may_hide_general(&self, tile: usize) -> bool {
-        match self.enemy_home {
-            Some(home) => home == tile,
-            None => {
-                !self.is_seen[tile]
-                    && self.terrain[tile] == Terrain::Fog
-                    && self.frame.grid().distance(tile, self.home) >= HOME_DISTANCE
-            }
+        if let Some(home) = self.enemy_home {
+            return home == tile;
         }
+        let grid = self.frame.grid();
+        // Full-size 1v1 maps separate generals by >= 9; smaller boards can spawn closer.
+        let min_dist = if grid.width.min(grid.height) >= 15 {
+            HOME_DISTANCE
+        } else {
+            1
+        };
+        !self.is_seen[tile]
+            && self.terrain[tile] == Terrain::Fog
+            && grid.distance(tile, self.home) >= min_dist
     }
 
     fn fill_distances(
@@ -506,15 +525,23 @@ impl Observer {
                     let next_vis = self.is_visible[next];
                     let est_def = if next_mine {
                         0
-                    } else if next_vis || next_enemy {
+                    } else if next_vis || next_enemy || self.is_city[next] {
                         self.armies[next].max(0)
                     } else {
                         0
                     };
 
-                    // Edge type / threat
+                    // Edge type / threat: preserve adjacent lethal threat signal (-1.0) on movable
+                    // own tiles too instead of masking it behind the positive move-availability flag.
+                    let threatened = next_enemy && next_vis && self.armies[next] - 1 > army_i;
                     if mine && army_i > 1 {
-                        cell[base] = if next_mine { 0.5 } else { 1.0 };
+                        cell[base] = if threatened {
+                            -1.0
+                        } else if next_mine {
+                            0.5
+                        } else {
+                            1.0
+                        };
                         // Full-move outcome (unclamped log-scale handles > 2000)
                         let full_move = army_i - 1;
                         cell[base + 1] = if next_mine {
@@ -531,7 +558,7 @@ impl Observer {
                                 logarithm((half_move - est_def) as f32) / 10.0
                             };
                         }
-                    } else if next_enemy && next_vis && self.armies[next] - 1 > army_i {
+                    } else if threatened {
                         cell[base] = -1.0;
                     } else {
                         cell[base] = 0.25;
@@ -790,5 +817,35 @@ mod tests {
         }
         assert_eq!(game.moves().len(), moved);
         assert!(moved > 200);
+    }
+
+    #[test]
+    fn small_board_may_hide_general_does_not_mask_close_generals() {
+        let setup: Setup = "A . . . .\n. . . . .\n. . . . B".parse().unwrap();
+        let game = Game::new(&setup).unwrap();
+        let view = game.view(0, false);
+        let observer = Observer::new(&view, Frame::new(setup.grid).unwrap()).unwrap();
+        assert!(observer.may_hide_general(setup.generals[1]));
+    }
+
+    #[test]
+    fn directional_edge_preserves_threat_on_movable_own_tile_and_fogged_city_defense() {
+        let setup: Setup = "A . B . .".parse().unwrap();
+        let game = Game::new(&setup).unwrap();
+        let mut view = game.view(0, false);
+        view.armies[0] = 5;
+        view.terrain[1] = Terrain::Player(1);
+        view.armies[1] = 20;
+        let frame = Frame::new(view.grid).unwrap();
+        let observer = Observer::new(&view, frame.clone()).unwrap();
+        let mut inputs = vec![0.0; frame.tokens() * INPUTS];
+        observer.encode(&mut inputs);
+        let slot = frame.slot(0);
+        let cell = &inputs[slot / CELLS * INPUTS + slot % CELLS * CHANNELS..];
+        let right = 36 + 3 * 4;
+        assert!(
+            cell[right] < 0.0,
+            "movable tile facing stronger enemy must keep -1.0 threat signal"
+        );
     }
 }

@@ -286,14 +286,20 @@ impl Bot for Shuai {
 }
 
 fn softmax(mut logits: Vec<f32>) -> Vec<f32> {
-    let most = logits.iter().copied().fold(f32::MIN, f32::max);
+    let most = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if !most.is_finite() {
+        logits.fill(0.0);
+        return logits;
+    }
     let mut sum = 0.0;
     for logit in &mut logits {
         *logit = (*logit - most).exp();
         sum += *logit;
     }
-    for chance in &mut logits {
-        *chance /= sum;
+    if sum > 0.0 {
+        for chance in &mut logits {
+            *chance /= sum;
+        }
     }
     logits
 }

@@ -164,6 +164,7 @@ struct SearchScratch {
     front_gather: Option<BeamNode>,
     city_gather: Option<BeamNode>,
     home_gather: Option<BeamNode>,
+    backline_mobilize: Option<BeamNode>,
     gt_depth: Vec<usize>,
     gt_parent: Vec<usize>,
     gt_selected: Vec<bool>,
@@ -357,19 +358,20 @@ pub fn static_board_eval(view: &View, observer: &Observer, goal_pot: &[f32]) -> 
     let city_diff = (my_cities as f32 - opp_cities).clamp(-6.0, 6.0);
 
     let mut max_stack = 0_i32;
+    let mut max_stack_pot = 0.0_f32;
     let mut weighted_pot = 0.0_f32;
     let mut mobile_sum = 0.0_f32;
     let mut exposed_army = 0.0_f32;
     for tile in 0..view.grid.size() {
         if view.terrain[tile] == me && view.armies[tile] > 1 {
             let mobile = view.armies[tile] - 1;
+            let pot = goal_pot.get(tile).copied().unwrap_or(0.0);
             if tile != home && mobile > max_stack {
                 max_stack = mobile;
+                max_stack_pot = pot;
             }
-            if let Some(&pot) = goal_pot.get(tile) {
-                weighted_pot += mobile as f32 * pot;
-                mobile_sum += mobile as f32;
-            }
+            weighted_pot += mobile as f32 * pot;
+            mobile_sum += mobile as f32;
             if mobile >= 4
                 && view
                     .grid
@@ -385,7 +387,8 @@ pub fn static_board_eval(view: &View, observer: &Observer, goal_pot: &[f32]) -> 
     } else {
         0.0
     };
-    let concentration = (max_stack as f32 / my_army).clamp(0.0, 1.0);
+    let concentration =
+        (max_stack as f32 / my_army).clamp(0.0, 1.0) * (0.45 + 0.55 * max_stack_pot);
     let exposure_term = -(exposed_army / my_army).clamp(0.0, 1.0) * 1.2;
 
     // Penalize immediate adjacent visible enemy threat to home and under-defended home.
@@ -455,50 +458,68 @@ pub fn propose_selfplay_candidates(
     }
 
     let search_weights = SearchWeights::default();
-    let (context, is_city, p_enemy, p_enemy_army, goal_pot, beam_nodes, macro_options) = SCRATCH
-        .with_borrow_mut(|scratch| {
-            let Some(context) =
-                build_context(view, observer, outputs, thoughts, search_weights, scratch)
-            else {
-                return (
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                );
-            };
-            scratch.populate_log_probs(context.width, context.size, thoughts);
-            gather_all_candidates(view, observer, &context, scratch);
-            let mut macros = Vec::with_capacity(3);
-            if let Some(node) = scratch.home_gather.clone() {
-                macros.push(node);
-            }
-            if let Some(node) = scratch.city_gather.clone() {
-                macros.push(node);
-            }
-            if let Some(node) = scratch.front_gather.clone() {
-                macros.push(node);
-            }
-            (
-                Some(context),
-                scratch.is_city.clone(),
-                scratch.p_enemy.clone(),
-                scratch.p_enemy_army.clone(),
-                scratch.goal_pot.clone(),
-                scratch.best_nodes.clone(),
-                macros,
-            )
-        });
+    let (
+        context,
+        is_city,
+        p_enemy,
+        p_enemy_army,
+        goal_pot,
+        home_dist,
+        home_path_cost,
+        beam_nodes,
+        macro_options,
+    ) = SCRATCH.with_borrow_mut(|scratch| {
+        let Some(context) =
+            build_context(view, observer, outputs, thoughts, search_weights, scratch)
+        else {
+            return (
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
+        };
+        scratch.populate_log_probs(context.width, context.size, thoughts);
+        gather_all_candidates(view, observer, &context, scratch);
+        let mut macros = Vec::with_capacity(4);
+        if let Some(node) = scratch.home_gather.clone() {
+            macros.push(node);
+        }
+        if let Some(node) = scratch.backline_mobilize.clone() {
+            macros.push(node);
+        }
+        if let Some(node) = scratch.city_gather.clone() {
+            macros.push(node);
+        }
+        if let Some(node) = scratch.front_gather.clone() {
+            macros.push(node);
+        }
+        (
+            Some(context),
+            scratch.is_city.clone(),
+            scratch.p_enemy.clone(),
+            scratch.p_enemy_army.clone(),
+            scratch.goal_pot.clone(),
+            scratch.home_dist.clone(),
+            scratch.home_path_cost.clone(),
+            scratch.best_nodes.clone(),
+            macros,
+        )
+    });
     let Some(context) = context else {
         return Vec::new();
     };
 
-    // Immediate forced general kill or lethal home save: return single decisive candidate.
+    // Immediate forced 1-step general kill or imminent (dist <= 2) lethal home save only;
+    // distant threats (dist 3..8) still go through full NN candidate evaluation.
     if let Some(best0) = beam_nodes.first()
-        && (best0.killed_general || (best0.saved_home && context.threat.is_some()))
+        && ((best0.killed_general && best0.depth() == 1)
+            || (best0.saved_home && context.threat.is_some_and(|t| t.dist <= 2)))
     {
         let attack = Some(best0.first_move);
         let code = frame.action(best0.first_move).unwrap_or(pass_action);
@@ -530,6 +551,13 @@ pub fn propose_selfplay_candidates(
         }];
     }
 
+    let is_safe = |attack: Option<Attack>| match attack {
+        Some(a) if a.start == context.home => {
+            !leaves_home_lethal(view, &context, &home_dist, &home_path_cost, a)
+        }
+        _ => true,
+    };
+
     // Score every legal action with Gumbel noise + root logit for Gumbel-Top-K sampling.
     let mut gumbel_scored: Vec<(usize, Option<Attack>, f32, f32)> = legal_actions
         .iter()
@@ -546,17 +574,21 @@ pub fn propose_selfplay_candidates(
             .then_with(|| option_attack_key(a.1).cmp(&option_attack_key(b.1)))
     });
 
-    // Reserve up to half the slots for structural lines (1 top macro gather/city/defense +
-    // top beam raid) and the rest for Gumbel-Top-K policy moves so self-play learns both
-    // macro consolidation and creative tactics.
+    // Reserve up to half the slots for structural lines (macro gather/mobilize/city/defense +
+    // top beam raid) and the rest for safe Gumbel-Top-K policy moves. During the early opening
+    // (turn < 30), guarantee PASS is evaluated so self-play can learn recruitment wait timing.
     let mut chosen: Vec<(usize, Option<Attack>, f32, Vec<Attack>)> =
         Vec::with_capacity(max_candidates);
     let structural_slots = (max_candidates / 2).max(1);
+    if view.turn < 30 && max_candidates >= 2 {
+        chosen.push((pass_action, None, answer.action(pass_action), Vec::new()));
+    }
     if let Some(node) = macro_options
         .iter()
-        .find(|n| !n.home_unsafe || n.saved_home)
+        .find(|n| (!n.home_unsafe || n.saved_home) && is_safe(Some(n.first_move)))
         && chosen.len() < structural_slots
         && let Some(code) = frame.action(node.first_move)
+        && !chosen.iter().any(|(c, _, _, _)| *c == code)
     {
         chosen.push((
             code,
@@ -569,7 +601,7 @@ pub fn propose_selfplay_candidates(
         if chosen.len() >= structural_slots {
             break;
         }
-        if node.home_unsafe && !node.saved_home {
+        if (node.home_unsafe && !node.saved_home) || !is_safe(Some(node.first_move)) {
             continue;
         }
         if let Some(code) = frame.action(node.first_move)
@@ -588,7 +620,7 @@ pub fn propose_selfplay_candidates(
         if chosen.len() >= max_candidates {
             break;
         }
-        if chosen.iter().any(|(c, _, _, _)| *c == code) {
+        if !is_safe(attack) || chosen.iter().any(|(c, _, _, _)| *c == code) {
             continue;
         }
         let steps = match attack {
@@ -600,6 +632,11 @@ pub fn propose_selfplay_candidates(
             None => Vec::new(),
         };
         chosen.push((code, attack, logit, steps));
+    }
+    if chosen.is_empty()
+        && let Some(&(code, attack, logit, _)) = gumbel_scored.first()
+    {
+        chosen.push((code, attack, logit, attack.into_iter().collect()));
     }
 
     chosen
@@ -745,8 +782,11 @@ pub(super) fn choose(
         };
         scratch.populate_log_probs(context.width, context.size, thoughts);
         gather_all_candidates(view, observer, &context, scratch);
-        let mut macro_options = Vec::with_capacity(3);
+        let mut macro_options = Vec::with_capacity(4);
         if let Some(node) = scratch.home_gather.clone() {
+            macro_options.push(node);
+        }
+        if let Some(node) = scratch.backline_mobilize.clone() {
             macro_options.push(node);
         }
         if let Some(node) = scratch.city_gather.clone() {
@@ -771,9 +811,10 @@ pub(super) fn choose(
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     };
 
-    // 1. Always execute guaranteed general kills or forced lethal home saves immediately.
+    // 1. Always execute guaranteed 1-step general kills or imminent (dist <= 2) lethal saves immediately.
     if let Some(best0) = beam_nodes.first()
-        && (best0.killed_general || (best0.saved_home && context.threat.is_some()))
+        && ((best0.killed_general && best0.depth() == 1)
+            || (best0.saved_home && context.threat.is_some_and(|t| t.dist <= 2)))
     {
         return Some(best0.first_move);
     }
@@ -1565,7 +1606,7 @@ fn apply_legal_move(
     None
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EnemyReply {
     None,
     Captured,
@@ -1626,8 +1667,9 @@ fn apply_visible_enemy_reply(
                 if best_reply.is_none_or(|(best_v, _, _)| val > best_v) {
                     best_reply = Some((val, tile, next));
                 }
-            } else if moving >= 6
-                && view.terrain[next] == context.enemy
+            } else if moving >= 4
+                && (view.terrain[next] == context.enemy
+                    || (view.terrain[next] == Terrain::Empty && !is_city[next]))
                 && view.grid.distance(next, context.home) < d_cur
             {
                 let val = 15 + moving.min(80);
@@ -1644,6 +1686,16 @@ fn apply_visible_enemy_reply(
         if view.terrain[to] == context.enemy {
             view.armies[to] += moving;
             return EnemyReply::None;
+        }
+        if view.terrain[to] == Terrain::Empty {
+            view.terrain[to] = context.enemy;
+            view.armies[to] = moving;
+            for score in &mut view.scores {
+                if score.player != view.player {
+                    score.land += 1;
+                }
+            }
+            return EnemyReply::Captured;
         }
         let def = view.armies[to];
         view.terrain[to] = context.enemy;
@@ -1740,8 +1792,10 @@ fn gather_all_candidates(
     scratch.front_gather = None;
     scratch.city_gather = None;
     scratch.home_gather = None;
+    scratch.backline_mobilize = None;
     beam_search(view, observer, context, scratch);
     add_front_gather_candidate(view, context, scratch);
+    add_backline_mobilize_candidate(view, context, scratch);
     add_city_gather_candidate(view, observer, context, scratch);
     add_home_defense_gather_candidate(view, context, scratch);
     scratch.best_nodes.sort_by(|a, b| {
@@ -2027,11 +2081,23 @@ fn add_city_gather_candidate(
     }
     let w = &context.weights.0;
     let mut best_city: Option<(f32, usize, Option<usize>, i32)> = None;
-    for &city in &view.cities {
-        if matches!(view.terrain[city], Terrain::Player(_)) {
+    for city in 0..context.size {
+        if !scratch.is_city[city] {
             continue;
         }
-        let cost = view.armies[city];
+        let terrain = if matches!(view.terrain[city], Terrain::Fog | Terrain::FogObstacle) {
+            observer.remembered_terrain(city)
+        } else {
+            view.terrain[city]
+        };
+        if matches!(terrain, Terrain::Player(_)) {
+            continue;
+        }
+        let cost = if matches!(view.terrain[city], Terrain::Fog | Terrain::FogObstacle) {
+            observer.remembered_army(city).max(40)
+        } else {
+            view.armies[city]
+        };
         if cost > 52 {
             continue;
         }
@@ -2181,6 +2247,98 @@ fn add_home_defense_gather_candidate(view: &View, context: &Context, scratch: &m
     upsert_candidate(&mut scratch.best_nodes, node);
 }
 
+/// Mobilizes a large backline stack (including surplus army on home) along the shortest walkable
+/// path toward the highest `goal_pot` peak so mega-stacks do not sit idle far from the front.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "armies and distances fit cleanly in f32"
+)]
+fn add_backline_mobilize_candidate(view: &View, context: &Context, scratch: &mut SearchScratch) {
+    if view.turn < 80 {
+        return;
+    }
+    let reserve = home_soft_reserve(view, context);
+    let avail = |tile: usize| {
+        let keep = if tile == context.home { reserve } else { 1 };
+        (view.armies[tile] - keep).max(0)
+    };
+    let Some(goal) = context.enemy_home.or_else(|| {
+        (0..context.size).max_by(|&a, &b| scratch.goal_pot[a].total_cmp(&scratch.goal_pot[b]))
+    }) else {
+        return;
+    };
+    bfs_walkable(
+        view,
+        &scratch.walkable,
+        goal,
+        &mut scratch.bfs_dist,
+        &mut scratch.bfs_queue,
+    );
+    let min_army = (context.my_army / 6).clamp(18, 80);
+    let Some(start) = (0..context.size)
+        .filter(|&t| {
+            view.terrain[t] == context.me
+                && avail(t) >= min_army
+                && scratch.bfs_dist[t] >= 7
+                && scratch.bfs_dist[t] < INF
+        })
+        .max_by_key(|&t| avail(t))
+    else {
+        return;
+    };
+    let mut plan = Vec::with_capacity(MACRO_HORIZON);
+    let mut cur = start;
+    let first_half = start == context.home && reserve > 1 && view.armies[start] >= 4;
+    while cur != goal && plan.len() < MACRO_HORIZON {
+        let Some(next) = view
+            .grid
+            .neighbors(cur)
+            .filter(|&n| scratch.walkable[n] && scratch.bfs_dist[n] < scratch.bfs_dist[cur])
+            .min_by_key(|&n| {
+                (
+                    scratch.bfs_dist[n],
+                    usize::from(view.terrain[n] != context.me),
+                )
+            })
+        else {
+            break;
+        };
+        let half = plan.is_empty() && first_half;
+        let step = Attack {
+            start: cur,
+            end: next,
+            half,
+        };
+        if plan.is_empty()
+            && cur == context.home
+            && leaves_home_lethal(
+                view,
+                context,
+                &scratch.home_dist,
+                &scratch.home_path_cost,
+                step,
+            )
+        {
+            return;
+        }
+        plan.push(step);
+        cur = next;
+    }
+    let Some(&attack) = plan.first() else {
+        return;
+    };
+    let lp = scratch.log_prob(context.width, context.size, attack);
+    let w = &context.weights.0;
+    let stack = avail(start);
+    let score = w[0] * (lp / 3.0)
+        + w[19] * ((stack as f32).sqrt() / 4.0)
+        + w[1] * (scratch.goal_pot[cur] - scratch.goal_pot[start]).max(0.0);
+    let mut node = make_synthetic_node(view, &scratch.goal_pot, attack, lp, stack, score);
+    node.macro_plan = Some(plan);
+    scratch.backline_mobilize = Some(node.clone());
+    upsert_candidate(&mut scratch.best_nodes, node);
+}
+
 fn make_synthetic_node(
     view: &View,
     goal_pot: &[f32],
@@ -2231,11 +2389,14 @@ fn make_synthetic_node(
 fn count_cities(view: &View, observer: &Observer, me: Terrain, enemy: Terrain) -> (usize, usize) {
     let mut mine = 0;
     let mut theirs = 0;
-    for &city in &view.cities {
-        let terrain = if matches!(view.terrain[city], Terrain::Fog | Terrain::FogObstacle) {
-            observer.remembered_terrain(city)
+    for tile in 0..view.grid.size() {
+        if !observer.is_known_city(tile) && !view.cities.contains(&tile) {
+            continue;
+        }
+        let terrain = if matches!(view.terrain[tile], Terrain::Fog | Terrain::FogObstacle) {
+            observer.remembered_terrain(tile)
         } else {
-            view.terrain[city]
+            view.terrain[tile]
         };
         if terrain == me {
             mine += 1;
@@ -2473,8 +2634,10 @@ fn step_node(
     let step_idx = node.depth() + 1;
     let terrain = view.terrain[next];
 
+    // Attacks execute BEFORE recruit/farm growth on `view.turn`, so a strike landing on
+    // `step_idx` faces only `growth(view.turn, step_idx - 1)`.
     if Some(next) == context.enemy_home {
-        let def = view.armies[next] + growth(view.turn, step_idx);
+        let def = view.armies[next] + growth(view.turn, step_idx - 1);
         if moving <= def {
             return None;
         }
@@ -2495,7 +2658,7 @@ fn step_node(
         }
     } else if terrain == context.enemy {
         let extra = if is_city[next] {
-            growth(view.turn, step_idx)
+            growth(view.turn, step_idx - 1)
         } else {
             0
         };
@@ -2744,7 +2907,7 @@ fn build_context(
             };
             let patch_log = answer.enemy_army_patch(slot / CELLS).clamp(0.0, 1.5);
             let patch_army = (patch_log * 8.0).exp_m1();
-            scratch.p_enemy_army[tile] = (patch_army / 3.0).clamp(1.0, 200.0);
+            scratch.p_enemy_army[tile] = (patch_army / 3.0).clamp(1.0, 5000.0);
         }
     }
 
@@ -3004,7 +3167,7 @@ fn detect_threat(
             continue;
         }
         let d = home_dist[tile];
-        let defense = view.armies[home] + growth(view.turn, d);
+        let defense = view.armies[home] + growth(view.turn, d.saturating_sub(1));
         let surplus = (view.armies[tile] - 1) - home_path_cost[tile] - defense;
         if surplus > 0 {
             let is_more_urgent = worst
@@ -3047,7 +3210,7 @@ fn leaves_home_lethal(
             continue;
         }
         let d = home_dist[tile];
-        let defense = remaining + growth(view.turn, d);
+        let defense = remaining + growth(view.turn, d.saturating_sub(1));
         if (view.armies[tile] - 1) - home_path_cost[tile] > defense {
             return true;
         }
@@ -3312,5 +3475,77 @@ mod tests {
                 assert!(attack_key(pair[0].0) <= attack_key(pair[1].0));
             }
         }
+    }
+
+    #[test]
+    fn beam_search_finds_adjacent_general_kill_on_odd_pre_farm_turn() {
+        let setup: Setup = "A . B".parse().unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..49 {
+            game.tick();
+        }
+        let mut view = game.view(0, false);
+        assert_eq!(view.turn, 49);
+        view.terrain[1] = Terrain::Player(0);
+        view.armies[1] = 8; // moving = 7
+        view.terrain[2] = Terrain::Player(1);
+        view.armies[2] = 5; // margin = +2; growth(49, 1) was +2 and falsely rejected this kill
+        view.generals[1] = Some(2);
+        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
+        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let thoughts = Thoughts {
+            win: 0.5,
+            general: vec![0.0, 0.0, 1.0],
+            moves: Vec::new(),
+        };
+        let mut rng = fastrand::Rng::with_seed(1);
+        let cands =
+            propose_selfplay_candidates(&view, &observer, &outputs, &thoughts, 6, 8, &mut rng);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(
+            cands[0].attack,
+            Some(Attack {
+                start: 1,
+                end: 2,
+                half: false,
+            })
+        );
+        assert_eq!(cands[0].terminal, Some(1.0));
+    }
+
+    #[test]
+    fn enemy_reply_advances_visible_stack_through_empty_tile_toward_home() {
+        let setup: Setup = "A . B".parse().unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..10 {
+            game.tick();
+        }
+        let mut view = game.view(0, false);
+        view.armies[0] = 5;
+        view.terrain[1] = Terrain::Empty;
+        view.armies[1] = 0;
+        view.terrain[2] = Terrain::Player(1);
+        view.armies[2] = 20;
+        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
+        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let thoughts = Thoughts {
+            win: 0.5,
+            general: vec![0.0, 0.0, 1.0],
+            moves: Vec::new(),
+        };
+        let mut scratch = SearchScratch::default();
+        let ctx = build_context(
+            &view,
+            &observer,
+            &outputs,
+            &thoughts,
+            SearchWeights::default(),
+            &mut scratch,
+        )
+        .unwrap();
+        let reply = apply_visible_enemy_reply(&mut view, &ctx, &scratch.is_city, None);
+        assert_eq!(reply, EnemyReply::Captured);
+        assert_eq!(view.terrain[1], Terrain::Player(1));
+        assert_eq!(view.armies[1], 19);
     }
 }
