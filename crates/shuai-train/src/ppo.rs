@@ -93,7 +93,7 @@ impl Default for Settings {
             ticks: 64,
             epochs: 1,
             keep_percent: all_decisions(),
-            gamma: 0.999,
+            gamma: 1.0,
             lambda: 0.95,
             clip: 0.2,
             entropy: 0.003,
@@ -134,6 +134,12 @@ impl Settings {
             return Err("keep_percent must be 25, 50 or 100 and retain whole batches".into());
         }
         Ok(settings)
+    }
+
+    /// Rewards a step between two potentials. A finished game has none, so that the sum over a
+    /// game only depends on its start and shaping cannot change which play is best.
+    fn shape(&self, before: f32, after: f32) -> f32 {
+        self.shaping * (self.gamma * after - before)
     }
 }
 
@@ -969,15 +975,14 @@ fn play_table(
     let winner = now.game.winning_team().map(|team| usize::from(team - 1));
     let ticks = now.game.turn();
     let is_last = winner.is_some() || ticks >= now.limit;
-    let (mut shaped, mut result) = (0.0, 0.0);
-    if let Some(winner) = winner {
-        result = if winner == 0 { 1.0 } else { -1.0 };
-        shaped = result;
-    } else {
-        let potential = now.potential();
-        shaped += settings.shaping * (potential - table.potential);
-        table.potential = potential;
-    }
+    let result = match winner {
+        Some(0) => 1.0,
+        Some(_) => -1.0,
+        None => 0.0,
+    };
+    let potential = if is_last { 0.0 } else { now.potential() };
+    let shaped = result + settings.shape(table.potential, potential);
+    table.potential = potential;
     for (decision, sign) in decisions.iter_mut().zip([1.0, -1.0]) {
         decision.rewards = [sign * shaped, sign * result];
         decision.is_last = is_last;
@@ -1337,6 +1342,24 @@ mod tests {
         close(rounds[0][0].advantage, 0.5 * 0.4 - 0.2 + 0.25 * 0.6);
         close(rounds[1][0].value_target, 1.0);
         close(rounds[1][0].win_target, 1.0);
+    }
+
+    #[test]
+    fn shaping_sums_to_the_start_of_the_game_only() {
+        for gamma in [1.0, 0.99] {
+            let settings = Settings {
+                gamma,
+                ..Settings::default()
+            };
+            let total = |potentials: &[f32]| {
+                let steps = potentials.windows(2).zip(0..);
+                steps
+                    .map(|(pair, step)| gamma.powi(step) * settings.shape(pair[0], pair[1]))
+                    .sum::<f32>()
+            };
+            assert!((total(&[0.2, 0.9, 0.4, 0.0]) + 0.2).abs() < 1e-6);
+            assert!((total(&[0.2, -0.7, -0.9, 0.0]) + 0.2).abs() < 1e-6);
+        }
     }
 
     #[test]
