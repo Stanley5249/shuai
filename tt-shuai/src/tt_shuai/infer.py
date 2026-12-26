@@ -28,6 +28,7 @@ class InferenceEngine:
         flat_weights: torch.Tensor,
         *,
         max_batch: int = 16,
+        capture: bool = True,
     ) -> None:
         assert max_batch >= 1
         self.mesh = mesh
@@ -68,16 +69,28 @@ class InferenceEngine:
             ttnn.synchronize_device(mesh)
             del x, out
 
-        for batch in buckets:
+        if capture:
+            self.capture_traces()
+
+    def capture_traces(self) -> None:
+        """Captures traces for every batch bucket (must run after all device buffers are allocated)."""
+        assert not self._traces
+        for batch in self._buckets:
             dev_in = self._inputs[batch]
-            trace = ttnn.begin_trace_capture(mesh, cq_id=0)
+            trace = ttnn.begin_trace_capture(self.mesh, cq_id=0)
             x = ttnn.tilize(dev_in, use_multicore=True)
             out = ttnn.untilize(self.model.answer(x), use_multicore=True)
-            ttnn.end_trace_capture(mesh, trace, cq_id=0)
+            ttnn.end_trace_capture(self.mesh, trace, cq_id=0)
             self._traces[batch] = trace
             self._outputs[batch] = out
+        ttnn.synchronize_device(self.mesh)
 
-        ttnn.synchronize_device(mesh)
+    def release_traces(self) -> None:
+        """Releases active traces so new device buffers can be safely allocated before re-capture."""
+        self._outputs.clear()
+        for trace in self._traces.values():
+            ttnn.release_trace(self.mesh, trace)
+        self._traces.clear()
 
     def infer(self, boards: torch.Tensor) -> torch.Tensor:
         """Evaluates `[count, TOKENS, INPUTS]` FP32/BF16 boards -> `[count, TOKENS, OUTPUTS]` FP32."""
@@ -107,10 +120,7 @@ class InferenceEngine:
         return out[:count].contiguous()
 
     def release(self) -> None:
-        self._outputs.clear()
-        for trace in self._traces.values():
-            ttnn.release_trace(self.mesh, trace)
-        self._traces.clear()
+        self.release_traces()
         for dev_in in self._inputs.values():
             if dev_in.is_allocated():
                 ttnn.deallocate(dev_in)
@@ -161,11 +171,22 @@ def main() -> None:
                     raise ValueError("load requires model path")
                 extra_shape, extra_weights, _ = load_safetensors(Path(parts[1]))
                 slot = len(engines)
+                # Release all active traces BEFORE allocating new model/input DRAM buffers;
+                # otherwise TTNN trace allocations overlap and corrupt slot >= 1 outputs.
+                for engine in engines:
+                    engine.release_traces()
+                ttnn.synchronize_device(mesh)
                 engines.append(
                     InferenceEngine(
-                        mesh, extra_shape, extra_weights, max_batch=max_batch
+                        mesh,
+                        extra_shape,
+                        extra_weights,
+                        max_batch=max_batch,
+                        capture=False,
                     )
                 )
+                for engine in engines:
+                    engine.capture_traces()
                 _reply(f"loaded {slot}")
             else:
                 raise ValueError(f"unknown infer worker command: {cmd}")
