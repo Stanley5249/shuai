@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -11,7 +12,10 @@ use parquet::record::RecordWriter;
 use parquet_derive::ParquetRecordWriter;
 use serde_json::{Value, json};
 use shuai_net::Shape;
-use shuai_sim::prelude::Setup;
+use shuai_sim::prelude::{Attack, Game, Setup};
+
+use crate::curriculum::Tier;
+use crate::seat::Seat;
 
 use super::{BatchMetrics, Budget, Finished, TABLES, TURNS, Table};
 
@@ -26,6 +30,8 @@ struct RoundSummary {
     played_s: f32,
     learned_s: f32,
     buffer_games: usize,
+    value_explained: Option<f32>,
+    advantage_deviation: Option<f32>,
     games: usize,
     updates: usize,
 }
@@ -143,7 +149,7 @@ struct ExitRow {
     player: usize,
 }
 
-pub(super) struct GameRecord {
+pub(crate) struct GameRecord {
     game: GameSummary,
     players: [PlayerSummary; 2],
     decisions: Vec<Decision>,
@@ -154,20 +160,14 @@ pub(super) struct GameRecord {
 
 impl GameRecord {
     pub(super) fn capture(table: &Table) -> Self {
-        let grid = table.setup.grid;
-        let homes = &table.setup.generals;
-        let scores = table.game.scores();
-        let id = format!("{}-{:016x}", table.tier.name(), table.seed);
-        // Sampling by game seed leaves the trainer's random stream untouched.
-        let sampled = table.seed.is_multiple_of(32);
-        let mut decisions = Vec::new();
-        let players = [0, 1].map(|player| {
-            if sampled {
+        let mut log = GameLog::new(table.tier, table.seed, table.warmup);
+        if log.sampled {
+            for player in 0..2 {
                 for (tick, (action, policy)) in
                     (table.warmup..).zip(table.moves[player].iter().zip(&table.policies[player]))
                 {
-                    decisions.push(Decision {
-                        game_id: id.clone(),
+                    log.decisions.push(Decision {
+                        game_id: log.id.clone(),
                         player,
                         tick,
                         source_tile: action.map(|a| a.start),
@@ -183,8 +183,60 @@ impl GameRecord {
                     });
                 }
             }
-            let seat = &table.seats[player];
-            let mut moves = table.game.moves().iter().filter(|m| m.player == player);
+        }
+        log.finish(&table.setup, &table.game, &table.seats)
+    }
+}
+
+pub(crate) struct GameLog {
+    id: String,
+    tier: Tier,
+    sampled: bool,
+    warmup: u32,
+    decisions: Vec<Decision>,
+}
+
+impl GameLog {
+    pub(crate) fn new(tier: Tier, seed: u64, warmup: u32) -> Self {
+        Self {
+            id: format!("{}-{seed:016x}", tier.name()),
+            tier,
+            sampled: seed.is_multiple_of(32),
+            warmup,
+            decisions: Vec::new(),
+        }
+    }
+
+    pub(crate) fn choose(
+        &mut self,
+        tick: u32,
+        player: usize,
+        action: Option<Attack>,
+        candidates: usize,
+    ) {
+        if self.sampled {
+            self.decisions.push(Decision {
+                game_id: self.id.clone(),
+                player,
+                tick,
+                source_tile: action.map(|a| a.start),
+                target_tile: action.map(|a| a.end),
+                half: action.is_some_and(|a| a.half),
+                candidates,
+                chosen_advantage: None,
+                best_advantage: None,
+            });
+        }
+    }
+
+    pub(crate) fn finish(self, setup: &Setup, game: &Game, seats: &[Seat; 2]) -> GameRecord {
+        let grid = setup.grid;
+        let homes = &setup.generals;
+        let scores = game.scores();
+        let id = self.id;
+        let players = [0, 1].map(|player| {
+            let seat = &seats[player];
+            let mut moves = game.moves().iter().filter(|m| m.player == player);
             let score = scores
                 .iter()
                 .find(|s| s.player == player)
@@ -202,8 +254,7 @@ impl GameRecord {
                 final_land: score.land,
             }
         });
-        let moves = table
-            .game
+        let moves = game
             .moves()
             .iter()
             .enumerate()
@@ -217,8 +268,7 @@ impl GameRecord {
                 half: m.half,
             })
             .collect();
-        let exits = table
-            .game
+        let exits = game
             .exits()
             .iter()
             .enumerate()
@@ -229,22 +279,22 @@ impl GameRecord {
                 tick,
             })
             .collect();
-        Self {
+        GameRecord {
             game: GameSummary {
                 round_id: 0,
                 game_id: id,
-                tier: table.tier.name().into(),
+                tier: self.tier.name().into(),
                 width: grid.width,
                 height: grid.height,
                 general_distance: grid.distance(homes[0], homes[1]),
-                warmup_ticks: table.warmup,
-                end_tick: table.game.turn(),
-                winner: table.game.winning_team().map(|team| i32::from(team) - 1),
-                sampled,
+                warmup_ticks: self.warmup,
+                end_tick: game.turn(),
+                winner: game.winning_team().map(|team| i32::from(team) - 1),
+                sampled: self.sampled,
             },
             players,
-            decisions,
-            setup: table.setup.clone(),
+            decisions: self.decisions,
+            setup: setup.clone(),
             moves,
             exits,
         }
@@ -268,12 +318,22 @@ where
     Ok(())
 }
 
-pub(super) struct Recorder {
-    pub(super) run_id: String,
-    pub(super) attempt_id: usize,
+pub(crate) struct Recorder {
+    pub(crate) run_id: String,
+    pub(crate) attempt_id: usize,
     root: PathBuf,
     _lock: File,
     gradients: Vec<crate::device::MatrixGradient>,
+}
+
+pub(crate) struct Round {
+    pub id: usize,
+    pub played_s: f32,
+    pub learned_s: f32,
+    pub environment_steps: usize,
+    pub buffer_games: usize,
+    pub value_explained: Option<f32>,
+    pub advantage_deviation: Option<f32>,
 }
 
 impl Recorder {
@@ -287,7 +347,7 @@ impl Recorder {
     ) -> Option<Self> {
         let root = PathBuf::from(std::env::var_os("SHUAI_RECORD")?);
         let Budget::Rounds(total) = budget else {
-            eprintln!("SHUAI_RECORD supports self-play only");
+            eprintln!("SHUAI_RECORD needs a fixed round budget");
             return None;
         };
         let config = json!({
@@ -301,7 +361,7 @@ impl Recorder {
             .ok()
     }
 
-    fn open(root: PathBuf, start: usize, config: &Value) -> Result<Self> {
+    pub(crate) fn open(root: PathBuf, start: usize, config: &Value) -> Result<Self> {
         let rounds = root.join("rounds");
         fs::create_dir_all(&rounds)?;
         let lock = File::options()
@@ -378,7 +438,17 @@ impl Recorder {
         })
     }
 
-    pub(super) fn record_gradients(
+    pub(crate) fn log_metrics(&self, line: &Value) {
+        let file = File::options()
+            .create(true)
+            .append(true)
+            .open(self.root.join("metrics.jsonl"));
+        if let Err(error) = file.and_then(|mut file| writeln!(file, "{line}")) {
+            eprintln!("could not append PPO metrics: {error}");
+        }
+    }
+
+    pub(crate) fn record_gradients(
         &mut self,
         round: usize,
         step: usize,
@@ -400,16 +470,68 @@ impl Recorder {
         updates: &[Update],
         finished: Vec<Finished>,
     ) -> Result<()> {
+        let records = finished
+            .into_iter()
+            .map(|item| item.record.map(|r| *r).ok_or("missing game record"))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        self.publish_round(
+            &Round {
+                id: round_id,
+                played_s,
+                learned_s,
+                environment_steps: TABLES * TURNS,
+                buffer_games,
+                value_explained: None,
+                advantage_deviation: None,
+            },
+            updates,
+            records,
+        )
+    }
+
+    pub(crate) fn publish_round<T>(
+        &mut self,
+        round: &Round,
+        updates: &[T],
+        finished: Vec<GameRecord>,
+    ) -> Result<()>
+    where
+        for<'a> &'a [T]: RecordWriter<T>,
+    {
         let stage = tempfile::tempdir_in(&self.root)?;
-        let dir = stage.path();
+        write(&stage.path().join("updates.parquet"), updates)?;
+        self.write_round(stage.path(), round, updates.len(), finished)?;
+        fs::rename(
+            stage.path(),
+            self.root.join("rounds").join(format!("{:06}", round.id)),
+        )?;
+        self.gradients.clear();
+        Ok(())
+    }
+
+    fn write_round(
+        &self,
+        dir: &Path,
+        round: &Round,
+        updates: usize,
+        finished: Vec<GameRecord>,
+    ) -> Result<()> {
+        let Round {
+            id: round_id,
+            played_s,
+            learned_s,
+            environment_steps,
+            buffer_games,
+            value_explained,
+            advantage_deviation,
+        } = *round;
         let mut games = Vec::new();
         let mut players = Vec::new();
         let mut decisions = Vec::new();
         let mut maps = Vec::new();
         let mut moves = Vec::new();
         let mut exits = Vec::new();
-        for item in finished {
-            let mut record = item.record.ok_or("missing game record")?;
+        for mut record in finished {
             record.game.round_id = round_id;
             maps.push(MapRow {
                 game_id: record.game.game_id.clone(),
@@ -427,24 +549,23 @@ impl Recorder {
         write(&dir.join("games.parquet"), &games)?;
         write(&dir.join("players.parquet"), &players)?;
         write(&dir.join("decisions.parquet"), &decisions)?;
-        write(&dir.join("updates.parquet"), updates)?;
         write(&dir.join("gradients.parquet"), &self.gradients)?;
-        self.gradients.clear();
         write(
             &dir.join("rounds.parquet"),
             &[RoundSummary {
                 run_id: self.run_id.clone(),
                 attempt_id: self.attempt_id,
                 round_id,
-                environment_steps: TABLES * TURNS,
+                environment_steps,
                 played_s,
                 learned_s,
                 buffer_games,
+                value_explained,
+                advantage_deviation,
                 games: games.len(),
-                updates: updates.len(),
+                updates,
             }],
         )?;
-        fs::rename(dir, self.root.join("rounds").join(format!("{round_id:06}")))?;
         Ok(())
     }
 }
@@ -462,6 +583,31 @@ mod tests {
             .metadata()
             .file_metadata()
             .num_rows()
+    }
+
+    #[test]
+    fn sampled_ppo_choices_exclude_burn_in_but_replay_keeps_it() {
+        let mut table = Table::from_seed(Tier::Tactical, 32);
+        let action = table.seats[0]
+            .observer
+            .actions()
+            .find_map(|a| table.seats[0].observer.frame().attack(a))
+            .expect("a tactical start can move");
+        push(&mut table.game, 0, Some(action));
+        table.game.tick();
+        let start = table.game.turn();
+        let mut log = GameLog::new(table.tier, table.seed, start);
+        log.choose(start, 0, None, 3);
+        table.game.tick();
+        let record = log.finish(&table.setup, &table.game, &table.seats);
+        assert_eq!(record.game.warmup_ticks, start);
+        assert_eq!(record.game.end_tick, start + 1);
+        assert_eq!(record.moves.len(), 1);
+        assert!(record.moves[0].tick < start);
+        assert_eq!(record.decisions.len(), 1);
+        assert_eq!(record.decisions[0].tick, start);
+        assert_eq!(record.decisions[0].source_tile, None);
+        assert_eq!(record.decisions[0].chosen_advantage, None);
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::save;
 use crate::seat::{Seat, encode_observer};
 
 mod checkpoint;
-mod recording;
+pub(crate) mod recording;
 
 const MIN_EPISODES: usize = 16;
 const TABLES: usize = BOARDS / 2;

@@ -5,8 +5,7 @@
 //! opening ends, because the bot plays the same opening.
 
 use std::error::Error;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,10 +13,11 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
 
 use fastrand::Rng;
+use parquet_derive::ParquetRecordWriter;
 use rayon::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use shuai_net::{Answer, Network, OpeningPlan, OpeningStep, PASS};
 use shuai_sim::prelude::*;
 
@@ -25,6 +25,7 @@ use crate::bf16::Bf16;
 use crate::curriculum::{Tier, build_game};
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
 use crate::loss::{Lesson, Truth, logits, sigmoid, softmax};
+use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::practice::tick_with_moves;
 use crate::save;
 use crate::seat::Seat;
@@ -117,10 +118,13 @@ impl Settings {
 
 /// A game at the first decision that the network has to make.
 struct Start {
+    seed: u64,
+    setup: Setup,
+    log: Option<GameLog>,
     tier: Tier,
     game: Game,
     homes: [usize; 2],
-    cities: Vec<usize>,
+
     seats: [Seat; 2],
     limit: u32,
 }
@@ -142,7 +146,10 @@ impl Start {
         }
         Self {
             tier,
-            cities: setup.cities.iter().map(|city| city.tile).collect(),
+
+            seed,
+            setup,
+            log: None,
             game,
             homes,
             seats,
@@ -159,7 +166,7 @@ impl Start {
             army[score.player] += score.army as f32;
         }
         let mut cities = [1.0_f32; 2];
-        for &city in &self.cities {
+        for city in self.setup.cities.iter().map(|c| c.tile) {
             if let Some(owner) = self.game.owner(city) {
                 cities[owner] += 1.0;
             }
@@ -269,6 +276,39 @@ struct Tally {
     ticks: u64,
 }
 
+#[derive(Default)]
+struct Rollout {
+    tally: [Tally; 3],
+    games: Vec<GameRecord>,
+    recording: bool,
+}
+
+#[derive(ParquetRecordWriter)]
+struct PpoUpdate {
+    round_id: usize,
+    optimizer_step: usize,
+    epoch: usize,
+    learning_rate: f32,
+    gradient_norm: f32,
+    grad_clip: f32,
+    samples: f32,
+    policy_loss: f32,
+    entropy: f32,
+    uniform_entropy: f32,
+    kl: f32,
+    ratio_outside_clip: f32,
+    value_mse: f32,
+    win_mse: f32,
+    hidden_samples: usize,
+    policy_logit_span: f32,
+    policy_grad_rms: f32,
+    hidden_nll_sum: f32,
+    critic_only: bool,
+    learn_ms: f32,
+    grade_ms: f32,
+    step_ms: f32,
+}
+
 /// Averages over the decisions of a round.
 #[derive(Default, Clone, Copy)]
 struct Score {
@@ -281,7 +321,9 @@ struct Score {
     uniform_entropy: f32,
     value_error: f32,
     win_error: f32,
-    hidden: f32,
+    hidden: usize,
+    logit_span: f32,
+    policy_gradient_sq: f32,
     hidden_nll: f32,
 }
 
@@ -297,6 +339,8 @@ impl Score {
             value_error: self.value_error + other.value_error,
             win_error: self.win_error + other.win_error,
             hidden: self.hidden + other.hidden,
+            logit_span: self.logit_span + other.logit_span,
+            policy_gradient_sq: self.policy_gradient_sq + other.policy_gradient_sq,
             hidden_nll: self.hidden_nll + other.hidden_nll,
         }
     }
@@ -315,7 +359,7 @@ struct Progress {
 /// Trains from `first` for a fixed number of rounds.
 ///
 /// `SHUAI_CHECKPOINT` stores the optimizer. A run that resumes from it with `SHUAI_RESUME`
-/// keeps its schedule but starts new games. `SHUAI_RECORD` receives `metrics.jsonl`.
+/// keeps its schedule but starts new games. `SHUAI_RECORD` receives Parquet rounds and `metrics.jsonl`.
 #[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
 pub fn train(
     python: &str,
@@ -357,7 +401,19 @@ pub fn train(
     } else {
         device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
     }
-    log(record.as_deref(), &json!({"run": &state}))?;
+    let mut recorder = record.map(|root| {
+        let config = json!({"schema": 2, "trainer": "ppo", "seed": state.seed, "rounds": state.rounds,
+            "shape": state.shape, "tables": TABLES});
+        if state.round == 0 && root.join("metrics.jsonl").exists() {
+            return Err("choose a fresh SHUAI_RECORD directory for PPO".into());
+        }
+        Recorder::open(root, state.round + 1, &config)
+    }).transpose()?;
+    if let Some(writer) = &recorder {
+        writer.log_metrics(
+            &json!({"run": &state, "run_id":writer.run_id, "attempt_id":writer.attempt_id}),
+        );
+    }
 
     let planners = Arc::new(ThreadPoolBuilder::new().num_threads(PLANNERS).build()?);
     let begin = state.round as f32 / state.rounds as f32;
@@ -367,7 +423,7 @@ pub fn train(
         .collect();
     let mut idle = vec![Bf16::default(); BOARDS * BOARD_INPUTS];
     for _ in 0..settings.burn_in {
-        let mut unused = [Tally::default(); 3];
+        let mut unused = Rollout::default();
         play_tick(
             &mut device,
             &mut tables,
@@ -386,7 +442,15 @@ pub fn train(
         let progress = state.round as f32 / state.rounds as f32;
         state.round += 1;
         let clock = Instant::now();
-        let mut tally = [Tally::default(); 3];
+        let _span = recorder.as_ref().map(|writer| {
+            device.trace_round(&writer.run_id, writer.attempt_id, state.round);
+            tracing::info_span!("ppo", run_id=%writer.run_id, attempt_id=writer.attempt_id, round_id=state.round).entered()
+        });
+        let mut rollout = Rollout {
+            recording: recorder.is_some(),
+            ..Rollout::default()
+        };
+        let mut batches = Vec::new();
         let mut decisions = Vec::with_capacity(settings.ticks);
         for inputs in store.as_chunks_mut::<{ BOARDS * BOARD_INPUTS }>().0 {
             decisions.push(play_tick(
@@ -396,7 +460,7 @@ pub fn train(
                 progress,
                 settings,
                 inputs,
-                &mut tally,
+                &mut rollout,
             )?);
         }
         let teaches_policy = state.round > settings.critic_rounds;
@@ -411,7 +475,7 @@ pub fn train(
         let mut norms = 0.0;
         let mut first_kl = None;
         let before = state.updates;
-        for _ in 0..settings.epochs {
+        for epoch in 1..=settings.epochs {
             rng.shuffle(&mut order);
             for batch in order.as_chunks::<BOARDS>().0 {
                 (device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
@@ -419,10 +483,14 @@ pub fn train(
                     .for_each(|(inputs, &index)| {
                         inputs.copy_from_slice(&store[index * BOARD_INPUTS..][..BOARD_INPUTS]);
                     });
+                device.trace_update(state.updates + 1);
+                let started_batch = Instant::now();
+                let lesson = device.learn()?;
+                let graded = Instant::now();
                 let part = grade(
                     &decisions,
                     batch,
-                    device.learn()?,
+                    lesson,
                     settings,
                     teaches_policy,
                     mean,
@@ -433,23 +501,55 @@ pub fn train(
                 state.updates += 1;
                 let warmup = (state.updates as f32 / WARMUP_STEPS).min(1.0);
                 let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * progress).cos());
-                let sample = record.is_some()
+                let sample = recorder.is_some()
                     && gradient_interval != 0
                     && state.updates.is_multiple_of(gradient_interval);
-                let (norm, rows) = device.train_step(
-                    settings.rate * warmup * fall,
-                    settings.grad_clip,
-                    AVERAGE_KEEP,
-                    sample,
-                )?;
+                let learning_rate = settings.rate * warmup * fall;
+                let stepping = Instant::now();
+                let (norm, rows) =
+                    device.train_step(learning_rate, settings.grad_clip, AVERAGE_KEEP, sample)?;
                 if !norm.is_finite() {
                     return Err(format!("gradient norm {norm} in round {}", state.round).into());
                 }
                 norms += norm;
-                if sample {
-                    let line =
-                        json!({"round": state.round, "step": state.updates, "gradients": rows});
-                    log(record.as_deref(), &line)?;
+                if let Some(writer) = &mut recorder {
+                    tracing::debug!(
+                        optimizer_step = state.updates,
+                        epoch,
+                        gradient_norm = norm,
+                        learning_rate,
+                        "optimizer update"
+                    );
+                    batches.push(PpoUpdate {
+                        round_id: state.round,
+                        optimizer_step: state.updates,
+                        epoch,
+                        learning_rate,
+                        gradient_norm: norm,
+                        grad_clip: settings.grad_clip,
+                        samples: part.boards,
+                        policy_loss: part.policy_loss / part.boards,
+                        entropy: part.entropy / part.boards,
+                        uniform_entropy: part.uniform_entropy / part.boards,
+                        kl: part.kl / part.boards,
+                        ratio_outside_clip: part.clipped / part.boards,
+                        value_mse: part.value_error / part.boards,
+                        win_mse: part.win_error / part.boards,
+                        hidden_samples: part.hidden,
+                        policy_logit_span: part.logit_span / part.boards,
+                        policy_grad_rms: (part.policy_gradient_sq / part.boards).sqrt(),
+                        hidden_nll_sum: part.hidden_nll,
+                        critic_only: !teaches_policy,
+                        learn_ms: (graded - started_batch).as_secs_f32() * 1000.0,
+                        grade_ms: (stepping - graded).as_secs_f32() * 1000.0,
+                        step_ms: stepping.elapsed().as_secs_f32() * 1000.0,
+                    });
+                    if sample {
+                        let line = json!({"round": state.round, "step": state.updates, "gradients": rows,
+                            "run_id":writer.run_id, "attempt_id":writer.attempt_id});
+                        writer.log_metrics(&line);
+                        writer.record_gradients(state.round, state.updates, rows);
+                    }
                 }
             }
         }
@@ -457,15 +557,20 @@ pub fn train(
         let updates = (state.updates - before) as f32;
         let mean_of = |sum: f32| sum / total.boards.max(1.0);
         let games = |tier: Tier| {
-            let one = tally[tier as usize];
+            let one = rollout.tally[tier as usize];
             let ticks = one.ticks.checked_div(one.decided as u64).unwrap_or(0);
             json!({"decided": one.decided, "open": one.open, "ticks": ticks})
         };
+        device.end_round();
+        let learned = clock.elapsed().as_secs_f32() - played;
+        let value_explained = explained(&decisions);
         let line = json!({
+            "run_id": recorder.as_ref().map(|w| &w.run_id),
+            "attempt_id": recorder.as_ref().map(|w| w.attempt_id),
             "round": state.round,
             "seconds": started.elapsed().as_secs_f32(),
             "played_s": played,
-            "learned_s": clock.elapsed().as_secs_f32() - played,
+            "learned_s": learned,
             "updates": updates,
             "step": state.updates,
             "policy_loss": mean_of(total.policy_loss),
@@ -476,16 +581,32 @@ pub fn train(
             "uniform_entropy": mean_of(total.uniform_entropy),
             "value_mse": mean_of(total.value_error),
             "win_mse": mean_of(total.win_error),
-            "hidden_nll": total.hidden_nll / total.hidden.max(1.0),
+            "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
             "advantage_deviation": deviation,
-            "value_explained": explained(&decisions),
+            "value_explained": value_explained,
             "gradient_norm": norms / updates.max(1.0),
             "tactical": games(Tier::Tactical),
             "medium": games(Tier::Medium),
             "full": games(Tier::Full),
         });
         println!("{line}");
-        log(record.as_deref(), &line)?;
+        if let Some(writer) = &mut recorder {
+            let round = Round {
+                id: state.round,
+                played_s: played,
+                learned_s: learned,
+                environment_steps: TABLES * settings.ticks,
+                buffer_games: 0,
+                value_explained: Some(value_explained),
+                advantage_deviation: Some(deviation),
+            };
+            if let Err(error) = writer.publish_round(&round, &batches, rollout.games) {
+                eprintln!("recording stopped at round {}: {error}", state.round);
+                recorder = None;
+            } else {
+                writer.log_metrics(&line);
+            }
+        }
 
         if state.round.is_multiple_of(SAVE) || state.round == last_round {
             let average = device.export_average()?.to_vec();
@@ -509,17 +630,6 @@ fn schedule_path(checkpoint: &Path) -> PathBuf {
     checkpoint.with_extension("schedule.json")
 }
 
-fn log(folder: Option<&Path>, line: &Value) -> Result<(), Box<dyn Error>> {
-    if let Some(folder) = folder {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(folder.join("metrics.jsonl"))?;
-        writeln!(file, "{line}")?;
-    }
-    Ok(())
-}
-
 /// Plays one tick of all games and returns the decision of each seat.
 fn play_tick(
     device: &mut Device,
@@ -528,7 +638,7 @@ fn play_tick(
     progress: f32,
     settings: Settings,
     inputs: &mut [Bf16],
-    tally: &mut [Tally; 3],
+    rollout: &mut Rollout,
 ) -> Result<Vec<Decision>, Box<dyn Error>> {
     (tables.par_iter_mut())
         .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
@@ -543,13 +653,25 @@ fn play_tick(
     let outputs = device.answer()?;
     let played: Vec<([Decision; 2], Option<Finish>)> = (tables.par_iter_mut())
         .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
-        .map(|(table, outputs)| play_table(table, outputs, planners, progress, settings))
+        .map(|(table, outputs)| {
+            play_table(
+                table,
+                outputs,
+                planners,
+                progress,
+                settings,
+                rollout.recording,
+            )
+        })
         .collect();
     let mut decisions = Vec::with_capacity(BOARDS);
     for (pair, finish) in played {
         decisions.extend(pair);
         if let Some(finish) = finish {
-            let one = &mut tally[finish.tier as usize];
+            if let Some(game) = finish.record {
+                rollout.games.push(*game);
+            }
+            let one = &mut rollout.tally[finish.tier as usize];
             if finish.is_decided {
                 one.decided += 1;
                 one.ticks += u64::from(finish.ticks);
@@ -562,6 +684,7 @@ fn play_tick(
 }
 
 struct Finish {
+    record: Option<Box<GameRecord>>,
     tier: Tier,
     is_decided: bool,
     ticks: u32,
@@ -573,8 +696,12 @@ fn play_table(
     planners: &ThreadPool,
     progress: f32,
     settings: Settings,
+    recording: bool,
 ) -> ([Decision; 2], Option<Finish>) {
     let now = &mut table.now;
+    if recording && now.log.is_none() {
+        now.log = Some(GameLog::new(now.tier, now.seed, now.game.turn()));
+    }
     let mut chosen = [None; 2];
     let mut decisions = [0, 1].map(|player| {
         let seat = &now.seats[player];
@@ -593,6 +720,9 @@ fn play_table(
             })
             .unwrap_or(actions.len() - 1);
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
+        if let Some(log) = &mut now.log {
+            log.choose(now.game.turn(), player, chosen[player], actions.len());
+        }
         Decision {
             chances,
             choice,
@@ -628,6 +758,10 @@ fn play_table(
         decision.is_last = is_last;
     }
     let finish = is_last.then(|| Finish {
+        record: now
+            .log
+            .take()
+            .map(|log| Box::new(log.finish(&now.setup, &now.game, &now.seats))),
         tier: now.tier,
         is_decided: winner.is_some(),
         ticks,
@@ -643,9 +777,12 @@ fn play_table(
 }
 
 fn move_chances(answer: Answer<'_>, actions: &[u16], settings: Settings) -> Vec<f32> {
-    let mut logits = logits(answer, actions);
+    probabilities(logits(answer, actions), settings.sharpness)
+}
+
+fn probabilities(mut logits: Vec<f32>, sharpness: f32) -> Vec<f32> {
     for logit in &mut logits {
-        *logit *= settings.sharpness;
+        *logit *= sharpness;
     }
     softmax(&logits)
 }
@@ -735,7 +872,11 @@ fn grade(
         .map(|((&index, outputs), slopes)| {
             let decision = &decisions[index];
             let mut lesson = Lesson::new(outputs);
-            let chances = move_chances(lesson.answer(), &decision.actions, settings);
+            let raw = logits(lesson.answer(), &decision.actions);
+            let logit_span = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+                - raw.iter().copied().fold(f32::INFINITY, f32::min);
+            let chances = probabilities(raw, settings.sharpness);
+            let mut policy_gradient_sq = 0.0;
             let logs: Vec<f32> = chances.iter().map(|chance| chance.max(1e-9).ln()).collect();
             let entropy = -(chances.iter().zip(&logs))
                 .map(|(chance, log)| chance * log)
@@ -758,7 +899,9 @@ fn grade(
                 } else {
                     chance - before
                 };
-                lesson.push_action(action.into(), settings.sharpness * slope);
+                let scaled = settings.sharpness * slope;
+                policy_gradient_sq += scaled * scaled;
+                lesson.push_action(action.into(), scaled);
             }
             let value_error = lesson.learn_value(decision.value_target, settings.value);
             let win_error = lesson.learn_win(decision.win_target, settings.win);
@@ -774,7 +917,9 @@ fn grade(
                 uniform_entropy: (chances.len() as f32).ln(),
                 value_error,
                 win_error,
-                hidden: is_hidden,
+                hidden: usize::from(!decision.truth.is_known),
+                logit_span,
+                policy_gradient_sq,
                 hidden_nll: -is_hidden * found.max(1e-9).ln(),
             }
         })
