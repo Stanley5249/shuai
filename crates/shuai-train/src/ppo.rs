@@ -10,7 +10,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use parquet_derive::ParquetRecordWriter;
@@ -281,6 +281,14 @@ struct Rollout {
     tally: [Tally; 3],
     games: Vec<GameRecord>,
     recording: bool,
+    timing: Option<PlayTiming>,
+}
+
+#[derive(Default)]
+struct PlayTiming {
+    encode: Duration,
+    answer: Duration,
+    simulate: Duration,
 }
 
 #[derive(ParquetRecordWriter)]
@@ -436,6 +444,7 @@ pub fn train(
     }
     drop(idle);
     let mut store = vec![Bf16::default(); settings.ticks * BOARDS * BOARD_INPUTS];
+    let profile = std::env::var("SHUAI_PROFILE").as_deref() == Ok("1");
     let started = Instant::now();
     let last_round = state.rounds.min(settings.last_round);
     while state.round < last_round {
@@ -448,6 +457,7 @@ pub fn train(
         });
         let mut rollout = Rollout {
             recording: recorder.is_some(),
+            timing: profile.then(PlayTiming::default),
             ..Rollout::default()
         };
         let mut batches = Vec::new();
@@ -462,6 +472,12 @@ pub fn train(
                 inputs,
                 &mut rollout,
             )?);
+        }
+        if let Some(timing) = &rollout.timing {
+            eprintln!(
+                "[ppo {}] encode+copy={:?} answer={:?} simulate+sample={:?}",
+                state.round, timing.encode, timing.answer, timing.simulate
+            );
         }
         let teaches_policy = state.round > settings.critic_rounds;
         let last = estimate(&mut device, &mut tables)?;
@@ -622,6 +638,9 @@ pub fn train(
                 fs::write(schedule_path(path), serde_json::to_vec(&state)?)?;
             }
         }
+        if profile {
+            eprintln!("[ppo {}] through save={:?}", state.round, clock.elapsed());
+        }
     }
     Ok(())
 }
@@ -640,6 +659,7 @@ fn play_tick(
     inputs: &mut [Bf16],
     rollout: &mut Rollout,
 ) -> Result<Vec<Decision>, Box<dyn Error>> {
+    let start = rollout.timing.as_ref().map(|_| Instant::now());
     (tables.par_iter_mut())
         .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
         .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
@@ -650,7 +670,9 @@ fn play_tick(
             }
             shared.copy_from_slice(kept);
         });
+    let encoded = start.map(|_| Instant::now());
     let outputs = device.answer()?;
+    let answered = start.map(|_| Instant::now());
     let played: Vec<([Decision; 2], Option<Finish>)> = (tables.par_iter_mut())
         .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
         .map(|(table, outputs)| {
@@ -679,6 +701,13 @@ fn play_tick(
                 one.open += 1;
             }
         }
+    }
+    if let (Some(timing), Some(start), Some(encoded), Some(answered)) =
+        (&mut rollout.timing, start, encoded, answered)
+    {
+        timing.encode += encoded - start;
+        timing.answer += answered - encoded;
+        timing.simulate += answered.elapsed();
     }
     Ok(decisions)
 }
