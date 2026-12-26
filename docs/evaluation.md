@@ -2,6 +2,14 @@
 
 Run [the rules checks](game.md#evidence) before measuring strength. A game recorded on a public server can test the simulator. Keep those games out of training and checkpoint selection.
 
+## Before training
+
+Look up the question in [past experiments](experiments/README.md). State the baseline, what you expect to change and which result would rule out the idea. Query existing recordings first. Check the denominator, missing games and whether the runs used the same training schedule.
+
+Run the cheapest test that could change the decision. Replay a position, transform an input or compare search budgets with fixed weights. If the question requires learning, start with a short matched run. Before a long run, explain what remains unknown and how the result will determine the next change.
+
+Save the revision, local changes, settings, seeds, checkpoint hashes and outputs outside the checkout in persistent storage. Keep training and external evaluation data separate. [Record the evidence](experiments/README.md#record-a-decision) when it changes a decision.
+
 ## Train
 
 Start independent candidates with `self-play` from random weights. Keep imitation from recordings and timed `practice` runs separate. Never train on external evaluation games.

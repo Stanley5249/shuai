@@ -10,6 +10,7 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 
 ## Game rules and bot experiments
 
+- Check [past experiments](docs/experiments/README.md) before changing the bot. [Query existing runs and test the hypothesis](docs/evaluation.md#before-training) before starting a long training run. Record results that change a decision, including failed approaches.
 - Check [game rules](docs/game.md) for turn behavior and [game data](docs/game.md#client-data) for wire fields. When a rule changes, add a failing example first, update the spec and run `just oracle`. If the simulator disagrees with a capture, isolate the first difference before using its results.
 - Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `just train self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
 - Select changes on paired development maps with `just arena`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.

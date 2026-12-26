@@ -1,0 +1,33 @@
+# Experiments
+
+Start with the question you want to answer. The [evaluation protocol](../evaluation.md) defines a valid match. [Decisions](../decisions.md) explains the choices still in use.
+
+| Question | Evidence |
+| --- | --- |
+| What changed when training moved to TT? | [Device and host time](2026-12-26-throughput.md) |
+| Can we trust the two-model arena? | [Invalid wins and the slot check](2026-12-26-throughput.md#why-did-one-model-win-every-game) |
+| Did more training or more search help? | [Paired development games](2026-12-26-search.md) |
+| Did clipping, discount or prior changes help? | [Training schedules](2026-12-26-search.md#were-the-training-runs-comparable) |
+| Does Shuai attack after finding the general? How often does it split an army? | [Self-play queries](2026-12-26-self-play.md) |
+| Are gradients small? Can Shuai locate an unseen general? | [Training metrics](2026-12-26-self-play.md#what-can-the-gradients-tell-us) and [hidden positions](2026-12-26-spatial-symmetry.md#does-averaging-help) |
+| Does the same position get the same move after rotation or translation? | [Spatial symmetry](2026-12-26-spatial-symmetry.md) |
+
+## Reproduce the December 26 measurements
+
+The date identifies the review of several runs. The v2 experiments used a separate build from the ladder runner. The commands below extract v2 into a temporary directory so they work without switching branches. Run them from the repository root in Bash. Set `runs` to the local archive or a verified copy.
+
+```sh
+export runs="${XDG_DATA_HOME:-$HOME/.local/share}/shuai/experiments/2026-12-26"
+export docs="$PWD/docs/experiments"
+export out="$(mktemp -d)"
+(cd "$runs" && sha256sum -c --quiet "$docs/2026-12-26-self-play/SHA256SUMS")
+tar -xzf "$runs/0826689.tar.gz" -C "$out"
+```
+
+The [checksums](2026-12-26-self-play/SHA256SUMS) identify the source archive, run metadata and selected weights. The archive's own `SHA256SUMS` also covers individual Parquet files. The source comes from `git archive 0826689`. Git alone cannot recover the training data. Keep the original run directory with its `rec/run.json`, published rounds, snapshots and optimizer state. A snapshot supports inference. Resuming requires the matching state and [original budget](../evaluation.md#continuing-training).
+
+## Record a decision
+
+Use `YYYY-MM-DD-topic.md` for a result that changes a choice or rules out a tempting approach. Give the question, comparison, result and decision. Link the query, command or small output beside the claim. Use a matching directory only when needed. Keep weights, replays and raw traces outside Git.
+
+Add a question to this index. When new evidence changes an answer, link the records and preserve the original conditions and measurements. A missing artifact limits what others can verify. Label such results as reported.
