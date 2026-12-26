@@ -125,6 +125,13 @@ impl Shuai {
         self
     }
 
+    /// Plays the hand-written strategy in another style.
+    #[must_use]
+    pub fn with_style(mut self, style: strategy::Style) -> Self {
+        self.strategy = strategy::Strategy::new(style);
+        self
+    }
+
     /// Returns the active search configuration.
     #[must_use]
     pub fn search_config(&self) -> SearchConfig {

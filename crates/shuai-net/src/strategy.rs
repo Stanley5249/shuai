@@ -9,9 +9,55 @@ use std::collections::{BinaryHeap, VecDeque};
 
 use shuai_sim::prelude::{Attack, Terrain, View};
 
-use crate::{Observer, Thoughts, is_safe_move};
+use crate::{Observer, Plan, Thoughts, is_safe_move};
 
 pub(crate) const INF: usize = usize::MAX / 4;
+
+/// How the strategy balances land, safety and attacks.
+///
+/// Each number scales one habit and 1 keeps it as it is, except for `watch`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Style {
+    /// The army to gather before an attack.
+    pub patience: f32,
+    /// The army that stays at the general.
+    pub caution: f32,
+    /// The turns of each round spent on taking land.
+    pub growth: f32,
+    /// The moves that one gathering may take.
+    pub reach: f32,
+    /// How early a neutral city is worth its army. 0 never takes one.
+    pub cities: f32,
+    /// Moves between the general and a visible army that calls the own armies home. 0 leaves
+    /// defense to [`tactical_move`](crate::tactical_move).
+    pub watch: f32,
+    /// Moves of one long gathering in each round, before a strike with all of it. 0 never
+    /// gathers for that long.
+    pub strike: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            patience: 1.0,
+            caution: 1.0,
+            growth: 1.0,
+            reach: 1.0,
+            cities: 1.0,
+            watch: 0.0,
+            strike: 0.0,
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "armies and turns are small"
+)]
+#[expect(clippy::cast_precision_loss, reason = "armies and turns are small")]
+fn scale(number: i32, by: f32) -> i32 {
+    (number as f32 * by).round() as i32
+}
 
 /// Sticky macro state across turns so attack waves and city takes never oscillate.
 #[derive(Debug, Default, Clone)]
@@ -22,14 +68,27 @@ pub struct Strategy {
     city_target: Option<usize>,
     /// Cached rally tile for the current gather phase.
     rally_tile: Option<usize>,
+    /// The long gathering under way, and the tile that it ends on.
+    gathering: Option<(Plan, usize)>,
+    style: Style,
 }
 
 impl Strategy {
+    /// Starts a game in another style.
+    #[must_use]
+    pub fn new(style: Style) -> Self {
+        Self {
+            style,
+            ..Self::default()
+        }
+    }
+
     /// Clears sticky state when rewinding or branching in the sandbox.
     pub fn reset(&mut self) {
         self.attack_tile = None;
         self.city_target = None;
         self.rally_tile = None;
+        self.gathering = None;
     }
 
     /// Decides a move, or takes the network's favorite safe one if no rule applies.
@@ -49,6 +108,7 @@ impl Strategy {
     }
 
     /// Decides the next strategic/tactical move from legal observations and neural beliefs.
+    #[expect(clippy::too_many_lines, reason = "lists the rules in order")]
     #[must_use]
     pub fn decide(
         &mut self,
@@ -68,12 +128,23 @@ impl Strategy {
         let dist_home = bfs_distances(view, observer, &[home], true);
         let dist_target = bfs_distances(view, observer, &[target], true);
         let reserve = compute_home_reserve(view, observer, enemy, scores.opp_army, &dist_home);
+        let reserve = scale(reserve, self.style.caution).max(1);
 
         // 1. Always take an adjacent enemy city or wipe a large adjacent enemy army.
         if let Some(attack) = adjacent_snipe(view, me, enemy, &dist_home)
             && is_safe_move(view, Some(attack))
         {
             self.attack_tile = Some(attack.end);
+            return Some(attack);
+        }
+
+        if let Some(attack) = self.guard(view, me, enemy, home, &dist_home) {
+            return Some(attack);
+        }
+
+        if let Some(attack) =
+            self.gather_everything(view, observer, me, home, reserve, scores, &dist_target)
+        {
             return Some(attack);
         }
 
@@ -108,8 +179,10 @@ impl Strategy {
         };
         let phase = view.turn % 50;
         let rem = 50 - phase;
+        let growth = self.style.growth;
+        let turns = |number| scale(number, growth).unsigned_abs();
         let enemy_near = nearest_enemy_dist(view, observer, enemy, &dist_home) <= 7;
-        if phase < 14
+        if phase < turns(14)
             && !enemy_near
             && let Some(attack) = expand(true)
         {
@@ -151,7 +224,7 @@ impl Strategy {
 
         // 6. Round-end land sweep (last 14 turns before each 50-turn farm tick; longer if behind).
         let behind = scores.my_land + 3 < scores.opp_land;
-        let sweep_window = if behind { 20 } else { 14 };
+        let sweep_window = turns(if behind { 20 } else { 14 });
         if rem <= sweep_window
             && let Some(attack) = expand(false)
         {
@@ -174,6 +247,87 @@ impl Strategy {
 
         // 8. Fallback: expand any available tile toward the predicted enemy general.
         expand(false)
+    }
+
+    /// Follows a long gathering, or starts one when it can end with enough army.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "uses scores, belief, and distance maps"
+    )]
+    fn gather_everything(
+        &mut self,
+        view: &View,
+        observer: &Observer,
+        me: Terrain,
+        home: usize,
+        reserve: i32,
+        scores: Scores,
+        dist_target: &[usize],
+    ) -> Option<Attack> {
+        let moves = usize::try_from(scale(1, self.style.strike)).unwrap_or(0);
+        let starts = scale(14, self.style.growth).unsigned_abs().min(40);
+        if self.gathering.is_none()
+            && self.attack_tile.is_none()
+            && moves > 0
+            && view.turn >= 50
+            && (starts..starts + 6).contains(&(view.turn % 50))
+        {
+            let (plan, root, army) =
+                crate::plan::gathering(view, me, home, dist_target, moves, reserve)?;
+            let needed = launch_threshold(scores.my_army, scores.opp_army, view.turn);
+            if army >= scale(needed, self.style.patience) {
+                self.gathering = Some((plan, root));
+            }
+        }
+        let (plan, root) = self.gathering.as_mut()?;
+        let step = (plan.step(observer)).filter(|&step| is_safe_move(view, Some(step)));
+        if step.is_none() {
+            // The wave takes over with everything that arrived.
+            self.attack_tile = Some(*root);
+            self.gathering = None;
+        }
+        step
+    }
+
+    /// Gathers at the general while a visible army that could take it walks there.
+    fn guard(
+        &mut self,
+        view: &View,
+        me: Terrain,
+        enemy: Terrain,
+        home: usize,
+        dist_home: &[usize],
+    ) -> Option<Attack> {
+        let arrives = |start: usize| {
+            let mut army = view.armies[start] - 1;
+            let mut tile = start;
+            while dist_home[tile] > 1 {
+                let cost = |next: usize| match view.terrain[next] {
+                    terrain if terrain == enemy => 1 - view.armies[next],
+                    _ => view.armies[next] + 1,
+                };
+                tile = (view.grid.neighbors(tile))
+                    .filter(|&next| dist_home[next] < dist_home[tile])
+                    .min_by_key(|&next| cost(next))?;
+                army -= cost(tile);
+            }
+            let grown = i32::try_from(dist_home[start] / 2).unwrap_or(0);
+            (army > view.armies[home] + grown).then_some(dist_home[start])
+        };
+        let watch = usize::try_from(scale(1, self.style.watch)).unwrap_or(0);
+        let moves = (0..view.grid.size())
+            .filter(|&tile| {
+                view.terrain[tile] == enemy
+                    && view.armies[tile] > view.armies[home] / 2
+                    && (1..=watch).contains(&dist_home[tile])
+            })
+            .filter_map(arrives)
+            .min()?;
+        let attack = gather_tree_move(view, me, home, 1, home, moves)?;
+        self.attack_tile = None;
+        self.rally_tile = None;
+        self.gathering = None;
+        is_safe_move(view, Some(attack)).then_some(attack)
     }
 
     #[expect(
@@ -237,14 +391,20 @@ impl Strategy {
                 )
             })?;
         let stack_army = available(view, biggest, home, reserve);
-        let threshold = launch_threshold(scores.my_army, scores.opp_army, view.turn);
+        let patience = self.style.patience;
+        let threshold = scale(
+            launch_threshold(scores.my_army, scores.opp_army, view.turn),
+            patience,
+        );
         let on_front = view
             .grid
             .neighbors(biggest)
             .any(|n| view.terrain[n] == enemy);
         let known_kill = observer.enemy_home().is_some() && stack_army >= 15;
         let ready = stack_army >= threshold
-            || (on_front && stack_army >= 14 && stack_army * 4 >= scores.opp_army.max(1))
+            || (on_front
+                && stack_army >= scale(14, patience)
+                && stack_army * 4 >= scale(scores.opp_army, patience).max(1))
             || (known_kill && dist_target[biggest] <= 12);
         if !ready {
             return None;
@@ -285,8 +445,11 @@ impl Strategy {
 
         let want_city = self.city_target.is_some()
             || my_cities < opp_cities
-            || scores.my_army > scores.opp_army + 20
-            || (view.turn >= 115 && scores.my_army >= scores.opp_army - 5 && my_cities < 3);
+            || scale(scores.my_army - scores.opp_army, self.style.cities) > 20
+            || (self.style.cities > 0.0
+                && scale(115, 1.0 / self.style.cities).unsigned_abs() <= view.turn
+                && scores.my_army >= scores.opp_army - 5
+                && my_cities < 3);
         if !want_city {
             return None;
         }
@@ -379,6 +542,9 @@ impl Strategy {
         let budget = usize::try_from(rem.saturating_sub(10))
             .unwrap_or(10)
             .clamp(6, 18);
+        let budget = usize::try_from(scale(i32::try_from(budget).unwrap_or(18), self.style.reach))
+            .unwrap_or(budget)
+            .max(1);
         let attack = gather_tree_move(view, me, home, reserve, rally, budget)?;
         is_safe_move(view, Some(attack)).then_some(attack)
     }

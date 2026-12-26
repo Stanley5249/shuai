@@ -102,6 +102,21 @@ pub fn plans(view: &View, observer: &Observer, thoughts: &Thoughts) -> Vec<Plan>
     plans
 }
 
+/// Plans a gathering for later attacks and returns it with its last tile and army.
+pub(crate) fn gathering(
+    view: &View,
+    me: Terrain,
+    home: usize,
+    distances: &[usize],
+    moves: usize,
+    reserve: i32,
+) -> Option<(Plan, usize, i32)> {
+    let board = Board { view, me, home };
+    let root = board.best_root(distances, moves, reserve)?;
+    let (steps, army) = board.gather(root, moves, reserve);
+    Some((Plan::new(steps)?, root, army))
+}
+
 struct Board<'a> {
     view: &'a View,
     me: Terrain,

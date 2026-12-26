@@ -5,6 +5,7 @@
 //! ```
 //!
 //! Use `raw:`, `planned:`, `search:`, `hybrid:`, or unprefixed (standard) before either weight path.
+//! Styles of the strategy use brackets too: `standard[patience=2,watch=12]:path`.
 //! Search options use bracket syntax: `search[sims=64,batch=16,cpuct=1.35,static=0.25]:path`.
 //!
 //! Optional flags:
@@ -25,7 +26,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Instant, SystemTime};
 
-use shuai_net::{Evaluator, INPUTS, Network, OUTPUTS, SearchConfig, Shape, Shuai, TOKENS};
+use shuai_net::{Evaluator, INPUTS, Network, OUTPUTS, SearchConfig, Shape, Shuai, Style, TOKENS};
 use shuai_sim::prelude::*;
 
 const LAB: &str = "http://127.0.0.1:8080";
@@ -142,6 +143,7 @@ struct Entry {
     network: Arc<Network>,
     build: BotBuilder,
     config: SearchConfig,
+    style: Style,
 }
 
 // ============================================================================
@@ -1740,6 +1742,7 @@ fn verify_fast_kernel(
 
 fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
     let mut config = SearchConfig::default();
+    let mut style = Style::default();
     let (build, path): (BotBuilder, &str) = match spec.split_once(':') {
         Some((prefix, path)) => {
             let (mode_str, opts) = match prefix.split_once('[') {
@@ -1758,6 +1761,13 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
                         "static" => {
                             config.static_eval_weight = v.parse::<f32>()?.clamp(0.0, 1.0);
                         }
+                        "patience" => style.patience = v.parse()?,
+                        "caution" => style.caution = v.parse()?,
+                        "growth" => style.growth = v.parse()?,
+                        "reach" => style.reach = v.parse()?,
+                        "cities" => style.cities = v.parse()?,
+                        "strike" => style.strike = v.parse()?,
+                        "watch" => style.watch = v.parse()?,
                         _ => return Err(format!("unknown search option: {k}").into()),
                     }
                 }
@@ -1767,6 +1777,7 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
                 "planned" => (Shuai::planned, path),
                 "search" => (Shuai::search, path),
                 "hybrid" => (Shuai::hybrid, path),
+                "standard" => (Shuai::new, path),
                 _ => (Shuai::new, spec),
             }
         }
@@ -1777,6 +1788,7 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
         network: Arc::new(Network::decode(&std::fs::read(path)?)?),
         build,
         config,
+        style,
     })
 }
 
@@ -1802,6 +1814,7 @@ fn play_one(
         let entry = &entries[index];
         (entry.build)(Arc::clone(&entry.network))
             .with_search_config(entry.config)
+            .with_style(entry.style)
             .with_evaluator(Arc::clone(&evals[index]))
     });
     let mut stats = [SideStats::default(), SideStats::default()];

@@ -20,7 +20,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
-    Answer, Network, OpeningPlan, OpeningStep, PASS, Strategy, Thoughts, tactical_move,
+    Answer, Network, OpeningPlan, OpeningStep, PASS, Strategy, Style, Thoughts, tactical_move,
 };
 use shuai_sim::prelude::*;
 
@@ -326,8 +326,23 @@ fn pick_strategies(settings: Settings, rng: &mut Rng) -> [Option<Strategy>; 2] {
     [0, 1].map(|player| {
         let is_played =
             roll < settings.lesson || player == rival && roll < settings.lesson + settings.rival;
-        is_played.then(Strategy::default)
+        is_played.then(|| Strategy::new(pick_style(rng)))
     })
+}
+
+/// Draws how a rival plays, so that beating one style is not enough.
+fn pick_style(rng: &mut Rng) -> Style {
+    let mut between = |least: f32, most: f32| least + rng.f32() * (most - least);
+    Style {
+        patience: between(0.6, 2.0),
+        caution: between(0.5, 2.5),
+        growth: between(0.7, 2.2),
+        reach: between(0.7, 2.0),
+        cities: between(0.0, 2.0),
+        // A part of the rivals never does these.
+        watch: between(-8.0, 24.0).max(0.0),
+        strike: between(-15.0, 35.0).max(0.0),
+    }
 }
 
 /// Threads that keep a shelf of games past their planned opening.

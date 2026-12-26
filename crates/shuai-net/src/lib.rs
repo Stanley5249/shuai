@@ -28,7 +28,7 @@ pub use search::{
     SEARCH_WEIGHTS, SearchConfig, SearchWeights, SelfPlayCandidate, propose_selfplay_candidates,
     rank_candidates, static_board_eval,
 };
-pub use strategy::Strategy;
+pub use strategy::{Strategy, Style};
 use tactics::is_safe_move;
 pub use tactics::{OpeningPlan, OpeningStep, tactical_move};
 
