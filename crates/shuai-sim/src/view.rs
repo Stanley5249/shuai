@@ -4,7 +4,7 @@ use crate::game::Game;
 use crate::grid::Grid;
 
 /// What a tile holds, as far as the observer knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Terrain {
     /// A tile nobody owns, which may be a city.
     Empty,
@@ -33,7 +33,7 @@ impl Terrain {
 }
 
 /// One player's line on the leaderboard, which everyone can see.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Score {
     /// Whose score it is.
     pub player: usize,
@@ -50,7 +50,7 @@ pub struct Score {
 }
 
 /// What one player knows after a turn.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct View {
     /// Whose view it is.
     pub player: usize,

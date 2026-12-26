@@ -64,6 +64,23 @@ pub(crate) struct Player {
     pub(crate) destroyed: Vec<i64>,
 }
 
+/// Everything a game for two needs to go on from any turn.
+#[derive(Debug, Clone)]
+pub struct Position {
+    /// The map's dimensions.
+    pub grid: Grid,
+    /// How many turns have passed.
+    pub turn: u32,
+    /// What each tile holds, without fog.
+    pub terrain: Vec<Terrain>,
+    /// The army on each tile.
+    pub armies: Vec<i32>,
+    /// The tiles with a city.
+    pub cities: Vec<usize>,
+    /// The general of each player.
+    pub generals: [usize; 2],
+}
+
 /// One running game.
 #[derive(Debug, Clone)]
 pub struct Game {
@@ -139,6 +156,58 @@ impl Game {
         };
         game.refresh_visibility();
         Ok(game)
+    }
+
+    /// Continues a game for two at speed 1, without its past moves.
+    ///
+    /// # Panics
+    /// Panics if a player does not own the own general, or if an array does not fit the map.
+    #[must_use]
+    pub fn resume(position: Position) -> Self {
+        let Position {
+            grid,
+            turn,
+            terrain,
+            armies,
+            cities,
+            generals,
+        } = position;
+        assert!(terrain.len() == grid.size() && armies.len() == grid.size());
+        let players = (0..2)
+            .map(|player| {
+                assert_eq!(terrain[generals[player]], as_owner(player));
+                Player {
+                    general: Some(generals[player]),
+                    home: generals[player],
+                    home_seen: 0,
+                    team: if player == 0 { 1 } else { 2 },
+                    allies: 1 << player,
+                    dead: false,
+                    has_kill: false,
+                    attack_index: 0,
+                    surrender: None,
+                    queue: VecDeque::new(),
+                    destroyed: vec![0; 2],
+                }
+            })
+            .collect();
+        let mut game = Self {
+            grid,
+            visible: vec![0; terrain.len()],
+            terrain,
+            armies,
+            cities,
+            players,
+            deaths: Vec::new(),
+            turn,
+            winning_team: None,
+            speed: 1.0,
+            idle_turns: 0,
+            moves: Vec::new(),
+            exits: Vec::new(),
+        };
+        game.refresh_visibility();
+        game
     }
 
     /// Returns the map's dimensions.

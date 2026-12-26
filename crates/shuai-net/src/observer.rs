@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
 
-use shuai_sim::prelude::{Attack, Terrain, View};
+use shuai_sim::prelude::{Attack, Game, Position, Terrain, View};
 
 use crate::{CELLS, CHANNELS, Frame, GLOBALS, INPUTS};
 
@@ -229,6 +229,114 @@ impl Observer {
     #[must_use]
     pub fn is_known_city(&self, tile: usize) -> bool {
         self.is_city.get(tile).copied().unwrap_or(false)
+    }
+
+    /// Returns whether `tile` is in sight now.
+    #[must_use]
+    pub fn is_visible(&self, tile: usize) -> bool {
+        self.is_visible[tile]
+    }
+
+    /// Returns the opponent's number.
+    pub(crate) fn enemy(&self) -> u8 {
+        u8::from(self.player == 0)
+    }
+
+    /// Returns the opponent's army and land on the leaderboard.
+    pub(crate) fn enemy_score(&self) -> (i64, u32) {
+        *(self.enemy_scores.front()).expect("every view has the leaderboard")
+    }
+
+    /// Returns which tiles a way without obstacles may join to the own general.
+    pub(crate) fn joined_land(&self) -> Vec<bool> {
+        let mut is_joined = vec![false; self.terrain.len()];
+        is_joined[self.home] = true;
+        let mut open = vec![self.home];
+        while let Some(tile) = open.pop() {
+            for next in self.frame.grid().neighbors(tile) {
+                let is_blocked =
+                    matches!(self.terrain[next], Terrain::Mountain | Terrain::FogObstacle)
+                        || self.is_city[next];
+                if !is_blocked && !is_joined[next] {
+                    is_joined[next] = true;
+                    open.push(next);
+                }
+            }
+        }
+        is_joined
+    }
+
+    /// Builds a full position from what is known. `fill` adds the opponent's hidden land.
+    ///
+    /// Obstacles in the fog are mountains unless `fill` makes them cities.
+    pub(crate) fn complete(
+        &self,
+        enemy_home: usize,
+        fill: impl FnOnce(&mut [Terrain], &mut [i32], &mut Vec<usize>),
+    ) -> Position {
+        let mut terrain: Vec<Terrain> = (self.terrain.iter().zip(&self.is_visible))
+            .map(|(&terrain, &is_visible)| match terrain {
+                Terrain::Fog => Terrain::Empty,
+                Terrain::FogObstacle => Terrain::Mountain,
+                Terrain::Player(_) if !is_visible => Terrain::Empty,
+                known => known,
+            })
+            .collect();
+        let mut armies: Vec<i32> = (0..terrain.len())
+            .map(|tile| match self.terrain[tile] {
+                Terrain::Fog | Terrain::FogObstacle => 0,
+                Terrain::Player(_) if !self.is_visible[tile] => 0,
+                _ => self.armies[tile],
+            })
+            .collect();
+        let mut cities: Vec<usize> = (0..terrain.len())
+            .filter(|&tile| self.is_city[tile])
+            .collect();
+        fill(&mut terrain, &mut armies, &mut cities);
+        let mut generals = [self.home; 2];
+        generals[usize::from(self.enemy())] = enemy_home;
+        Position {
+            grid: self.frame.grid(),
+            turn: self.turn,
+            terrain,
+            armies,
+            cities,
+            generals,
+        }
+    }
+
+    /// Returns what the opponent knows if `game` is the true position.
+    ///
+    /// The opponent remembers what its land known to this player had in sight.
+    #[expect(clippy::cast_precision_loss, reason = "city counts are small")]
+    pub(crate) fn opponent(&self, game: &Game) -> Self {
+        let player = usize::from(self.enemy());
+        let mut opponent = Self::new(&game.view(player, false), self.frame.clone())
+            .expect("the opponent has a general");
+        let truth = game.view(player, true);
+        for (tile, _) in self
+            .is_exposed
+            .iter()
+            .enumerate()
+            .filter(|&(_, &seen)| seen)
+        {
+            if !opponent.is_seen[tile] {
+                opponent.is_seen[tile] = true;
+                opponent.terrain[tile] = truth.terrain[tile];
+                opponent.armies[tile] = truth.armies[tile];
+                opponent.is_city[tile] = truth.cities.contains(&tile);
+            }
+        }
+        if self.is_exposed[self.home] {
+            opponent.enemy_home = Some(self.home);
+        }
+        opponent.is_exposed.clone_from(&self.is_seen);
+        opponent.my_scores.clone_from(&self.enemy_scores);
+        opponent.enemy_scores.clone_from(&self.my_scores);
+        opponent.inferred_enemy_cities = (0..self.is_city.len())
+            .filter(|&tile| self.is_city[tile] && self.is_mine(tile))
+            .count() as f32;
+        opponent
     }
 
     /// Iterates over the actions that the rules allow now, without the pass.

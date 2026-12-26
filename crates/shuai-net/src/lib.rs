@@ -7,6 +7,7 @@
 //! The crate has no I/O, clock or thread, so it also runs as WebAssembly.
 
 mod answer;
+mod belief;
 mod bot;
 mod frame;
 mod network;
@@ -16,6 +17,7 @@ mod strategy;
 mod tactics;
 
 pub use answer::{Answer, PASS};
+pub use belief::Belief;
 pub use bot::{Shuai, Thoughts};
 pub use frame::Frame;
 pub use network::{Evaluator, Network, NetworkError, Shape};

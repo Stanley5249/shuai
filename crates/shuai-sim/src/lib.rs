@@ -40,7 +40,7 @@ mod view;
 pub mod prelude {
     pub use crate::arena::play;
     pub use crate::bot::{Bot, Roster};
-    pub use crate::game::{Attack, Defeat, Game, Move};
+    pub use crate::game::{Attack, Defeat, Game, Move, Position};
     pub use crate::generate::random_map;
     pub use crate::grid::Grid;
     pub use crate::replay::{Playback, Replay, ReplayError};
