@@ -309,12 +309,20 @@ impl Observer {
     ///
     /// # Panics
     /// Panics if `inputs.len() != self.frame().tokens() * INPUTS`.
+    pub fn encode(&self, inputs: &mut [f32]) {
+        self.encode_for(&self.frame, inputs);
+    }
+
+    /// Writes what the network reads using an alternate [`Frame`] over the same board grid.
+    ///
+    /// # Panics
+    /// Panics if `frame.grid() != self.frame().grid()` or `inputs.len() != frame.tokens() * INPUTS`.
     #[expect(
         clippy::cast_precision_loss,
         clippy::too_many_lines,
         reason = "armies and turns fit f32; single pass over tiles avoids extra scratch reads"
     )]
-    pub fn encode(&self, inputs: &mut [f32]) {
+    pub fn encode_for(&self, frame: &Frame, inputs: &mut [f32]) {
         #[derive(Default)]
         struct EncodeScratch {
             from_home: Vec<u16>,
@@ -327,11 +335,12 @@ impl Observer {
             static SCRATCH: RefCell<EncodeScratch> = RefCell::new(EncodeScratch::default());
         }
 
-        let expected = self.frame.tokens() * INPUTS;
+        assert_eq!(frame.grid(), self.frame.grid());
+        let expected = frame.tokens() * INPUTS;
         assert_eq!(inputs.len(), expected);
         inputs.fill(0.0);
         let size = self.armies.len();
-        let grid = self.frame.grid();
+        let grid = frame.grid();
         let my_total_army = self
             .my_scores
             .front()
@@ -433,7 +442,7 @@ impl Observer {
             let is_end = |attack: Option<Attack>, tile| attack.is_some_and(|step| step.end == tile);
 
             for tile in 0..size {
-                let slot = self.frame.slot(tile);
+                let slot = frame.slot(tile);
                 let start = slot / CELLS * INPUTS + slot % CELLS * CHANNELS;
                 let cell = &mut inputs[start..start + CHANNELS];
                 let terrain = self.terrain[tile];
@@ -510,7 +519,7 @@ impl Observer {
                 cell[35] = (border_dist as f32 / 12.0).min(1.0);
 
                 // 36..52: Frame-aligned Directional Edges & Full/Half Action Outcomes (4 * 4)
-                let around = self.frame.around(tile);
+                let around = frame.around(tile);
                 for (dir, neighbor) in around.into_iter().enumerate() {
                     let base = 36 + dir * 4;
                     let Some(next) = neighbor else {

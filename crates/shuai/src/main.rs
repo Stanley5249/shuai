@@ -146,6 +146,13 @@ fn parse_search_env(using_tt: bool) -> Result<(SearchConfig, Duration)> {
             .wrap_err("SHUAI_SEARCH_STATIC must be a float in [0, 1]")?
             .clamp(0.0, 1.0);
     }
+    if let Ok(raw) = std::env::var("SHUAI_VIEWS") {
+        cfg.views = raw
+            .parse::<usize>()
+            .into_diagnostic()
+            .wrap_err("SHUAI_VIEWS must be a positive integer")?
+            .clamp(1, 4);
+    }
     let ms = match std::env::var("SHUAI_SEARCH_MS") {
         Ok(raw) => raw
             .parse::<u64>()

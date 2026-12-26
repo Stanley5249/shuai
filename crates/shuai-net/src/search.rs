@@ -66,6 +66,8 @@ pub struct SearchConfig {
     pub child_width: usize,
     /// Weight in `[0.0, 1.0]` on legal static board evaluation blended with `V_nn(s')`.
     pub static_eval_weight: f32,
+    /// Number of symmetry/shift views averaged at the root evaluation (`1` = single canonical view).
+    pub views: usize,
 }
 
 impl Default for SearchConfig {
@@ -77,6 +79,7 @@ impl Default for SearchConfig {
             root_width: 10,
             child_width: 5,
             static_eval_weight: 0.25,
+            views: 1,
         }
     }
 }

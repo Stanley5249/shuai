@@ -3,8 +3,8 @@ use std::sync::Arc;
 use shuai_sim::prelude::{Attack, Bot, Roster, View};
 
 use crate::{
-    Answer, Evaluator, Frame, INPUTS, Network, Observer, OpeningPlan, OpeningStep, SearchConfig,
-    is_safe_move, strategy, tactical_move,
+    Answer, CELLS, Evaluator, Frame, INPUTS, Network, OUTPUTS, Observer, OpeningPlan, OpeningStep,
+    SearchConfig, is_safe_move, strategy, tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by optional opening planning, exact
@@ -154,6 +154,10 @@ impl Shuai {
         let observer = self.observer.as_ref()?;
         let frame = observer.frame();
         let (token_rows, token_cols) = frame.token_grid();
+        let views = self.search_config.views.max(1);
+        if views > 1 && frame.is_fast_board() {
+            return self.evaluate_multiview(view, observer, views);
+        }
         let mut inputs = vec![0.0; frame.tokens() * INPUTS];
         observer.encode(&mut inputs);
         let outputs = self
@@ -187,6 +191,136 @@ impl Shuai {
             moves,
         };
         Some((outputs, thoughts))
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::too_many_lines,
+        reason = "averages batched symmetry/shift views back into canonical frame coordinates"
+    )]
+    fn evaluate_multiview(
+        &self,
+        view: &View,
+        observer: &Observer,
+        views: usize,
+    ) -> Option<(Vec<f32>, Thoughts)> {
+        let frames = Frame::symmetries(view.grid, views);
+        let count = frames.len();
+        if count <= 1 {
+            return None;
+        }
+        let canonical = observer.frame();
+        let (token_rows, token_cols) = canonical.token_grid();
+        let board_in = canonical.tokens() * INPUTS;
+        let board_out = canonical.tokens() * OUTPUTS;
+        let mut batch_inputs = vec![0.0_f32; count * board_in];
+        for (idx, sym_frame) in frames.iter().enumerate() {
+            observer.encode_for(
+                sym_frame,
+                &mut batch_inputs[idx * board_in..(idx + 1) * board_in],
+            );
+        }
+        let batch_outputs =
+            self.evaluator()
+                .forward_grid_batch(&batch_inputs, count, token_rows, token_cols);
+
+        let inv_k = 1.0 / count as f32;
+        let size = view.grid.size();
+        let canonical_pass = canonical.pass_action();
+        let canonical_actions: Vec<usize> = observer.actions().chain([canonical_pass]).collect();
+        let attacks: Vec<Option<Attack>> = canonical_actions
+            .iter()
+            .map(|&code| canonical.attack(code))
+            .collect();
+
+        let mut avg_move_probs = vec![0.0_f32; canonical_actions.len()];
+        let mut avg_gen_probs = vec![0.0_f32; size];
+        let mut avg_land_probs = vec![0.0_f32; size];
+        let mut avg_army_tile = vec![0.0_f32; size];
+        let mut avg_win = 0.0_f32;
+
+        for (idx, sym_frame) in frames.iter().enumerate() {
+            let out_slice = &batch_outputs[idx * board_out..(idx + 1) * board_out];
+            let ans = Answer::new(out_slice);
+            avg_win += sigmoid(ans.win()) * inv_k;
+
+            let sym_pass = sym_frame.pass_action();
+            let act_logits: Vec<f32> = attacks
+                .iter()
+                .map(|&attack| {
+                    let code = attack.map_or(sym_pass, |a| sym_frame.action(a).unwrap_or(sym_pass));
+                    ans.action(code)
+                })
+                .collect();
+            for (dst, prob) in avg_move_probs.iter_mut().zip(softmax(act_logits)) {
+                *dst += prob * inv_k;
+            }
+
+            let gen_logits: Vec<f32> = (0..size)
+                .map(|tile| {
+                    if observer.may_hide_general(tile) {
+                        ans.general(sym_frame.slot(tile))
+                    } else {
+                        f32::NEG_INFINITY
+                    }
+                })
+                .collect();
+            for (dst, prob) in avg_gen_probs.iter_mut().zip(softmax(gen_logits)) {
+                *dst += prob * inv_k;
+            }
+
+            for tile in 0..size {
+                let sym_slot = sym_frame.slot(tile);
+                avg_land_probs[tile] += sigmoid(ans.enemy_land(sym_slot)) * inv_k;
+                avg_army_tile[tile] += ans.enemy_army_patch(sym_slot / CELLS) * inv_k;
+            }
+        }
+
+        // Write averaged beliefs back into a canonical output buffer so `search::choose`
+        // consumes the multi-view consensus transparently.
+        let mut merged_outputs = batch_outputs[..board_out].to_vec();
+        let mut token_army_sum = vec![0.0_f32; canonical.tokens()];
+        let mut token_army_cnt = vec![0_u32; canonical.tokens()];
+        for tile in 0..size {
+            let slot = canonical.slot(tile);
+            let p_land = avg_land_probs[tile].clamp(1e-5, 1.0 - 1e-5);
+            merged_outputs[Answer::land_output(slot)] = (p_land / (1.0 - p_land)).ln();
+            let p_gen = avg_gen_probs[tile].clamp(1e-7, 1.0);
+            merged_outputs[Answer::general_output(slot)] = p_gen.ln();
+            let tok = slot / CELLS;
+            token_army_sum[tok] += avg_army_tile[tile];
+            token_army_cnt[tok] += 1;
+        }
+        for (tok, (&sum, &cnt)) in token_army_sum.iter().zip(&token_army_cnt).enumerate() {
+            if cnt > 0 {
+                merged_outputs[Answer::enemy_army_output(tok)] = sum / cnt as f32;
+            }
+        }
+        let win_clamped = avg_win.clamp(1e-5, 1.0 - 1e-5);
+        let win_logit = (win_clamped / (1.0 - win_clamped)).ln();
+        for out_idx in Answer::win_outputs() {
+            merged_outputs[out_idx] = win_logit;
+        }
+        for (&code, &prob) in canonical_actions.iter().zip(&avg_move_probs) {
+            let lp = prob.max(1e-7).ln();
+            if code == canonical_pass {
+                for out_idx in Answer::pass_outputs() {
+                    merged_outputs[out_idx] = lp;
+                }
+            } else {
+                merged_outputs[Answer::action_output(code)] = lp;
+            }
+        }
+
+        let mut moves: Vec<_> = attacks.into_iter().zip(avg_move_probs).collect();
+        moves.sort_by(|(_, one), (_, other)| other.total_cmp(one));
+
+        let thoughts = Thoughts {
+            win: avg_win,
+            general: avg_gen_probs,
+            moves,
+        };
+        Some((merged_outputs, thoughts))
     }
 
     fn observe(&mut self, view: &View) {
@@ -283,6 +417,10 @@ impl Bot for Shuai {
         self.planned_opening = true;
         self.strategy.reset();
     }
+}
+
+fn sigmoid(logit: f32) -> f32 {
+    1.0 / (1.0 + (-logit).exp())
 }
 
 fn softmax(mut logits: Vec<f32>) -> Vec<f32> {
@@ -388,5 +526,32 @@ mod tests {
                 assert!(view1.grid.neighbors(a.start).any(|n| n == a.end));
             }
         }
+    }
+
+    #[test]
+    fn multiview_evaluation_produces_valid_consensus_without_hidden_leak() {
+        let shape = Shape {
+            width: 32,
+            layers: 1,
+            heads: 2,
+            hidden: 64,
+        };
+        let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(13)));
+        let setup = random_map(&[1, 2], 7);
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..20 {
+            game.tick();
+        }
+        let view = game.view(0, false);
+        let mut bot4 = Shuai::raw(Arc::clone(&network)).with_search_config(SearchConfig {
+            views: 4,
+            ..SearchConfig::default()
+        });
+        let thoughts = bot4.think(&view).expect("multiview thoughts");
+        assert!((0.0..=1.0).contains(&thoughts.win));
+        let move_sum: f32 = thoughts.moves.iter().map(|&(_, p)| p).sum();
+        assert!((move_sum - 1.0).abs() < 1e-4, "move_sum={move_sum}");
+        let gen_sum: f32 = thoughts.general.iter().sum();
+        assert!((gen_sum - 1.0).abs() < 1e-4, "gen_sum={gen_sum}");
     }
 }

@@ -52,6 +52,59 @@ impl Frame {
         ))
     }
 
+    /// Returns up to `count` symmetry/shift frames for multi-view test-time averaging.
+    ///
+    /// Always starts with the canonical [`Frame::new`] layout. On fast `24x24` boards, adds
+    /// horizontal mirror, clockwise 90-degree rotation, and a 1-tile shift (or 180-degree
+    /// rotation on exact `24x24` maps) so all views share the `8x8` token grid and pack into
+    /// a single batched forward pass. Larger boards return only the canonical frame.
+    #[must_use]
+    pub fn symmetries(grid: Grid, count: usize) -> Vec<Self> {
+        let Some(canonical) = Self::new(grid) else {
+            return Vec::new();
+        };
+        if count <= 1 || !canonical.is_fast_board() {
+            return vec![canonical];
+        }
+        let mut frames = Vec::with_capacity(count.min(4));
+        frames.push(canonical);
+        if frames.len() < count {
+            frames.push(Self::place(
+                grid,
+                [false, false, true],
+                (0, 0),
+                FAST_TOKEN_SIDE,
+                FAST_TOKEN_SIDE,
+            ));
+        }
+        if frames.len() < count {
+            frames.push(Self::place(
+                grid,
+                [true, false, true],
+                (0, 0),
+                FAST_TOKEN_SIDE,
+                FAST_TOKEN_SIDE,
+            ));
+        }
+        if frames.len() < count {
+            let (turns, corner) = if grid.width < SIDE {
+                ([false, false, false], (0, 1))
+            } else if grid.height < SIDE {
+                ([false, false, false], (1, 0))
+            } else {
+                ([false, true, true], (0, 0))
+            };
+            frames.push(Self::place(
+                grid,
+                turns,
+                corner,
+                FAST_TOKEN_SIDE,
+                FAST_TOKEN_SIDE,
+            ));
+        }
+        frames
+    }
+
     /// Turns a map at random and places it anywhere on its token board.
     ///
     /// # Panics
@@ -279,6 +332,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn symmetries_produce_four_fast_frames_that_round_trip_moves() {
+        for (width, height) in [(18, 22), (24, 24)] {
+            let grid = Grid { width, height };
+            let frames = Frame::symmetries(grid, 4);
+            assert_eq!(frames.len(), 4);
+            for frame in &frames {
+                assert!(frame.is_fast_board());
+                for start in [0, grid.size() / 2, grid.size() - 1] {
+                    for end in grid.neighbors(start) {
+                        let attack = Attack {
+                            start,
+                            end,
+                            half: false,
+                        };
+                        let action = frame.action(attack).unwrap();
+                        assert_eq!(frame.attack(action), Some(attack));
+                    }
+                }
+            }
+        }
+        let large = Frame::symmetries(
+            Grid {
+                width: 32,
+                height: 32,
+            },
+            4,
+        );
+        assert_eq!(large.len(), 1);
     }
 
     fn step(slot: usize, direction: usize, token_cols: usize) -> usize {
