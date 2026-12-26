@@ -21,7 +21,7 @@ pub struct Attack {
 }
 
 /// A move the game executed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Move {
     /// Who moved.
     pub player: usize,

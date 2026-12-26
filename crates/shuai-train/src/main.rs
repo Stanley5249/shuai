@@ -1,6 +1,7 @@
 //! Trains the Shuai network.
 //!
 //! ```text
+//! shuai-train export-replay <game.json> <output.gior>
 //! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
 //! shuai-train self-play <seed> <output> <rounds>
 //! shuai-train practice <weights> <output> [minutes]
@@ -109,6 +110,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(Duration::from_secs_f32(60.0 * minutes))
     };
     match arguments.as_slice() {
+        ["export-replay", input, output] => {
+            use std::io::Write;
+            let (replay, end) = shuai_sim::prelude::Replay::from_self_play(&fs::read(input)?)?;
+            if end > replay.finish().turn() {
+                eprintln!("Keep the JSON to preserve trailing waits through tick {end}.");
+            }
+            fs::File::create_new(output)?.write_all(&replay.encode())?;
+            Ok(())
+        }
         ["imitate", folder, output, rest @ ..] => {
             let first = match rest.get(1) {
                 Some(path) => load(path)?,
@@ -144,7 +154,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             seed.parse()?,
             generations.parse()?,
         ),
-        _ => Err("use imitate, self-play, practice, compare or tune-search".into()),
+        _ => Err("use export-replay, imitate, self-play, practice, compare or tune-search".into()),
     }
 }
 

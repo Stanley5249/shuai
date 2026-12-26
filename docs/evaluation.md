@@ -54,12 +54,24 @@ db.sql("""
            countif(first_general_attack_tick IS NOT NULL) AS attacked_general
     FROM player_games GROUP BY ALL
 """).show()
-db.sql("SELECT replay, end_tick FROM games WHERE sampled ORDER BY round_id DESC LIMIT 5").show()
+game = db.execute("""
+    SELECT run, game_id FROM games
+    ORDER BY truncated DESC, round_id DESC, game_id LIMIT 1
+""").fetchone()
+if game:
+    replay = db.execute("SELECT to_json(r) FROM replay(?, ?) r", game).fetchone()[0]
+    path = Path(game[0]) / (game[1] + ".json")
+    path.write_text(replay)
+    print(path)
 PY
 ```
 
-Open a sampled `.gior` in the Lab. Replays contain executed moves. Use `end_tick` for trailing waits in a timeout. About one game in 32 also has `decisions` for both players. A null source means pass. Search advantages are signed integers in units of 1/127. They are null when the trainer stored no search target.
+Open the exported JSON in the Lab under Replay > Choose File. The Lab checks the executed moves and winner against the simulator. JSON preserves the final tick even if both players waited. To share a standard `.gior`, use the Lab download or run `cargo run -p shuai-train -- export-replay <game.json> <output.gior>`. Keep the JSON for trailing waits and keep original server files for audits.
 
+The trainer writes Parquet with Snappy compression. DuckDB reads completed rounds directly. Schema 2 records all finished games, including timeouts. Start a new recording directory if resuming a checkpoint from schema 1. Keep the earlier directory for its sampled `.gior` files.
+
+- `maps.setup` holds the original setup, including tile order, teams and speed. Join on `(run, game_id)`. Sort `moves` and `exits` by `sequence` within a game to preserve same-tick order. Both use zero-based ticks.
+- `decisions` contains both players' choices for about one game in 32. A null source means pass. Compare with executed `moves` by player and tick. Search advantages are signed integers in units of 1/127. They are null when the trainer stored no search target.
 - `rounds` counts per-round simulator ticks across all tables, excluding warmup and search. Each tick gives both players a decision. Two ticks advance the displayed turn by one. `round_id` on a game marks the round it ended.
 - `updates` records optimizer steps, pre-clip gradient norms and batch means. `general_probability` is the mean probability assigned to the true location.
 - `games` includes timeouts with a null winner. `player_games` records the first observed enemy tile, first observed enemy general and first executed attack on that general. Attack and final score data come from the simulator after play.

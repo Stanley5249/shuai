@@ -11,7 +11,7 @@ use parquet::record::RecordWriter;
 use parquet_derive::ParquetRecordWriter;
 use serde_json::{Value, json};
 use shuai_net::Shape;
-use shuai_sim::prelude::Replay;
+use shuai_sim::prelude::Setup;
 
 use super::{BatchMetrics, Budget, Finished, TABLES, TURNS, Table};
 
@@ -105,11 +105,38 @@ struct Decision {
     best_advantage: Option<i32>,
 }
 
+#[derive(ParquetRecordWriter)]
+struct MapRow {
+    game_id: String,
+    setup_json: String,
+}
+
+#[derive(ParquetRecordWriter)]
+struct MoveRow {
+    game_id: String,
+    sequence: usize,
+    tick: u32,
+    player: usize,
+    source_tile: usize,
+    target_tile: usize,
+    half: bool,
+}
+
+#[derive(ParquetRecordWriter)]
+struct ExitRow {
+    game_id: String,
+    sequence: usize,
+    tick: u32,
+    player: usize,
+}
+
 pub(super) struct GameRecord {
     game: GameSummary,
     players: [PlayerSummary; 2],
     decisions: Vec<Decision>,
-    replay: Option<Replay>,
+    setup: Setup,
+    moves: Vec<MoveRow>,
+    exits: Vec<ExitRow>,
 }
 
 impl GameRecord {
@@ -162,14 +189,33 @@ impl GameRecord {
                 final_land: score.land,
             }
         });
-        let replay = sampled.then(|| {
-            Replay::record(
-                id.clone(),
-                vec!["P0".into(), "P1".into()],
-                table.setup.clone(),
-                &table.game,
-            )
-        });
+        let moves = table
+            .game
+            .moves()
+            .iter()
+            .enumerate()
+            .map(|(sequence, m)| MoveRow {
+                game_id: id.clone(),
+                sequence,
+                tick: m.turn,
+                player: m.player,
+                source_tile: m.start,
+                target_tile: m.end,
+                half: m.half,
+            })
+            .collect();
+        let exits = table
+            .game
+            .exits()
+            .iter()
+            .enumerate()
+            .map(|(sequence, &(player, tick))| ExitRow {
+                game_id: id.clone(),
+                sequence,
+                player,
+                tick,
+            })
+            .collect();
         Self {
             game: GameSummary {
                 round_id: 0,
@@ -185,7 +231,9 @@ impl GameRecord {
             },
             players,
             decisions,
-            replay,
+            setup: table.setup.clone(),
+            moves,
+            exits,
         }
     }
 }
@@ -227,7 +275,7 @@ impl Recorder {
             return None;
         };
         let config = json!({
-            "schema": 1, "seed": std::env::args().nth(2), "initial_rng": rng,
+            "schema": 2, "seed": std::env::args().nth(2), "initial_rng": rng,
             "rounds": total.get(), "tables": TABLES, "ticks_per_round": TURNS,
             "width": shape.width, "layers": shape.layers, "heads": shape.heads, "hidden": shape.hidden,
             "candidates": candidates, "native_optimizer": native,
@@ -309,16 +357,25 @@ impl Recorder {
         let mut games = Vec::new();
         let mut players = Vec::new();
         let mut decisions = Vec::new();
+        let mut maps = Vec::new();
+        let mut moves = Vec::new();
+        let mut exits = Vec::new();
         for item in finished {
             let mut record = item.record.ok_or("missing game record")?;
             record.game.round_id = round_id;
-            if let Some(replay) = record.replay {
-                fs::write(dir.join(format!("{}.gior", replay.id)), replay.encode())?;
-            }
+            maps.push(MapRow {
+                game_id: record.game.game_id.clone(),
+                setup_json: serde_json::to_string(&record.setup)?,
+            });
+            moves.append(&mut record.moves);
+            exits.append(&mut record.exits);
             games.push(record.game);
             players.extend(record.players);
             decisions.append(&mut record.decisions);
         }
+        write(&dir.join("maps.parquet"), &maps)?;
+        write(&dir.join("moves.parquet"), &moves)?;
+        write(&dir.join("exits.parquet"), &exits)?;
         write(&dir.join("games.parquet"), &games)?;
         write(&dir.join("players.parquet"), &players)?;
         write(&dir.join("decisions.parquet"), &decisions)?;
@@ -431,18 +488,15 @@ mod tests {
         let dir = root.join("rounds/000001");
         for (name, count) in [
             ("games", 1),
+            ("maps", 1),
+            ("moves", i64::try_from(table.game.moves().len()).unwrap()),
+            ("exits", 0),
             ("players", 2),
             ("updates", 1),
             ("decisions", 400),
         ] {
             assert_eq!(rows(&dir.join(format!("{name}.parquet"))), count);
         }
-        let replay = Replay::decode(&fs::read(dir.join(format!("{id}.gior"))).unwrap()).unwrap();
-        let mut playback = replay.play();
-        for _ in 0..table.turn_limit {
-            playback.tick();
-        }
-        assert_eq!(playback.game().moves(), table.game.moves());
-        assert_eq!(playback.game().scores(), table.game.scores());
+        assert!(!dir.join(format!("{id}.gior")).exists());
     }
 }

@@ -7,7 +7,7 @@ use thiserror::Error;
 use crate::arena;
 use crate::bot::{Bot, Roster};
 use crate::game::{Attack, Defeat, Game};
-use crate::replay::{Playback, Replay};
+use crate::replay::{Playback, Replay, ReplayError};
 use crate::setup::{Setup, SetupError};
 
 /// Something a sandbox cannot do.
@@ -92,6 +92,19 @@ impl Sandbox {
     /// Opens a recorded game at turn 0. Commands play every player after a branch.
     #[must_use]
     pub fn open(replay: &Replay, roster: Arc<Roster>) -> Self {
+        Self::past(replay, roster, replay.finish().turn())
+    }
+
+    /// Opens a self-play JSON export with its recorded end tick.
+    ///
+    /// # Errors
+    /// Returns an error for an inconsistent recording.
+    pub fn open_self_play(bytes: &[u8], roster: Arc<Roster>) -> Result<Self, ReplayError> {
+        let (replay, end) = Replay::from_self_play(bytes)?;
+        Ok(Self::past(&replay, roster, end))
+    }
+
+    fn past(replay: &Replay, roster: Arc<Roster>, end: u32) -> Self {
         Self {
             start: Replay {
                 moves: Vec::new(),
@@ -101,7 +114,7 @@ impl Sandbox {
             players: vec![None; replay.setup.generals.len()],
             roster,
             timeline: Timeline::Past {
-                end: replay.finish().turn(),
+                end,
                 playback: Box::new(replay.play()),
             },
         }

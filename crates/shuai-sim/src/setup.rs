@@ -9,7 +9,7 @@ use crate::grid::Grid;
 pub const MAX_PLAYERS: usize = 16;
 
 /// A neutral city and its starting army.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct City {
     /// Where the city is.
     pub tile: usize,
@@ -32,7 +32,7 @@ pub struct City {
 /// assert_eq!(setup.to_string(), " A  . 40\n .  #  B\n");
 /// # Ok::<(), SetupError>(())
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Setup {
     /// The map's dimensions.
     pub grid: Grid,

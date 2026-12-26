@@ -93,14 +93,14 @@
         />
       </section>
       <section>
-        <h3>Replay file:</h3>
+        <h3>Replay file (.gior or self-play .json):</h3>
         <!-- The browser's own file button is in the language of the browser. -->
         <button type="button" onclick={() => fileInput?.click()}>Choose File</button>
         <input
           bind:this={fileInput}
           type="file"
           hidden
-          accept=".gior"
+          accept=".gior,.json"
           onchange={({ currentTarget }) => {
             const file = currentTarget.files?.[0];
             // Otherwise choosing the same file again does nothing.
