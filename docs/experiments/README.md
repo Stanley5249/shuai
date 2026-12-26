@@ -9,6 +9,7 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 | What changed when training moved to TT? | [Device and host time](2026-12-26-throughput.md) |
 | Can we trust the two-model arena? | [Invalid wins and the slot check](2026-12-26-throughput.md#why-did-one-model-win-every-game) |
 | Did more training or more search help? | [Paired development games](2026-12-26-search.md) |
+| Did rewriting the hybrid search help? | [Three variants on one panel](2026-12-26-hybrid-variants.md) |
 | Did clipping, discount or prior changes help? | [Training schedules](2026-12-26-search.md#were-the-training-runs-comparable) |
 | Does Shuai attack after finding the general? How often does it split an army? | [Self-play queries](2026-12-26-self-play.md) |
 | Are gradients small? Can Shuai locate an unseen general? | [Training metrics](2026-12-26-self-play.md#what-can-the-gradients-tell-us) and [hidden positions](2026-12-26-spatial-symmetry.md#does-averaging-help) |
