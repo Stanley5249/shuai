@@ -9,7 +9,8 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fastrand::Rng;
@@ -377,6 +378,109 @@ struct Progress {
     settings: Settings,
 }
 
+enum RecordJob {
+    Metrics(serde_json::Value),
+    Gradients {
+        round: usize,
+        step: usize,
+        rows: Vec<crate::device::MatrixGradient>,
+        line: serde_json::Value,
+    },
+    Publish {
+        round: Round,
+        batches: Vec<PpoUpdate>,
+        games: Vec<GameRecord>,
+        line: serde_json::Value,
+    },
+    Flush(SyncSender<()>),
+}
+
+struct BackgroundRecorder {
+    run_id: String,
+    attempt_id: usize,
+    sender: Option<SyncSender<RecordJob>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl BackgroundRecorder {
+    fn start(mut recorder: Recorder) -> Self {
+        let run_id = recorder.run_id.clone();
+        let attempt_id = recorder.attempt_id;
+        let (sender, receiver) = sync_channel::<RecordJob>(8);
+        let handle = std::thread::spawn(move || {
+            let mut active = true;
+            for job in receiver {
+                match job {
+                    RecordJob::Metrics(line) => {
+                        if active {
+                            recorder.log_metrics(&line);
+                        }
+                    }
+                    RecordJob::Gradients {
+                        round,
+                        step,
+                        rows,
+                        line,
+                    } => {
+                        if active {
+                            recorder.log_metrics(&line);
+                            recorder.record_gradients(round, step, rows);
+                        }
+                    }
+                    RecordJob::Publish {
+                        round,
+                        batches,
+                        games,
+                        line,
+                    } => {
+                        if active {
+                            if let Err(error) = recorder.publish_round(&round, &batches, games) {
+                                eprintln!("recording stopped at round {}: {error}", round.id);
+                                active = false;
+                            } else {
+                                recorder.log_metrics(&line);
+                            }
+                        }
+                    }
+                    RecordJob::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        Self {
+            run_id,
+            attempt_id,
+            sender: Some(sender),
+            handle: Some(handle),
+        }
+    }
+
+    fn send(&self, job: RecordJob) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(job);
+        }
+    }
+
+    fn flush(&self) {
+        if let Some(sender) = &self.sender {
+            let (tx, rx) = sync_channel(1);
+            if sender.send(RecordJob::Flush(tx)).is_ok() {
+                let _ = rx.recv();
+            }
+        }
+    }
+}
+
+impl Drop for BackgroundRecorder {
+    fn drop(&mut self) {
+        self.sender = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Trains from `first` for a fixed number of rounds.
 ///
 /// `SHUAI_CHECKPOINT` stores the optimizer. A run that resumes from it with `SHUAI_RESUME`
@@ -422,18 +526,22 @@ pub fn train(
     } else {
         device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
     }
-    let mut recorder = record.map(|root| {
-        let config = json!({"schema": 2, "trainer": "ppo", "seed": state.seed, "rounds": state.rounds,
-            "shape": state.shape, "tables": TABLES});
-        if state.round == 0 && root.join("metrics.jsonl").exists() {
-            return Err("choose a fresh SHUAI_RECORD directory for PPO".into());
-        }
-        Recorder::open(root, state.round + 1, &config)
-    }).transpose()?;
+    let recorder = record
+        .map(|root| {
+            let config = json!({"schema": 2, "trainer": "ppo", "seed": state.seed, "rounds": state.rounds,
+                "shape": state.shape, "tables": TABLES});
+            if state.round == 0 && root.join("metrics.jsonl").exists() {
+                return Err("choose a fresh SHUAI_RECORD directory for PPO".into());
+            }
+            Recorder::open(root, state.round + 1, &config).map(BackgroundRecorder::start)
+        })
+        .transpose()?;
     if let Some(writer) = &recorder {
-        writer.log_metrics(
-            &json!({"run": &state, "run_id":writer.run_id, "attempt_id":writer.attempt_id}),
-        );
+        writer.send(RecordJob::Metrics(json!({
+            "run": &state,
+            "run_id": writer.run_id,
+            "attempt_id": writer.attempt_id,
+        })));
     }
 
     let planners = Arc::new(ThreadPoolBuilder::new().num_threads(PLANNERS).build()?);
@@ -554,7 +662,7 @@ pub fn train(
                     return Err(format!("gradient norm {norm} in round {}", state.round).into());
                 }
                 norms += norm;
-                if let Some(writer) = &mut recorder {
+                if let Some(writer) = &recorder {
                     tracing::debug!(
                         optimizer_step = state.updates,
                         epoch,
@@ -588,9 +696,13 @@ pub fn train(
                     });
                     if sample {
                         let line = json!({"round": state.round, "step": state.updates, "gradients": rows,
-                            "run_id":writer.run_id, "attempt_id":writer.attempt_id});
-                        writer.log_metrics(&line);
-                        writer.record_gradients(state.round, state.updates, rows);
+                            "run_id": writer.run_id, "attempt_id": writer.attempt_id});
+                        writer.send(RecordJob::Gradients {
+                            round: state.round,
+                            step: state.updates,
+                            rows,
+                            line,
+                        });
                     }
                 }
             }
@@ -632,7 +744,7 @@ pub fn train(
             "full": games(Tier::Full),
         });
         println!("{line}");
-        if let Some(writer) = &mut recorder {
+        if let Some(writer) = &recorder {
             let round = Round {
                 id: state.round,
                 played_s: played,
@@ -642,15 +754,18 @@ pub fn train(
                 value_explained: Some(value_explained),
                 advantage_deviation: Some(deviation),
             };
-            if let Err(error) = writer.publish_round(&round, &batches, rollout.games) {
-                eprintln!("recording stopped at round {}: {error}", state.round);
-                recorder = None;
-            } else {
-                writer.log_metrics(&line);
-            }
+            writer.send(RecordJob::Publish {
+                round,
+                batches,
+                games: rollout.games,
+                line,
+            });
         }
 
         if state.round.is_multiple_of(SAVE) || state.round == last_round {
+            if let Some(writer) = &recorder {
+                writer.flush();
+            }
             let average = device.export_average()?.to_vec();
             save(output, shape, &average)?;
             if let Some(folder) = &snapshots
@@ -668,6 +783,7 @@ pub fn train(
             eprintln!("[ppo {}] through save={:?}", state.round, clock.elapsed());
         }
     }
+    drop(recorder);
     Ok(())
 }
 
