@@ -6,7 +6,7 @@ import pytest
 import torch
 import ttnn
 
-from tt_shuai.mesh import BF16, FP32, MeshContext, first, gather_host, upload
+from tt_shuai.mesh import BF16, DRAM, FP32, MeshContext, first, gather_host, upload
 from tt_shuai.model import ShuaiModel
 from tt_shuai.ops.optimizer import StateLayout, adamw_ema_step, state_to_bf16
 from tt_shuai.reference import (
@@ -221,6 +221,61 @@ def test_full_model_forward_backward_multistep_and_resume(
     assert torch.equal(v_res, v_cont)
 
     model2.release()
+    model.release()
+
+
+def test_l1_layout_matches_the_reference_and_replays(mesh: ttnn.MeshDevice):
+    """Checks the sharded pass, and that a replayed trace repeats its own first answers."""
+    shape = Shape(width=128, layers=6, heads=4, hidden=384)
+    boards = 1024
+    init = random_weights(shape, seed=3)
+    gen = torch.Generator().manual_seed(8)
+    inputs = torch.rand(boards, TOKENS, INPUTS, generator=gen)
+    inputs = (inputs * (inputs > 0.7)).bfloat16()
+    slopes = (torch.randn(boards, TOKENS, OUTPUTS, generator=gen) / boards).bfloat16()
+
+    def send(tensor: torch.Tensor) -> ttnn.Tensor:
+        rows = tensor.reshape(2, 1, boards // 2 * TOKENS, -1)
+        return upload(mesh, rows, layout=ttnn.ROW_MAJOR_LAYOUT, shard=0)
+
+    model = ShuaiModel(mesh, shape, with_optimizer=False)
+    model.load_weights(init)
+    x, g = send(inputs), send(slopes)
+    assert model.tiles(x).is_sharded()
+
+    def run() -> tuple[ttnn.Tensor, ttnn.Tensor, list[ttnn.Tensor]]:
+        tape: list[object] = []
+        answer = ttnn.to_memory_config(model.answer(model.tiles(x)), DRAM)
+        out = ttnn.to_memory_config(model.forward(model.tiles(x), tape), DRAM)
+        grads = model.backward(tape, model.tiles(g), x)
+        return answer, out, model.reduce_and_norm(grads)[0]
+
+    def read(tensors: list[ttnn.Tensor]) -> list[torch.Tensor]:
+        return [torch.stack([p.float() for p in gather_host(t)]) for t in tensors]
+
+    answer, out, stacked = run()
+    first_run = read([answer, out, *stacked])
+    del answer, out, stacked
+    ref_out, ref_grads = forward_backward_reference(
+        shape, init, inputs.float(), slopes.float()
+    )
+    assert torch.equal(first_run[0], first_run[1])
+    got = first_run[0].reshape(ref_out.shape)
+    assert (got - ref_out).norm() / ref_out.norm() < 0.035
+    for group, grads in zip(model.layout.groups, first_run[2:], strict=True):
+        assert torch.equal(grads[0], grads[1])
+        ref = torch.cat([ref_grads[name] for name in group.names])
+        error = (grads[0].reshape(ref.shape) - ref).norm() / ref.norm()
+        assert error < 0.15, f"gradient error {error:.4f} at width {group.columns}"
+
+    trace = ttnn.begin_trace_capture(mesh, cq_id=0)
+    answer, out, stacked = run()
+    ttnn.end_trace_capture(mesh, trace, cq_id=0)
+    for _ in range(3):
+        ttnn.execute_trace(mesh, trace, cq_id=0, blocking=True)
+    for before, after in zip(first_run, read([answer, out, *stacked]), strict=True):
+        assert torch.equal(before, after)
+    ttnn.release_trace(mesh, trace)
     model.release()
 
 

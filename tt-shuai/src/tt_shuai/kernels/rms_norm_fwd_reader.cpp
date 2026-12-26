@@ -6,7 +6,8 @@ void kernel_main() {
     constexpr uint32_t cb_x = 0, cb_dx = 1, cb_ones = 2;
     constexpr uint32_t width = get_compile_time_arg_val(0);
     constexpr bool has_residual = get_compile_time_arg_val(1);
-    constexpr auto x_args = TensorAccessorArgs<2>();
+    constexpr uint32_t residual_rows = get_compile_time_arg_val(2);
+    constexpr auto x_args = TensorAccessorArgs<3>();
     constexpr auto dx_args = TensorAccessorArgs<x_args.next_compile_time_args_offset()>();
 
     const uint32_t start = get_arg_val<uint32_t>(0);
@@ -26,7 +27,7 @@ void kernel_main() {
         read_tiles(x_acc, cb_x, base, width);
         if constexpr (has_residual) {
             cb_reserve_back(cb_dx, width);
-            read_tiles(dx_acc, cb_dx, base, width);
+            read_tiles(dx_acc, cb_dx, row % residual_rows * width, width);
             noc_async_read_barrier();
             cb_push_back(cb_x, width);
             cb_push_back(cb_dx, width);

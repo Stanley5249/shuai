@@ -6,12 +6,21 @@ void kernel_main() {
     constexpr uint32_t cb_x = 0, cb_g = 1;
     constexpr uint32_t M_t = get_compile_time_arg_val(0);
     constexpr uint32_t N_t = get_compile_time_arg_val(1);
-    constexpr auto x_args = TensorAccessorArgs<2>();
+    constexpr bool in_l1 = get_compile_time_arg_val(2);
+    constexpr auto x_args = TensorAccessorArgs<3>();
     constexpr auto g_args = TensorAccessorArgs<x_args.next_compile_time_args_offset()>();
 
     const uint32_t k_start = get_arg_val<uint32_t>(0);
     const uint32_t k_count = get_arg_val<uint32_t>(1);
     if (k_count == 0) {
+        return;
+    }
+
+    if constexpr (in_l1) {
+        cb_reserve_back(cb_x, k_count * M_t);
+        cb_push_back(cb_x, k_count * M_t);
+        cb_reserve_back(cb_g, k_count * N_t);
+        cb_push_back(cb_g, k_count * N_t);
         return;
     }
 

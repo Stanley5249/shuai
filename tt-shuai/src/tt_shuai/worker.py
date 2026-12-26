@@ -17,7 +17,7 @@ import numpy as np
 import torch
 import ttnn
 
-from tt_shuai.mesh import BF16, MeshContext, allocate, first, flight_span, mapper
+from tt_shuai.mesh import BF16, DRAM, MeshContext, allocate, first, flight_span, mapper
 from tt_shuai.model import ShuaiModel
 from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
 
@@ -333,17 +333,22 @@ def main() -> None:
         tape_holder: list[Any] = []
 
         def run_answer() -> ttnn.Tensor:
-            x = ttnn.tilize(device_inputs, use_multicore=True)
-            return ttnn.untilize(model.answer(x), use_multicore=True)
+            x = model.tiles(device_inputs)
+            return ttnn.untilize(
+                model.answer(x), use_multicore=True, memory_config=DRAM
+            )
 
         def run_learn() -> tuple[ttnn.Tensor, list[Any]]:
             tape: list[Any] = []
-            x = ttnn.tilize(device_inputs, use_multicore=True)
-            return ttnn.untilize(model.forward(x, tape), use_multicore=True), tape
+            x = model.tiles(device_inputs)
+            out = ttnn.untilize(
+                model.forward(x, tape), use_multicore=True, memory_config=DRAM
+            )
+            return out, tape
 
         def run_backward_reduce() -> tuple[list[ttnn.Tensor], ttnn.Tensor]:
-            g = ttnn.tilize(device_slopes, use_multicore=True)
-            grads = model.backward(list(tape_holder), g)
+            g = model.tiles(device_slopes)
+            grads = model.backward(list(tape_holder), g, device_inputs)
             return model.reduce_and_norm(grads)
 
         # Warm up and compile EVERY program BEFORE capturing traces.

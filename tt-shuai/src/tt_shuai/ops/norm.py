@@ -4,7 +4,7 @@ from typing import Any
 
 import ttnn
 
-from tt_shuai.mesh import BF16, BFP8, FP32, allocate
+from tt_shuai.mesh import BF16, BFP8, FP32, allocate, beside
 from tt_shuai.ops.program import (
     READER,
     WRITER,
@@ -40,12 +40,29 @@ def rms_norm_fwd(
     width = cols // TILE
     block = 4 if width % 4 == 0 else 1
     has_residual = residual is not None
+    # A shorter residual, such as one row per token, repeats down the rows.
+    residual_rows = (
+        row_tiles if residual is None else int(residual.padded_shape[-2]) // TILE
+    )
+    assert row_tiles % residual_rows == 0
 
     dx = x if residual is None else residual
-    norm_out = allocate(tuple(x.shape), out_dtype, mesh)
-    x_out = allocate(tuple(x.shape), BF16, mesh) if has_residual else norm_out
+    where_out = beside(x, cols)
+    norm_out = allocate(tuple(x.shape), out_dtype, mesh, memory_config=where_out)
+    x_out = (
+        allocate(tuple(x.shape), BF16, mesh, memory_config=where_out)
+        if has_residual
+        else norm_out
+    )
     scale_out = (
-        allocate((1, 1, int(x.shape[-2]), TILE), BF16, mesh) if emit_scale else norm_out
+        allocate(
+            (1, 1, int(x.shape[-2]), TILE),
+            BF16,
+            mesh,
+            memory_config=beside(x, TILE),
+        )
+        if emit_scale
+        else norm_out
     )
 
     where = all_cores(mesh)
@@ -69,7 +86,7 @@ def rms_norm_fwd(
                 "rms_norm_fwd_reader.cpp",
                 where,
                 READER,
-                [width, int(has_residual), *accessors(x, dx)],
+                [width, int(has_residual), residual_rows, *accessors(x, dx)],
                 common=addresses(x, dx),
                 runtime=runtime,
             ),
@@ -141,7 +158,9 @@ def rms_norm_bwd(
     has_residual = residual is not None
 
     res = grad if residual is None else residual
-    out = allocate(tuple(normal.shape), out_dtype, mesh)
+    out = allocate(
+        tuple(normal.shape), out_dtype, mesh, memory_config=beside(normal, cols)
+    )
 
     where = all_cores(mesh)
     runtime = per_core(mesh, row_tiles)

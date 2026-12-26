@@ -176,6 +176,26 @@ def cores(mesh: ttnn.MeshDevice) -> ttnn.CoreRangeSet:
     )
 
 
+def beside(tensor: ttnn.Tensor, columns: int) -> Any:
+    """Keeps an output of `columns` on the cores that hold the rows of a sharded `tensor`."""
+    if not tensor.is_sharded():
+        return DRAM
+    return row_shards(tensor.device(), int(tensor.padded_shape[-2]), columns)
+
+
+def row_shards(mesh: ttnn.MeshDevice, rows: int, columns: int) -> Any:
+    """L1 layout that gives every core an equal run of rows."""
+    grid = mesh.compute_with_storage_grid_size()
+    spec = ttnn.ShardSpec(
+        cores(mesh),
+        [rows // (grid.x * grid.y), columns],
+        ttnn.ShardOrientation.ROW_MAJOR,
+    )
+    return ttnn.MemoryConfig(
+        ttnn.TensorMemoryLayout.HEIGHT_SHARDED, ttnn.BufferType.L1, spec
+    )
+
+
 def free_dram(mesh: ttnn.MeshDevice) -> int:
     """Free DRAM bytes per chip."""
     view = ttnn.get_memory_view(mesh, ttnn.BufferType.DRAM)

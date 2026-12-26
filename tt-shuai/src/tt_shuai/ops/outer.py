@@ -12,6 +12,7 @@ from tt_shuai.ops.program import (
     accessors,
     addresses,
     all_cores,
+    borrowed,
     buffers,
     compute,
     grid_cores,
@@ -54,13 +55,18 @@ def outer_product(
     base, extra = divmod(k_tiles, parts)
     max_k = base + (1 if extra else 0)
 
+    in_l1 = x.is_sharded() and grad.is_sharded()
+
     # Check L1 CB footprint: cb_x (2*M_t) + cb_xt (max_k*M_t) + cb_g (max_k*N_t) + cb_out (8).
     xt_dtype = BF16
-    cb_bytes = (
-        2 * m_tiles * TILE_BYTES[x.dtype]
-        + max_k * m_tiles * TILE_BYTES[xt_dtype]
+    copies = (
+        0
+        if in_l1
+        else 2 * m_tiles * TILE_BYTES[x.dtype]
         + max_k * n_tiles * TILE_BYTES[grad.dtype]
-        + 8 * TILE_BYTES[out_dtype]
+    )
+    cb_bytes = (
+        copies + max_k * m_tiles * TILE_BYTES[xt_dtype] + 8 * TILE_BYTES[out_dtype]
     )
     assert cb_bytes <= MAX_CB_BYTES, (
         f"outer_product L1 CBs ({cb_bytes} B) exceed budget for ({rows}, {m_dim}, {n_dim})"
@@ -86,11 +92,16 @@ def outer_product(
             runtime[core] = [0, 0, idx]
 
     cb_sizes: dict[int, tuple[Any, int]] = {
-        0: (x.dtype, 2 * m_tiles),
-        1: (grad.dtype, max_k * n_tiles),
         2: (xt_dtype, max_k * m_tiles),
         16: (out_dtype, 2 * sub_m * sub_n),
     }
+
+    if not in_l1:
+        cb_sizes[0] = (x.dtype, 2 * m_tiles)
+        cb_sizes[1] = (grad.dtype, max_k * n_tiles)
+    cbs = buffers(where, cb_sizes)
+    if in_l1:
+        cbs += [borrowed(0, x), borrowed(1, grad)]
 
     program = ttnn.ProgramDescriptor(
         kernels=[
@@ -98,7 +109,7 @@ def outer_product(
                 "outer_reader.cpp",
                 where,
                 READER,
-                [m_tiles, n_tiles, *accessors(x, grad)],
+                [m_tiles, n_tiles, int(in_l1), *accessors(x, grad)],
                 common=addresses(x, grad),
                 runtime=runtime,
             ),
@@ -119,7 +130,7 @@ def outer_product(
             ),
         ],
         semaphores=[],
-        cbs=buffers(where, cb_sizes),
+        cbs=cbs,
     )
     ttnn.generic_op([x, grad, partials], program)
     if parts == 1:

@@ -17,10 +17,12 @@ from tt_shuai.mesh import (
     FP32,
     MeshGather,
     allocate,
+    beside,
     first,
     flight_scope,
     free,
     mapper,
+    row_shards,
     upload,
 )
 from tt_shuai.ops.attention import attn_bwd, attn_fwd
@@ -28,7 +30,7 @@ from tt_shuai.ops.norm import rms_norm_bwd, rms_norm_fwd
 from tt_shuai.ops.optimizer import StateLayout, adamw_ema_step, state_to_bf16
 from tt_shuai.ops.outer import outer_product
 from tt_shuai.reference import OptimizerConfig
-from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
+from tt_shuai.shape import INPUTS, OUTPUTS, TILE, TOKENS, Shape
 
 KERNEL = ttnn.WormholeComputeKernelConfig(
     math_fidelity=ttnn.MathFidelity.HiFi2,
@@ -274,6 +276,8 @@ class ShuaiModel:
         config: Any = KERNEL,
     ) -> ttnn.Tensor:
         w = self.weights[name]
+        if x.is_sharded():
+            return self.sharded_matmul(x, w, dtype, config, activation)
         mm_cfg = (
             self._wide_fwd_cfg
             if (
@@ -293,13 +297,88 @@ class ShuaiModel:
             config=mm_cfg,
         )
 
+    def sharded_matmul(
+        self,
+        x: ttnn.Tensor,
+        w: ttnn.Tensor,
+        dtype: Any,
+        config: Any,
+        activation: Any = None,
+    ) -> ttnn.Tensor:
+        """Multiplies each core's rows by weights that one core sends to all others."""
+        rows = int(x.padded_shape[2]) // TILE // (self.grid.x * self.grid.y)
+        inner, columns = int(w.shape[2]) // TILE, int(w.shape[3]) // TILE
+        most = 4 if config.fp32_dest_acc_en else 8
+        wide = max(n for n in range(1, most + 1) if columns % n == 0)
+        high = 2 if wide == columns and 2 * wide <= most and rows % 2 == 0 else 1
+        # The FP32 sums of a wide output need a quarter of the rows at a time to fit in L1.
+        block = rows // 4 if config.fp32_dest_acc_en and columns * rows > 128 else rows
+        return ttnn.matmul(
+            x,
+            w,
+            dtype=dtype,
+            compute_kernel_config=config,
+            memory_config=beside(x, columns * TILE),
+            program_config=ttnn.MatmulMultiCoreReuseMultiCast1DProgramConfig(
+                compute_with_storage_grid_size=self.grid,
+                in0_block_w=inner,
+                out_subblock_h=high,
+                out_subblock_w=wide,
+                out_block_h=block,
+                out_block_w=columns,
+                per_core_M=rows,
+                per_core_N=columns,
+                fuse_batch=True,
+                fused_activation=activation,
+                mcast_in0=False,
+            ),
+        )
+
     def back(self, grad: ttnn.Tensor, name: str) -> ttnn.Tensor:
+        if grad.is_sharded():
+            turned = ttnn.transpose(self.weights[name], -2, -1)
+            return self.sharded_matmul(grad, turned, BF16, BACK)
         return ttnn.experimental.minimal_matmul(
             grad,
             ttnn.transpose(self.weights[name], -2, -1),
             dtype=BF16,
             compute_kernel_config=BACK,
         )
+
+    def tiles(self, rows: ttnn.Tensor) -> ttnn.Tensor:
+        """Tilizes row-major boards, into L1 when every core can hold its share."""
+        count, columns = int(rows.shape[2]), int(rows.shape[3])
+        share = 2 * TILE * self.grid.x * self.grid.y
+        fits = self.shape.width <= 128 and count <= 8 * share
+        where = (
+            row_shards(self.mesh, count, columns)
+            if fits and count % share == 0
+            else DRAM
+        )
+        return ttnn.tilize(rows, use_multicore=True, memory_config=where)
+
+    def enter(
+        self, inputs: ttnn.Tensor, *, emit_scale: bool
+    ) -> tuple[ttnn.Tensor, ttnn.Tensor, ttnn.Tensor | None]:
+        """Embeds the inputs, adds the token places and normalizes the sum.
+
+        Frees sharded inputs, because they take a third of L1.
+        """
+        if inputs.is_sharded():
+            embedded = self.linear(inputs, "embed", BF16)
+            free(inputs)
+            normal, x, scale = rms_norm_fwd(
+                embedded,
+                residual=self.weights["place"],
+                out_dtype=BFP8,
+                emit_scale=emit_scale,
+            )
+            assert x is not None
+            free(embedded)
+            return normal, x, scale
+        x = self.place(inputs)
+        normal, _, scale = rms_norm_fwd(x, out_dtype=BFP8, emit_scale=emit_scale)
+        return normal, x, scale
 
     def place(self, inputs: ttnn.Tensor) -> ttnn.Tensor:
         width, rows = self.shape.width, int(inputs.shape[2])
@@ -311,68 +390,89 @@ class ShuaiModel:
     def answer(self, inputs: ttnn.Tensor) -> ttnn.Tensor:
         """Inference forward pass for `[1, 1, boards * TOKENS, INPUTS]` without tape."""
         with flight_scope("answer"):
-            x = self.place(inputs)
-            normal, _, _ = rms_norm_fwd(x, out_dtype=BFP8, emit_scale=False)
-            for layer in range(self.shape.layers):
-                with flight_scope(f"layer.{layer}"):
-                    qkv = self.linear(normal, f"{layer}.attend")
-                    read = attn_fwd(qkv, heads=self.shape.heads, out_dtype=BFP8)
-                    join_out = self.linear(read, f"{layer}.join")
-                    normal, x_next, _ = rms_norm_fwd(
-                        x, residual=join_out, out_dtype=BFP8, emit_scale=False
-                    )
-                    assert x_next is not None
-                    x = x_next
-                    active = self.linear(normal, f"{layer}.widen", activation=RELU)
-                    narrow_out = self.linear(active, f"{layer}.narrow")
-                    normal, x_next, _ = rms_norm_fwd(
-                        x, residual=narrow_out, out_dtype=BFP8, emit_scale=False
-                    )
-                    assert x_next is not None
-                    x = x_next
-            return self.linear(normal, "answer", BF16, config=SUM)
+            return self._layers(inputs, None)
 
     def forward(self, inputs: ttnn.Tensor, tape: list[Any]) -> ttnn.Tensor:
         """Training forward pass saving activations onto `tape`."""
         with flight_scope("forward"):
-            x = self.place(inputs)
-            normal, _, scale = rms_norm_fwd(x, out_dtype=BFP8, emit_scale=True)
-            assert scale is not None
-            for layer in range(self.shape.layers):
-                with flight_scope(f"fwd.layer.{layer}"):
-                    qkv = self.linear(normal, f"{layer}.attend")
-                    read = attn_fwd(qkv, heads=self.shape.heads, out_dtype=BFP8)
-                    join_out = self.linear(read, f"{layer}.join")
-                    normal2, x_next, scale2 = rms_norm_fwd(
-                        x, residual=join_out, out_dtype=BFP8, emit_scale=True
-                    )
-                    assert x_next is not None
-                    assert scale2 is not None
-                    x = x_next
-                    active = self.linear(normal2, f"{layer}.widen", activation=RELU)
-                    narrow_out = self.linear(active, f"{layer}.narrow")
-                    tape.append((normal, scale, qkv, read, normal2, scale2, active))
-                    normal, x_next, scale = rms_norm_fwd(
-                        x, residual=narrow_out, out_dtype=BFP8, emit_scale=True
-                    )
-                    assert x_next is not None
-                    assert scale is not None
-                    x = x_next
-            tape.append((inputs, normal, scale))
-            return self.linear(normal, "answer", BF16, config=SUM)
+            return self._layers(inputs, tape)
+
+    def _layers(self, inputs: ttnn.Tensor, tape: list[Any] | None) -> ttnn.Tensor:
+        """Runs the network and frees each activation after its last reader.
+
+        L1 cannot hold the tape of a whole batch. A sharded pass keeps it in DRAM without `qkv`
+        and `active`, which cost less to compute again than to move twice.
+        """
+        keeps = tape is not None
+        in_l1 = inputs.is_sharded()
+
+        def keep(*tensors: ttnn.Tensor | None) -> tuple[ttnn.Tensor | None, ...]:
+            if not in_l1:
+                return tensors
+            return tuple(t and ttnn.to_memory_config(t, DRAM) for t in tensors)
+
+        def drop(*tensors: ttnn.Tensor | None) -> None:
+            if in_l1 or not keeps:
+                free(*tensors)
+
+        normal, x, scale = self.enter(inputs, emit_scale=keeps)
+        for layer in range(self.shape.layers):
+            with flight_scope(f"layer.{layer}"):
+                qkv = self.linear(normal, f"{layer}.attend")
+                read = attn_fwd(qkv, heads=self.shape.heads, out_dtype=BFP8)
+                row = [*keep(normal, scale), None if in_l1 else qkv] if keeps else []
+                drop(normal, scale, qkv)
+                join_out = self.linear(read, f"{layer}.join")
+                row += keep(read) if keeps else ()
+                drop(read)
+                normal, x_next, scale = rms_norm_fwd(
+                    x, residual=join_out, out_dtype=BFP8, emit_scale=keeps
+                )
+                assert x_next is not None
+                free(x, join_out)
+                x = x_next
+                active = self.linear(normal, f"{layer}.widen", activation=RELU)
+                row += (
+                    [*keep(normal, scale), None if in_l1 else active] if keeps else ()
+                )
+                drop(normal, scale)
+                narrow_out = self.linear(active, f"{layer}.narrow")
+                drop(active)
+                if tape is not None:
+                    tape.append(tuple(row))
+                normal, x_next, scale = rms_norm_fwd(
+                    x, residual=narrow_out, out_dtype=BFP8, emit_scale=keeps
+                )
+                assert x_next is not None
+                free(x, narrow_out)
+                x = x_next
+        free(x)
+        out = self.linear(normal, "answer", BF16, config=SUM)
+        if tape is not None:
+            tape.append((None if in_l1 else inputs, *keep(normal, scale)))
+        drop(normal, scale)
+        return out
 
     def outer(self, x: ttnn.Tensor, grad: ttnn.Tensor) -> ttnn.Tensor:
         """Computes `x^T @ grad` via L1-resident K-split Metalium kernel + reduction."""
         return outer_product(x, grad, out_dtype=BF16)
 
-    def backward(self, tape: list[Any], grad: ttnn.Tensor) -> dict[str, ttnn.Tensor]:
-        """Returns local per-chip gradients `{name: [1, 1, rows, cols]}`."""
+    def backward(
+        self, tape: list[Any], grad: ttnn.Tensor, inputs: ttnn.Tensor | None = None
+    ) -> dict[str, ttnn.Tensor]:
+        """Returns local per-chip gradients `{name: [1, 1, rows, cols]}`.
+
+        A sharded `grad` needs the row-major `inputs` again and is freed.
+        """
+        if grad.is_sharded():
+            assert inputs is not None
+            return self._backward_l1(tape, grad, inputs)
         width, heads = self.shape.width, self.shape.heads
         rows = int(grad.shape[2])
         boards = rows // TOKENS
         grads: dict[str, ttnn.Tensor] = {}
         with flight_scope("backward"):
-            inputs, normal, scale = tape.pop()
+            tiles, normal, scale = tape.pop()
             grads["answer"] = self.outer(normal, grad)
             g = rms_norm_bwd(normal, scale, self.back(grad, "answer"))
             for layer in reversed(range(self.shape.layers)):
@@ -398,9 +498,80 @@ class ShuaiModel:
                     g = rms_norm_bwd(
                         normal, scale, self.back(g_mixed, f"{layer}.attend"), residual=g
                     )
-            grads["embed"] = self.outer(inputs, g)
+            grads["embed"] = self.outer(tiles, g)
             g = ttnn.reshape(g, (boards, 1, TOKENS, width))
             grads["place"] = ttnn.sum(g, dim=0, keepdim=True, compute_kernel_config=SUM)
+        return grads
+
+    def _backward_l1(
+        self, tape: list[Any], grad: ttnn.Tensor, inputs: ttnn.Tensor
+    ) -> dict[str, ttnn.Tensor]:
+        width, heads = self.shape.width, self.shape.heads
+        rows = int(grad.shape[2])
+        grads: dict[str, ttnn.Tensor] = {}
+
+        def load(tensor: ttnn.Tensor) -> ttnn.Tensor:
+            columns = int(tensor.padded_shape[-1])
+            return ttnn.to_memory_config(tensor, row_shards(self.mesh, rows, columns))
+
+        def learn(name: str, x: ttnn.Tensor, slope: ttnn.Tensor) -> ttnn.Tensor:
+            grads[name] = self.outer(x, slope)
+            return self.back(slope, name)
+
+        def normalize(
+            normal: ttnn.Tensor,
+            scale: ttnn.Tensor,
+            slope: ttnn.Tensor,
+            residual: ttnn.Tensor | None = None,
+        ) -> ttnn.Tensor:
+            out = rms_norm_bwd(normal, scale, slope, residual=residual)
+            free(normal, scale, slope, residual)
+            # The gradient outlives the next buffers, so it must not split the free space.
+            return ttnn.move(out)
+
+        with flight_scope("backward"):
+            _, normal, scale = tape.pop()
+            normal = load(normal)
+            back = learn("answer", normal, grad)
+            free(grad)
+            g = normalize(normal, load(scale), back)
+            for layer in reversed(range(self.shape.layers)):
+                with flight_scope(f"bwd.layer.{layer}"):
+                    normal, scale, _, read, normal2, scale2, _ = tape.pop()
+                    normal2 = load(normal2)
+                    active = self.linear(normal2, f"{layer}.widen", activation=RELU)
+                    back = learn(f"{layer}.narrow", active, g)
+                    wide = ttnn.multiply(
+                        back,
+                        active,
+                        dtype=BFP8,
+                        input_tensor_b_activations=[IS_POSITIVE],
+                    )
+                    free(back, active)
+                    back = learn(f"{layer}.widen", normal2, wide)
+                    free(wide)
+                    g = normalize(normal2, load(scale2), back, g)
+
+                    read = load(read)
+                    back = learn(f"{layer}.join", read, g)
+                    free(read)
+                    normal = load(normal)
+                    qkv = self.linear(normal, f"{layer}.attend")
+                    mixed = attn_bwd(qkv, back, heads=heads, out_dtype=BFP8)
+                    free(qkv, back)
+                    back = learn(f"{layer}.attend", normal, mixed)
+                    free(mixed)
+                    g = normalize(normal, load(scale), back, g)
+            tiles = self.tiles(inputs)
+            grads["embed"] = self.outer(tiles, g)
+            free(tiles)
+            by_board = ttnn.reshape(
+                ttnn.to_memory_config(g, DRAM), (rows // TOKENS, 1, TOKENS, width)
+            )
+            free(g)
+            grads["place"] = ttnn.sum(
+                by_board, dim=0, keepdim=True, compute_kernel_config=SUM
+            )
         return grads
 
     def reduce_and_norm(

@@ -5,7 +5,7 @@ from typing import Any
 
 import ttnn
 
-from tt_shuai.mesh import BF16, BFP8, FP32, allocate
+from tt_shuai.mesh import BF16, BFP8, FP32, allocate, beside
 from tt_shuai.ops.program import (
     READER,
     WRITER,
@@ -37,7 +37,9 @@ def attn_fwd(
     width = heads * TILE
     scale = 1.0 / math.sqrt(TILE)
 
-    out = allocate((1, 1, rows, width), out_dtype, mesh)
+    out = allocate(
+        (1, 1, rows, width), out_dtype, mesh, memory_config=beside(qkv, width)
+    )
     where = all_cores(mesh)
     runtime = per_core(mesh, boards * heads)
 
@@ -106,7 +108,9 @@ def attn_bwd(
     boards = rows // TOKENS
     scale = 1.0 / math.sqrt(TILE)
 
-    d_qkv = allocate((1, 1, rows, cols), out_dtype, mesh)
+    d_qkv = allocate(
+        (1, 1, rows, cols), out_dtype, mesh, memory_config=beside(qkv, cols)
+    )
     where = all_cores(mesh)
     runtime = per_core(mesh, boards * heads)
 
