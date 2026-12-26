@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use fastrand::Rng;
@@ -37,9 +38,26 @@ impl Seat {
     }
 
     pub fn update(&mut self, game: &Game) {
-        let view = game.view(self.player, false);
-        self.observer.update(&view);
-        self.observe(&view);
+        thread_local! {
+            static VIEW: RefCell<View> = const {
+                RefCell::new(View {
+                    player: 0,
+                    grid: Grid { width: 0, height: 0 },
+                    turn: 0,
+                    armies: Vec::new(),
+                    terrain: Vec::new(),
+                    cities: Vec::new(),
+                    generals: Vec::new(),
+                    scores: Vec::new(),
+                    attack_index: 0,
+                })
+            };
+        }
+        VIEW.with_borrow_mut(|view| {
+            game.view_into(self.player, false, view);
+            self.observer.update(view);
+            self.observe(view);
+        });
     }
 
     fn observe(&mut self, view: &View) {
@@ -81,7 +99,9 @@ impl Seat {
             }
         }
         for total in &mut patch_army {
-            *total = total.ln_1p() / 8.0;
+            if *total > 0.0 {
+                *total = total.ln_1p() / 8.0;
+            }
         }
         Truth {
             general: usize::from(self.valid_slots[home]),

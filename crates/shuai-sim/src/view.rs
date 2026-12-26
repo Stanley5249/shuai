@@ -96,36 +96,64 @@ impl Game {
     /// Panics if there is no such player.
     #[must_use]
     pub fn view(&self, player: usize, reveal: bool) -> View {
-        let sees = |tile: usize| reveal || self.visible[tile] & 1 << player != 0;
-        let mut terrain: Vec<Terrain> = (self.terrain.iter().enumerate())
-            .map(|(tile, &terrain)| match terrain {
-                terrain if sees(tile) => terrain,
-                Terrain::Mountain => Terrain::FogObstacle,
-                _ => Terrain::Fog,
-            })
-            .collect();
-        for &city in &self.cities {
-            if terrain[city] == Terrain::Fog && !self.is_unnoticed(city, player) {
-                terrain[city] = Terrain::FogObstacle;
-            }
-        }
-        View {
+        let mut out = View {
             player,
             grid: self.grid,
             turn: self.turn,
-            armies: (self.armies.iter().enumerate())
-                .map(|(tile, &army)| if sees(tile) { army } else { 0 })
-                .collect(),
-            terrain,
-            cities: (self.cities.iter().copied())
-                .filter(|&city| sees(city))
-                .collect(),
-            generals: (self.players.iter())
-                .map(|player| player.general.filter(|&general| sees(general)))
-                .collect(),
-            scores: self.scores(),
+            armies: Vec::with_capacity(self.armies.len()),
+            terrain: Vec::with_capacity(self.terrain.len()),
+            cities: Vec::new(),
+            generals: Vec::with_capacity(self.players.len()),
+            scores: Vec::with_capacity(self.players.len()),
             attack_index: self.players[player].attack_index,
+        };
+        self.view_into(player, reveal, &mut out);
+        out
+    }
+
+    /// Writes what a player sees into `out`, reusing its buffers.
+    ///
+    /// # Panics
+    /// Panics if there is no such player.
+    pub fn view_into(&self, player: usize, reveal: bool, out: &mut View) {
+        let sees = |tile: usize| reveal || self.visible[tile] & 1 << player != 0;
+        out.player = player;
+        out.grid = self.grid;
+        out.turn = self.turn;
+        out.attack_index = self.players[player].attack_index;
+        out.terrain.clear();
+        out.terrain.extend(
+            self.terrain
+                .iter()
+                .enumerate()
+                .map(|(tile, &terrain)| match terrain {
+                    terrain if sees(tile) => terrain,
+                    Terrain::Mountain => Terrain::FogObstacle,
+                    _ => Terrain::Fog,
+                }),
+        );
+        for &city in &self.cities {
+            if out.terrain[city] == Terrain::Fog && !self.is_unnoticed(city, player) {
+                out.terrain[city] = Terrain::FogObstacle;
+            }
         }
+        out.armies.clear();
+        out.armies.extend(
+            self.armies
+                .iter()
+                .enumerate()
+                .map(|(tile, &army)| if sees(tile) { army } else { 0 }),
+        );
+        out.cities.clear();
+        out.cities
+            .extend(self.cities.iter().copied().filter(|&city| sees(city)));
+        out.generals.clear();
+        out.generals.extend(
+            self.players
+                .iter()
+                .map(|p| p.general.filter(|&general| sees(general))),
+        );
+        out.scores = self.scores();
     }
 
     /// Returns the leaderboard, best player first.
