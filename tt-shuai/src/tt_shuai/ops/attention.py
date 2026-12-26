@@ -21,7 +21,7 @@ from tt_shuai.ops.program import (
 from tt_shuai.shape import TILE, TOKENS
 
 # Heads that the compute kernels take through one step before the next.
-BATCH = 4
+BATCH = 8
 # TT-Metal's rounded 1 / ln 2, which its polynomial for the rest expects.
 EXP_FACTOR = 1.4426950216293335
 
@@ -53,11 +53,9 @@ def attn_fwd(
         1: (qkv.dtype, 4 * BATCH),  # K
         2: (qkv.dtype, 4 * BATCH),  # V
         3: (BF16, 1),  # ones
-        4: (BF16, 4 * BATCH),  # S
-        5: (BF16, 2 * BATCH),  # row max
-        6: (BF16, 4 * BATCH),  # E
-        8: (BF16, 2 * BATCH),  # 1 / Z
-        9: (BF16, 4 * BATCH),  # P
+        4: (BF16, 4 * BATCH),  # E
+        5: (BF16, 2 * BATCH),  # 1 / Z
+        6: (BF16, 2 * BATCH),  # E @ V
         16: (out_dtype, 4 * BATCH),  # O
     }
 
@@ -123,22 +121,19 @@ def attn_bwd(
         1: (qkv.dtype, 4 * BATCH),  # K
         2: (qkv.dtype, 4 * BATCH),  # V
         3: (d_out.dtype, 4 * BATCH),  # dO
-        4: (BF16, 1),  # ones
-        5: (BF16, 4 * BATCH),  # S
-        6: (BF16, 2 * BATCH),  # row max
-        7: (BF16, 4 * BATCH),  # E
-        8: (BF16, 4 * BATCH),  # P * scale
-        9: (BF16, 4 * BATCH),  # 1 / Z and scale / Z
-        10: (BF16, 4 * BATCH),  # P
-        11: (BF16, 4 * BATCH),  # P^T or dS^T
-        12: (BF16, 4 * BATCH),  # dP
-        13: (FP32, 2 * BATCH),  # dP * P
-        14: (BF16, 2 * BATCH),  # its row sums
-        15: (BF16, 4 * BATCH),  # dS
+        4: (BF16, 3),  # one, minus one and the scale
+        5: (BF16, 4 * BATCH),  # E
+        6: (BF16, 2 * BATCH),  # 1 / Z
+        7: (BF16, 4 * BATCH),  # P
+        8: (BF16, 4 * BATCH),  # P^T or dS^T
+        9: (BF16, 2 * BATCH),  # dO * scale
+        10: (BF16, 4 * BATCH),  # dP
+        11: (FP32, 2 * BATCH),  # dP * P
+        12: (BF16, 2 * BATCH),  # its negative row sums
+        13: (BF16, 4 * BATCH),  # dS
         16: (out_dtype, 4 * BATCH),  # dV
         17: (out_dtype, 4 * BATCH),  # dQ
         18: (out_dtype, 4 * BATCH),  # dK
-        19: (BF16, 4 * BATCH),  # dP - row sums
     }
 
     program = ttnn.ProgramDescriptor(
@@ -147,7 +142,7 @@ def attn_bwd(
                 "attn_bwd_reader.cpp",
                 where,
                 READER,
-                [heads, *accessors(qkv, d_out)],
+                [heads, bits(scale), *accessors(qkv, d_out)],
                 common=addresses(qkv, d_out),
                 runtime=runtime,
             ),
@@ -163,7 +158,7 @@ def attn_bwd(
                 "attn_bwd_compute.cpp",
                 where,
                 compute(ttnn.MathFidelity.HiFi2, fp32=True, approx=False),
-                [bits(scale * EXP_FACTOR), BATCH, bits(scale)],
+                [bits(scale * EXP_FACTOR), BATCH],
                 runtime=runtime,
             ),
         ],

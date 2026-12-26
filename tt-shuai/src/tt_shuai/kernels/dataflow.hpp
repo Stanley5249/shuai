@@ -2,14 +2,18 @@
 
 #include "api/dataflow/dataflow_api.h"
 
-inline void push_ones(uint32_t cb) {
+// Pushes a BF16 tile with one number, given as the bits of a float.
+inline void push_number(uint32_t cb, uint32_t bits) {
     cb_reserve_back(cb, 1);
-    volatile tt_l1_ptr uint32_t* ones = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(cb));
+    volatile tt_l1_ptr uint32_t* pairs = reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_write_ptr(cb));
+    const uint32_t pair = (bits & 0xFFFF0000) | (bits >> 16);
     for (uint32_t i = 0; i < 512; ++i) {
-        ones[i] = 0x3F803F80;
+        pairs[i] = pair;
     }
     cb_push_back(cb, 1);
 }
+
+inline void push_ones(uint32_t cb) { push_number(cb, 0x3F800000); }
 
 template <typename Accessor>
 inline void read_tiles(const Accessor& source, uint32_t cb, uint32_t page, uint32_t count, uint32_t offset = 0) {

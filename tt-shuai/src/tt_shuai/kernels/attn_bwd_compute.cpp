@@ -20,21 +20,22 @@ inline void turn(uint32_t units, uint32_t cb_in, uint32_t cb_out) {
 }
 
 void kernel_main() {
-    constexpr uint32_t cb_q = 0, cb_k = 1, cb_v = 2, cb_do = 3, cb_ones = 4;
-    constexpr uint32_t cb_s = 5, cb_max = 6, cb_e = 7, cb_ps = 8, cb_invz = 9, cb_p = 10;
-    constexpr uint32_t cb_trans = 11, cb_dp = 12, cb_tmp = 13, cb_u = 14, cb_ds = 15;
-    constexpr uint32_t cb_dv_out = 16, cb_dq_out = 17, cb_dk_out = 18, cb_diff = 19;
+    constexpr uint32_t cb_q = 0, cb_k = 1, cb_v = 2, cb_do = 3, cb_const = 4;
+    constexpr uint32_t cb_e = 5, cb_invz = 6, cb_p = 7, cb_trans = 8, cb_scaled = 9;
+    constexpr uint32_t cb_dp = 10, cb_tmp = 11, cb_u = 12, cb_ds = 13;
+    constexpr uint32_t cb_dv_out = 16, cb_dq_out = 17, cb_dk_out = 18;
+    // Tiles of `cb_const`, each with one number.
+    constexpr uint32_t ONE = 0, MINUS_ONE = 1, SCALE = 2;
 
     constexpr uint32_t exp_bits = get_compile_time_arg_val(0);
     constexpr uint32_t batch = get_compile_time_arg_val(1);
-    constexpr uint32_t scale_bits = get_compile_time_arg_val(2);
     const uint32_t count = get_arg_val<uint32_t>(1);
     if (count == 0) {
         return;
     }
 
     compute_kernel_hw_startup(cb_q, cb_k, cb_dv_out);
-    cb_wait_front(cb_ones, 1);
+    cb_wait_front(cb_const, 3);
 
     for (uint32_t done = 0; done < count; done += batch) {
         const uint32_t units = count - done < batch ? count - done : batch;
@@ -43,11 +44,24 @@ void kernel_main() {
         cb_wait_front(cb_v, 2 * units);
         cb_wait_front(cb_do, 2 * units);
 
-        // 1. P and P * scale
-        compute_softmax_64x64<true>(
-            units, cb_q, cb_k, cb_ones, cb_s, cb_max, cb_e, cb_invz, cb_p, exp_bits, cb_ps, scale_bits);
+        // 1. P = E / Z
+        static_assert(ONE == 0);
+        compute_shares(units, cb_q, cb_k, cb_const, cb_e, cb_invz, exp_bits);
+        cb_reserve_back(cb_p, 4 * units);
+        reconfig_data_format(cb_e, cb_invz);
+        pack_reconfig_data_format(cb_p);
+        exact_mul_init<BroadcastType::COL>(cb_e, cb_invz, false);
+        for (uint32_t u = 0; u < units; ++u) {
+            tile_regs_acquire();
+            for (uint32_t i = 0; i < 4; ++i) {
+                exact_mul<BroadcastType::COL>(cb_e, cb_invz, 4 * u + i, 2 * u + i / 2, i);
+            }
+            pack_tiles<4>(cb_p);
+        }
+        cb_push_back(cb_p, 4 * units);
+        cb_pop_front(cb_e, 4 * units);
+        cb_pop_front(cb_invz, 2 * units);
         cb_wait_front(cb_p, 4 * units);
-        cb_wait_front(cb_ps, 4 * units);
 
         // 2. dV = P^T @ dO
         turn(units, cb_p, cb_trans);
@@ -55,23 +69,34 @@ void kernel_main() {
         mix(units, cb_trans, cb_do, cb_dv_out);
         cb_pop_front(cb_trans, 4 * units);
 
-        // 3. dP = dO @ V^T
-        cb_reserve_back(cb_dp, 4 * units);
-        reconfig_data_format(cb_v, cb_do);
-        pack_reconfig_data_format(cb_dp);
-        matmul_init(cb_do, cb_v, 1);
+        // 3. dP = scale * dO @ V^T, with the scale of dS already here because dO has fewer tiles
+        cb_reserve_back(cb_scaled, 2 * units);
+        reconfig_data_format(cb_do, cb_const);
+        pack_reconfig_data_format(cb_scaled);
+        exact_mul_init<BroadcastType::NONE>(cb_do, cb_const, false);
         for (uint32_t u = 0; u < units; ++u) {
             tile_regs_acquire();
-            matmul_tiles(cb_do, cb_v, 2 * u, 2 * u, 0);
-            matmul_tiles(cb_do, cb_v, 2 * u, 2 * u + 1, 1);
-            matmul_tiles(cb_do, cb_v, 2 * u + 1, 2 * u, 2);
-            matmul_tiles(cb_do, cb_v, 2 * u + 1, 2 * u + 1, 3);
+            exact_mul<BroadcastType::NONE>(cb_do, cb_const, 2 * u, SCALE, 0);
+            exact_mul<BroadcastType::NONE>(cb_do, cb_const, 2 * u + 1, SCALE, 1);
+            pack_tiles<2>(cb_scaled);
+        }
+        cb_push_back(cb_scaled, 2 * units);
+        cb_wait_front(cb_scaled, 2 * units);
+
+        cb_reserve_back(cb_dp, 4 * units);
+        reconfig_data_format(cb_v, cb_scaled);
+        pack_reconfig_data_format(cb_dp);
+        matmul_block_init(cb_scaled, cb_v, 1, 2, 2, 1);
+        for (uint32_t u = 0; u < units; ++u) {
+            tile_regs_acquire();
+            matmul_block(cb_scaled, cb_v, 2 * u, 2 * u, 0, 1, 2, 2, 1);
             pack_tiles<4>(cb_dp);
         }
         cb_push_back(cb_dp, 4 * units);
+        cb_pop_front(cb_scaled, 2 * units);
         cb_wait_front(cb_dp, 4 * units);
 
-        // 4. dS = (dP - row_sum(dP * P)) * P * scale
+        // 4. dS = dP * P + u * P, where u = -row_sum(dP * P)
         cb_reserve_back(cb_tmp, 2 * units);
         reconfig_data_format(cb_dp, cb_p);
         pack_reconfig_data_format(cb_tmp);
@@ -87,50 +112,34 @@ void kernel_main() {
         cb_wait_front(cb_tmp, 2 * units);
 
         cb_reserve_back(cb_u, 2 * units);
-        reconfig_data_format(cb_ones, cb_tmp);
+        reconfig_data_format(cb_const, cb_tmp);
         pack_reconfig_data_format(cb_u);
-        matmul_init(cb_tmp, cb_ones, 0);
+        matmul_block_init(cb_tmp, cb_const, 0, 1, 2, 1);
         for (uint32_t u = 0; u < units; ++u) {
             tile_regs_acquire();
-            matmul_tiles(cb_tmp, cb_ones, 2 * u, 0, 0);
-            matmul_tiles(cb_tmp, cb_ones, 2 * u + 1, 0, 1);
+            matmul_block(cb_tmp, cb_const, 2 * u, MINUS_ONE, 0, 0, 1, 2, 1);
             pack_tiles<2>(cb_u);
         }
         cb_push_back(cb_u, 2 * units);
         cb_pop_front(cb_tmp, 2 * units);
         cb_wait_front(cb_u, 2 * units);
 
-        cb_reserve_back(cb_diff, 4 * units);
-        reconfig_data_format(cb_dp, cb_u);
-        pack_reconfig_data_format(cb_diff);
-        binary_tiles_init<true, EltwiseBinaryType::ELWSUB>(cb_dp, cb_u, false);
-        for (uint32_t u = 0; u < units; ++u) {
-            tile_regs_acquire();
-            for (uint32_t i = 0; i < 4; ++i) {
-                sub_tiles(cb_dp, cb_u, 4 * u + i, 2 * u + i / 2, i);
-            }
-            pack_tiles<4>(cb_diff);
-        }
-        cb_push_back(cb_diff, 4 * units);
-        cb_pop_front(cb_u, 2 * units);
-        cb_pop_front(cb_dp, 4 * units);
-        cb_pop_front(cb_p, 4 * units);
-        cb_wait_front(cb_diff, 4 * units);
-
         cb_reserve_back(cb_ds, 4 * units);
-        reconfig_data_format(cb_diff, cb_ps);
+        reconfig_data_format(cb_dp, cb_p);
         pack_reconfig_data_format(cb_ds);
-        exact_mul_init<BroadcastType::NONE>(cb_diff, cb_ps, false);
+        exact_mul_init<BroadcastType::NONE>(cb_dp, cb_p, true);
         for (uint32_t u = 0; u < units; ++u) {
             tile_regs_acquire();
             for (uint32_t i = 0; i < 4; ++i) {
-                exact_mul<BroadcastType::NONE>(cb_diff, cb_ps, 4 * u + i, 4 * u + i, i);
+                exact_mul<BroadcastType::NONE>(cb_dp, cb_p, 4 * u + i, 4 * u + i, i);
+                exact_mul<BroadcastType::NONE>(cb_u, cb_p, 2 * u + i / 2, 4 * u + i, i);
             }
             pack_tiles<4>(cb_ds);
         }
         cb_push_back(cb_ds, 4 * units);
-        cb_pop_front(cb_diff, 4 * units);
-        cb_pop_front(cb_ps, 4 * units);
+        cb_pop_front(cb_u, 2 * units);
+        cb_pop_front(cb_dp, 4 * units);
+        cb_pop_front(cb_p, 4 * units);
         cb_wait_front(cb_ds, 4 * units);
 
         // 5. dQ = dS @ K and dK = dS^T @ Q

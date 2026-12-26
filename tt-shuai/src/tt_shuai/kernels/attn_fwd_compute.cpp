@@ -4,7 +4,7 @@
 
 void kernel_main() {
     constexpr uint32_t cb_q = 0, cb_k = 1, cb_v = 2, cb_ones = 3;
-    constexpr uint32_t cb_s = 4, cb_max = 5, cb_e = 6, cb_invz = 8, cb_p = 9;
+    constexpr uint32_t cb_e = 4, cb_invz = 5, cb_sum = 6;
     constexpr uint32_t cb_out = 16;
 
     constexpr uint32_t exp_bits = get_compile_time_arg_val(0);
@@ -23,12 +23,26 @@ void kernel_main() {
         cb_wait_front(cb_k, 2 * units);
         cb_wait_front(cb_v, 2 * units);
 
-        compute_softmax_64x64<false>(
-            units, cb_q, cb_k, cb_ones, cb_s, cb_max, cb_e, cb_invz, cb_p, exp_bits);
-        cb_wait_front(cb_p, 4 * units);
-        mix(units, cb_p, cb_v, cb_out);
+        compute_shares(units, cb_q, cb_k, cb_ones, cb_e, cb_invz, exp_bits);
 
-        cb_pop_front(cb_p, 4 * units);
+        // Dividing the output instead of the weights takes half of the tiles.
+        mix(units, cb_e, cb_v, cb_sum);
+        cb_wait_front(cb_sum, 2 * units);
+        cb_reserve_back(cb_out, 2 * units);
+        reconfig_data_format(cb_sum, cb_invz);
+        pack_reconfig_data_format(cb_out);
+        exact_mul_init<BroadcastType::COL>(cb_sum, cb_invz, false);
+        for (uint32_t u = 0; u < units; ++u) {
+            tile_regs_acquire();
+            exact_mul<BroadcastType::COL>(cb_sum, cb_invz, 2 * u, 2 * u, 0);
+            exact_mul<BroadcastType::COL>(cb_sum, cb_invz, 2 * u + 1, 2 * u + 1, 1);
+            pack_tiles<2>(cb_out);
+        }
+        cb_push_back(cb_out, 2 * units);
+
+        cb_pop_front(cb_sum, 2 * units);
+        cb_pop_front(cb_e, 4 * units);
+        cb_pop_front(cb_invz, 2 * units);
         cb_pop_front(cb_q, 2 * units);
         cb_pop_front(cb_k, 2 * units);
         cb_pop_front(cb_v, 2 * units);
