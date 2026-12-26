@@ -538,19 +538,22 @@ impl FastCpuEvaluator {
                     let board_out = TOKENS * OUTPUTS;
                     let mut out = vec![0.0_f32; count * board_out];
                     let out_ptr = SyncMutPtr(out.as_mut_ptr());
-                    pool.parallel_chunks(sp, |chunk, chunks| {
-                        let b0 = chunk * count / chunks;
-                        let b1 = (chunk + 1) * count / chunks;
-                        if b0 < b1 {
-                            let sub_in = &inputs[b0 * board_in..b1 * board_in];
+                    let next_board = AtomicUsize::new(0);
+                    pool.parallel_chunks(sp, |_, _| {
+                        loop {
+                            let b = next_board.fetch_add(1, Ordering::Relaxed);
+                            if b >= count {
+                                break;
+                            }
+                            let sub_in = &inputs[b * board_in..(b + 1) * board_in];
                             // SAFETY: `self.use_avx2` verified runtime `avx2` + `fma` CPU features,
-                            // and `[b0..b1)` writes a disjoint slice of `out`.
+                            // and each unique `b` writes a disjoint board slice of `out`.
                             unsafe {
                                 let sub_out = std::slice::from_raw_parts_mut(
-                                    out_ptr.ptr().add(b0 * board_out),
-                                    (b1 - b0) * board_out,
+                                    out_ptr.ptr().add(b * board_out),
+                                    board_out,
                                 );
-                                self.forward_avx2_batch_into(sub_in, b1 - b0, sub_out, 1);
+                                self.forward_avx2_batch_into(sub_in, 1, sub_out, 1);
                             }
                         }
                     });
@@ -602,10 +605,15 @@ impl FastCpuEvaluator {
                     {
                         let out_ptr = SyncMutPtr(out.as_mut_ptr());
                         let out_len = out.len();
-                        pool.parallel_chunks(sp, |chunk, chunks| {
-                            let p0 = chunk * right.n_panels / chunks;
-                            let p1 = (chunk + 1) * right.n_panels / chunks;
-                            if p0 < p1 {
+                        let next_panel = AtomicUsize::new(0);
+                        let step = if right.n_panels >= 32 { 2 } else { 1 };
+                        pool.parallel_chunks(sp, |_, _| {
+                            loop {
+                                let p0 = next_panel.fetch_add(step, Ordering::Relaxed);
+                                if p0 >= right.n_panels {
+                                    break;
+                                }
+                                let p1 = (p0 + step).min(right.n_panels);
                                 // SAFETY: disjoint panel ranges `[p0..p1)` write disjoint columns.
                                 unsafe {
                                     gemm_packed_avx2_panels(
