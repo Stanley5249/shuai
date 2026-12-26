@@ -39,16 +39,20 @@ Full training maps use seeds above the 32-bit range. Only the trainer may use hi
 
 ```sh
 SHUAI_RECORD="$out" SHUAI_SNAPSHOTS="$out/snaps" SHUAI_CHECKPOINT="$out/state.safetensors" \
-    just train ppo 731 "$out/model.safetensors" 300
+    cargo run --release -p shuai-train -- ppo 731 "$out/model.safetensors" 300
 ```
 
 A path after the round count continues from those weights. `SHUAI_PPO="rate=1e-4,entropy=0.001"` overrides the settings that `metrics.jsonl` lists on its first line. Read these fields before trusting a run.
 
-- `value_explained` is the share of the return's variance that the critic predicts. Near zero, the critic misleads the policy.
+- `value_explained` compares the critic with the shaped, bootstrapped return target. Check match results separately.
 - `entropy` close to `uniform_entropy` means random play.
-- `kl` compares the policy before and after a round over all legal moves.
+- `kl` compares the rollout distribution with the policy just before each update over all legal moves. The round log averages those batches. `ratio_outside_clip` counts the fraction of chosen action ratios outside the PPO interval, even when the loss still has a gradient.
 
 A resumed run keeps the schedule and starts new games, so it does not repeat the uninterrupted run.
+
+Both trainers publish the Parquet tables below. PPO also appends to `metrics.jsonl` for live readers. Each attempt starts with its settings. Use Parquet for rollback-aware analysis. Burn-in games that finish before round one are excluded. Games still in progress retain their opening and burn-in moves for replay. Sampled decisions begin at `warmup_ticks`.
+
+For older PPO runs with only JSONL, set `runs` as below and load [ppo_history.sql](../crates/shuai-train/ppo_history.sql) instead of `recording.sql`. It numbers attempts by run header and keeps rolled-back rows. Use `FROM ppo_history, unnest(gradients) AS t(g) WHERE g.matrix = 'answer'` to inspect samples. Older logs lack individual minibatches and replays.
 
 ### Inspect self-play
 
@@ -105,19 +109,19 @@ The trainer publishes each complete directory under `rounds/` by rename. `run.js
 
 ### Diagnose a training update
 
-Run [diagnostics.sql](../crates/shuai-train/diagnostics.sql) after loading the views. The query counts measured updates and leaves missing fields null for older recordings. Use the [fixed CPU benchmark](experiments/2026-12-26-belief.md) to isolate the general loss.
+Run [diagnostics.sql](../crates/shuai-train/diagnostics.sql) after loading the views. The query groups PPO updates by round and epoch. Compare `max_kl` with `mean_kl` and inspect the actual learning rate in `updates`. Missing fields stay null. `policy_behavior` counts passes, half moves and immediate reversals in sampled decisions by ending round and map tier. Use the [fixed CPU benchmark](experiments/2026-12-26-belief.md) to isolate the general loss.
 
 With `SHUAI_RECORD`, the TT optimizer samples every 64th update across restarts. Set `SHUAI_GRADIENT_INTERVAL=1` for a short probe or `0` to disable it. After loading the views, query runs that contain `gradients.parquet`.
 
 ```sql
-SELECT run, matrix, count(*) AS samples, median(gradient_l2) AS typical_l2,
-       max(max_abs) AS peak, avg(zero_ratio) AS zeros,
-       median(update_ratio) AS relative_update
-FROM records('gradients')
-GROUP BY ALL ORDER BY run, relative_update;
+FROM matrix_diagnostics() ORDER BY run, epoch, median_update;
+
+SELECT run, attempt_id, round_id, optimizer_step, epoch, kl, update_ratio
+FROM gradients() WHERE matrix = 'answer'
+ORDER BY update_ratio DESC LIMIT 20;
 ```
 
-Join samples to `updates` on `(run, round_id, optimizer_step)`. The TT reduces each matrix after summing across chips, before clipping. The gradient includes all losses. `zero_ratio` counts exact zeros in the reduced gradient. `update_ratio` is the L2 norm of the actual FP32 AdamW change divided by the previous weight norm. A zero denominator gives null. The host reads scalar reductions and computes square roots and ratios.
+`gradients()` joins each matrix sample to the same optimizer update. The TT reduces each matrix after summing across chips, before clipping. The gradient includes all losses. `zero_ratio` counts exact zeros in the reduced gradient. `update_ratio` is the L2 norm of the actual FP32 AdamW change divided by the previous weight norm. A zero denominator gives null. The host reads scalar reductions and computes square roots and ratios.
 
 | Metric | Meaning |
 | --- | --- |
@@ -130,13 +134,26 @@ Join samples to `updates` on `(run, round_id, optimizer_step)`. The TT reduces e
 
 With `SHUAI_RECORD` set, use `RUST_LOG=shuai_train=debug` for one log event per optimizer update. The run keeps its `run_id` across restarts. Each process gets a new `attempt_id` so repeating a round after a rollback does not reuse the same identifiers. Older rounds without these fields return null.
 
-For a device trace, build the release binary first and run `tt-pilot record -- target/release/shuai-train self-play 731 "$out/model.safetensors" 60` with the native optimizer. Replace `42` with the flight number.
+Use a fresh directory and the native optimizer. Replace `42` with the flight number. The same prefix works with `self-play`.
 
 ```sh
+cargo build --release -p shuai-train
+out=$(mktemp -d)
+export SHUAI_RECORD="$out"
+SHUAI_SHAPE=small SHUAI_PPO="burn_in=0" tt-pilot record -- target/release/shuai-train ppo 731 "$out/model.safetensors" 2
 tt-pilot query 42 --json "SELECT name, text AS run_id, c AS attempt_id, a AS round_id, b AS optimizer_step, end_ns - start_ns AS host_ns FROM events WHERE name LIKE 'shuai.%'" > "$out/spans.json"
 ```
 
-Join `shuai.learn` and `shuai.step` to `updates` on `(run_id, attempt_id, round_id, optimizer_step)`. Join `shuai.answer` to `rounds` on the first three fields. Its step is zero because self-play precedes learning. The spans measure host command duration, including waits.
+Load the views for this run. Pass the exported file to DuckDB.
+
+```sql
+SELECT run_id, attempt_id, round_id, optimizer_step, kl,
+       learn_ms, worker_learn_ms, grade_ms, step_ms, worker_step_ms
+FROM flight_updates(getvariable('runs') || '/spans.json')
+ORDER BY step_ms DESC LIMIT 20;
+```
+
+The join uses all four IDs and leaves unmatched durations null. Rust times include IPC. Worker spans include host waits and can end before queued kernels finish. Use the flight timeline for device time. Rollout and bootstrap `shuai.answer` calls have step zero. Burn-in precedes the first tagged round.
 
 ### Continuing training
 
