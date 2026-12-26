@@ -5,6 +5,7 @@
 //! estimate at their ends corrects the policy's own choice, so better weights also give a
 //! better search.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -61,6 +62,9 @@ pub struct Settings {
     takes_advice: bool,
     /// Whether games that try the strategy's move also follow the strategy afterwards.
     follows_advice: bool,
+    /// How much growth in land, army and cities counts next to a win. The network's win
+    /// estimate notices small differences poorly.
+    growth: f32,
     /// The weight of a proposed plan next to the policy's favorite, or 0 for no plans. The
     /// rest of a plan that the side already follows weighs as much as the favorite.
     plans: f32,
@@ -80,6 +84,7 @@ impl Default for Settings {
             least: 0.003,
             takes_advice: true,
             follows_advice: true,
+            growth: 0.0,
             plans: 0.3,
             knows_all: false,
         }
@@ -108,6 +113,20 @@ enum Guide {
     Plan(Plan),
 }
 
+/// Returns how far player 0 leads in land, army and cities, as in the reward of PPO.
+fn lead(game: &Game) -> f32 {
+    let [mut land, mut army, mut cities] = [[1.0_f32; 2]; 3];
+    for score in game.scores() {
+        land[score.player] += score.land as f32;
+        army[score.player] += score.army as f32;
+    }
+    for owner in game.city_owners().flatten() {
+        cities[owner] += 1.0;
+    }
+    let ratio = |[mine, theirs]: [f32; 2]| (mine / theirs).log10().clamp(-1.0, 1.0);
+    0.3 * ratio(land) + 0.3 * ratio(army) + 0.4 * ratio(cities)
+}
+
 /// A game that continues from a decision.
 struct Branch {
     game: Game,
@@ -117,7 +136,9 @@ struct Branch {
     /// How the side that searches goes on.
     guide: (usize, Guide),
     rng: Rng,
-    /// The win estimate of player 0, from -1 to 1.
+    /// The weight of growth, and the lead of player 0 at the start.
+    growth: (f32, f32),
+    /// The win estimate of player 0, from -1 to 1, plus growth.
     value: f32,
 }
 
@@ -176,7 +197,10 @@ impl Branch {
         self.value = match self.game.winning_team() {
             Some(1) => 1.0,
             Some(_) => -1.0,
-            None => f32::midpoint(win(0), -win(1)),
+            None => {
+                let (weight, before) = self.growth;
+                f32::midpoint(win(0), -win(1)) + weight * (lead(&self.game) - before)
+            }
         };
     }
 }
@@ -612,6 +636,7 @@ impl Searcher {
                     forced: Some((turn.side.seat.player, choice.attack)),
                     guide: (turn.side.seat.player, choice.guide.clone()),
                     rng: Rng::with_seed(turn.side.rng.u64(..)),
+                    growth: (settings.growth, lead(&world.game)),
                     value: 0.0,
                 }));
             }
@@ -663,9 +688,40 @@ impl Match {
     }
 }
 
+/// Land and army of both sides, summed over the games that reach each turn, and their number.
+#[derive(Default)]
+struct Curves(BTreeMap<u32, ([[f32; 2]; 2], f32)>);
+
+impl Curves {
+    fn add(&mut self, one: &Match) {
+        let game = &one.truth.game;
+        if !game.turn().is_multiple_of(50) {
+            return;
+        }
+        let (sums, games) = self.0.entry(game.turn()).or_default();
+        *games += 1.0;
+        for score in game.scores() {
+            let side = usize::from(score.player != one.sides[0].seat.player);
+            sums[0][side] += score.land as f32;
+            sums[1][side] += score.army as f32;
+        }
+    }
+
+    fn print(&self) {
+        for (turn, (sums, games)) in &self.0 {
+            let [land, army] = sums.map(|pair| pair.map(|sum| sum / games));
+            println!(
+                "turn {turn:4} games {games:3} land {:5.1} {:5.1} army {:5.0} {:5.0}",
+                land[0], land[1], army[0], army[1]
+            );
+        }
+    }
+}
+
 /// Plays `pairs` maps twice between two ways to decide with the same weights.
 ///
-/// Games start after the planned opening, as in training.
+/// Games start after the planned opening, as in training. `SHUAI_TURNS` stops them early, to
+/// compare how the sides grow.
 pub fn measure(
     python: &str,
     network: &Network,
@@ -673,6 +729,7 @@ pub fn measure(
     pairs: usize,
     settings: [Settings; 2],
 ) -> Result<(), Box<dyn Error>> {
+    let limit = std::env::var("SHUAI_TURNS").map_or(Ok(u32::MAX), |turns| turns.parse())?;
     let mut searcher = Searcher::start(python, network)?;
     let mut matches: Vec<Match> = (0..2 * pairs)
         .map(|number| {
@@ -691,12 +748,13 @@ pub fn measure(
                     seats: start.seats,
                 },
                 sides,
-                limit: start.limit,
+                limit: start.limit.min(limit),
             }
         })
         .collect();
     let clock = Instant::now();
     let mut score = [0; 3];
+    let mut curves = Curves::default();
     while matches.iter().any(|one| !one.is_over()) {
         let mut turns: Vec<Turn<'_>> = Vec::new();
         for one in &mut matches {
@@ -728,6 +786,7 @@ pub fn measure(
                 side.seat.update(&one.truth.game);
                 one.truth.seats[player] = side.seat.clone();
             }
+            curves.add(one);
             if one.is_over() {
                 let winner = one
                     .truth
@@ -750,6 +809,7 @@ pub fn measure(
             }
         }
     }
+    curves.print();
     println!(
         "{}",
         json!({"settings": settings, "score": score, "seconds": clock.elapsed().as_secs_f32()})

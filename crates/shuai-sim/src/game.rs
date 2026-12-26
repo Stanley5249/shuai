@@ -381,6 +381,11 @@ impl Game {
         }
     }
 
+    /// Iterates over the owners of the cities, which include taken generals.
+    pub fn city_owners(&self) -> impl Iterator<Item = Option<usize>> {
+        self.cities.iter().map(|&city| self.owner(city))
+    }
+
     /// Returns the army on a tile.
     ///
     /// # Panics

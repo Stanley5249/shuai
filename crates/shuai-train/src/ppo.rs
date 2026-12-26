@@ -40,6 +40,8 @@ const HALF_TABLES: usize = HALF / 2;
 const AVERAGE_KEEP: f32 = 0.998;
 const WARMUP_STEPS: f32 = 200.0;
 const SAVE: usize = 10;
+/// Turns at which a round reports the policy's land.
+const GROWTH: [u32; 3] = [100, 150, 200];
 /// Threads that plan the openings of the next games while the others play.
 const PLANNERS: usize = 5;
 /// Planned openings to choose from. New ones keep replacing others.
@@ -287,6 +289,8 @@ struct Table {
     now: Start,
     rng: Rng,
     potential: f32,
+    /// Land of the policy's seats at the turns of [`GROWTH`], and how many seats that sums.
+    growth: [[f32; 2]; GROWTH.len()],
     /// The seats that the hand-written strategy plays in this game.
     strategies: [Option<Strategy>; 2],
 }
@@ -297,6 +301,7 @@ impl Table {
         Self {
             strategies: pick_strategies(settings, &mut rng),
             potential: now.potential(),
+            growth: Default::default(),
             now,
             rng,
         }
@@ -310,6 +315,7 @@ impl Table {
     fn restart(&mut self, planners: &Planners, settings: Settings) {
         self.now = planners.take(&mut self.rng);
         self.potential = self.now.potential();
+        self.growth = Default::default();
         self.strategies = pick_strategies(settings, &mut self.rng);
     }
 }
@@ -441,6 +447,7 @@ struct Tally {
 
 #[derive(Default)]
 struct Rollout {
+    growth: [[f32; 2]; GROWTH.len()],
     tally: [Tally; 3],
     games: Vec<GameRecord>,
     recording: bool,
@@ -883,6 +890,7 @@ pub fn train(
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
             "advantage_deviation": deviation,
             "value_explained": value_explained,
+            "land": rollout.growth.map(|[land, seats]| land / seats.max(1.0)),
             "taught_chance": total.taught_chance / total.taught.max(1.0),
             "gradient_norm": norms / updates.max(1.0),
             "tactical": games(Tier::Tactical),
@@ -1029,6 +1037,10 @@ impl Rollout {
         if let Some(game) = finish.record {
             self.games.push(*game);
         }
+        for (sum, add) in self.growth.iter_mut().zip(finish.growth) {
+            sum[0] += add[0];
+            sum[1] += add[1];
+        }
         let one = &mut self.tally[finish.tier as usize];
         if let Some(is_won) = finish.beat_rival {
             one.rival[0] += 1;
@@ -1044,12 +1056,30 @@ impl Rollout {
 }
 
 struct Finish {
+    growth: [[f32; 2]; GROWTH.len()],
     /// Whether the policy beat the rival, if it played one.
     beat_rival: Option<bool>,
     record: Option<Box<GameRecord>>,
     tier: Tier,
     is_decided: bool,
     ticks: u32,
+}
+
+/// Sums the land of the policy's seats, and counts them.
+fn policy_land(game: &Game, strategies: &[Option<Strategy>; 2]) -> [f32; 2] {
+    (game.scores().iter())
+        .filter(|score| strategies[score.player].is_none())
+        .fold([0.0, 0.0], |[land, seats], score| {
+            [land + score.land as f32, seats + 1.0]
+        })
+}
+
+/// Returns the move of the strategy for a seat, with the network's outputs to guide it.
+fn ask(strategy: &mut Strategy, game: &Game, seat: &Seat, outputs: &[Bf16]) -> Option<Attack> {
+    let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
+    let view = game.view(seat.player, false);
+    let thoughts = Thoughts::read(&seat.observer, &numbers);
+    tactical_move(&view).or_else(|| strategy.choose(&view, &seat.observer, &thoughts))
 }
 
 fn play_table(
@@ -1080,11 +1110,7 @@ fn play_table(
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
         let mut source = Source::Policy;
         if let Some(strategy) = &mut table.strategies[player] {
-            let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
-            let view = now.game.view(player, false);
-            let thoughts = Thoughts::read(&seat.observer, &numbers);
-            chosen[player] =
-                tactical_move(&view).or_else(|| strategy.choose(&view, &seat.observer, &thoughts));
+            chosen[player] = ask(strategy, &now.game, seat, outputs);
             let code =
                 chosen[player].map_or(Some(PASS), |attack| seat.observer.frame().action(attack));
             let place = actions
@@ -1124,6 +1150,9 @@ fn play_table(
     let winner = now.game.winning_team().map(|team| usize::from(team - 1));
     let ticks = now.game.turn();
     let is_last = winner.is_some() || ticks >= now.limit;
+    if let Some(place) = GROWTH.iter().position(|&turn| turn == ticks) {
+        table.growth[place] = policy_land(&now.game, &table.strategies);
+    }
     let result = match winner {
         Some(0) => 1.0,
         Some(_) => -1.0,
@@ -1137,6 +1166,7 @@ fn play_table(
         decision.is_last = is_last;
     }
     let finish = is_last.then(|| Finish {
+        growth: table.growth,
         beat_rival: match &table.strategies {
             [None, Some(_)] => Some(winner == Some(0)),
             [Some(_), None] => Some(winner == Some(1)),
