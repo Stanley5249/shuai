@@ -13,8 +13,8 @@ use shuai_net::Shape;
 use shuai_sim::prelude::Attack;
 
 use super::{
-    Budget, Device, Episode, EpisodeReader, PolicyTarget, Table, Tier, build_game, replay_to,
-    tick_with_moves,
+    Budget, Device, Episode, EpisodeReader, HyperParams, PolicyTarget, Table, Tier, build_game,
+    replay_to, tick_with_moves,
 };
 
 type Moves = [Vec<Option<Attack>>; 2];
@@ -66,6 +66,8 @@ pub(super) struct State {
     pub schedule: Schedule,
     shape: [usize; 4],
     sp_candidates: usize,
+    #[serde(default)]
+    hyperparams: HyperParams,
     tables: Vec<Active>,
     episodes: Vec<Completed>,
     buffered: usize,
@@ -80,6 +82,7 @@ impl State {
     pub fn capture(
         shape: Shape,
         sp_candidates: usize,
+        hyperparams: HyperParams,
         tables: &[Table],
         buffer: &VecDeque<Arc<Episode>>,
         readers: &[EpisodeReader],
@@ -129,6 +132,7 @@ impl State {
             schedule,
             shape: shape_array(shape),
             sp_candidates,
+            hyperparams,
             tables,
             episodes,
             buffered: buffer.len(),
@@ -259,6 +263,7 @@ pub(super) fn load(
     run_seed: u64,
     shape: Shape,
     sp_candidates: usize,
+    hyperparams: HyperParams,
 ) -> Result<State, Box<dyn Error>> {
     let bytes = fs::read(path)?;
     let tensor = SafeTensors::deserialize(&bytes)?
@@ -267,7 +272,7 @@ pub(super) fn load(
             "self-play requires a full v2 checkpoint, not inference weights or optimizer state alone"
         })?;
     let state: State = serde_json::from_slice(tensor.data())?;
-    state.validate(budget, run_seed, shape, sp_candidates)?;
+    state.validate(budget, run_seed, shape, sp_candidates, hyperparams)?;
     Ok(state)
 }
 
@@ -278,6 +283,7 @@ impl State {
         run_seed: u64,
         shape: Shape,
         sp_candidates: usize,
+        hyperparams: HyperParams,
     ) -> Result<(), Box<dyn Error>> {
         let s = &self.schedule;
         let expected_readers = if self.buffered >= super::MIN_EPISODES {
@@ -289,13 +295,14 @@ impl State {
             || s.run_seed != run_seed
             || self.shape != shape_array(shape)
             || self.sp_candidates != sp_candidates
+            || self.hyperparams != hyperparams
             || s.round == 0
             || s.round >= s.total
             || self.tables.len() != super::TABLES
-            || self.buffered > super::BUFFER_CAPACITY
+            || self.buffered > hyperparams.buffer_capacity
             || self.readers.len() != expected_readers
         {
-            return Err("incompatible or complete self-play checkpoint: use the original seed, shape, and total rounds".into());
+            return Err("incompatible or complete self-play checkpoint: use the original seed, shape, hyperparameters, and total rounds".into());
         }
         Ok(())
     }
@@ -325,7 +332,16 @@ mod tests {
             updates: 0,
             rng: 1,
         };
-        let mut state = State::capture(TEST_SHAPE, 4, &[], &VecDeque::new(), &[], schedule);
+        let defaults = HyperParams::default();
+        let mut state = State::capture(
+            TEST_SHAPE,
+            4,
+            defaults,
+            &[],
+            &VecDeque::new(),
+            &[],
+            schedule,
+        );
         state.tables = (0..super::super::TABLES)
             .map(|_| Active {
                 origin: Origin {
@@ -338,16 +354,50 @@ mod tests {
                 rng: 0,
             })
             .collect();
-        state.validate(budget, 731, TEST_SHAPE, 4).unwrap();
-        assert!(state.validate(budget, 732, TEST_SHAPE, 4).is_err());
-        assert!(state.validate(budget, 731, TEST_SHAPE, 8).is_err());
+        state
+            .validate(budget, 731, TEST_SHAPE, 4, defaults)
+            .unwrap();
         assert!(
             state
-                .validate(Budget::Rounds(11.try_into().unwrap()), 731, TEST_SHAPE, 4)
+                .validate(budget, 732, TEST_SHAPE, 4, defaults)
+                .is_err()
+        );
+        assert!(
+            state
+                .validate(budget, 731, TEST_SHAPE, 8, defaults)
+                .is_err()
+        );
+        assert!(
+            state
+                .validate(
+                    budget,
+                    731,
+                    TEST_SHAPE,
+                    4,
+                    HyperParams {
+                        grad_clip: 2.5,
+                        ..defaults
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            state
+                .validate(
+                    Budget::Rounds(11.try_into().unwrap()),
+                    731,
+                    TEST_SHAPE,
+                    4,
+                    defaults,
+                )
                 .is_err()
         );
         state.schedule.round = 12;
-        assert!(state.validate(budget, 731, TEST_SHAPE, 4).is_err());
+        assert!(
+            state
+                .validate(budget, 731, TEST_SHAPE, 4, defaults)
+                .is_err()
+        );
     }
 
     fn inputs(seat: &Seat) -> Vec<Bf16> {
@@ -393,7 +443,7 @@ mod tests {
             total_turns: table.game.turn(),
         });
         let mut reader = EpisodeReader::new(&[episode], Rng::with_seed(17));
-        reader.read_and_advance(&[], &mut inputs(&reader.seat));
+        reader.read_and_advance(&[], HyperParams::default().gamma, &mut inputs(&reader.seat));
         let schedule = Schedule {
             run_seed: 4,
             total: 12,
@@ -404,6 +454,7 @@ mod tests {
         let state = State::capture(
             TEST_SHAPE,
             4,
+            HyperParams::default(),
             std::slice::from_ref(&table),
             &VecDeque::new(),
             std::slice::from_ref(&reader),

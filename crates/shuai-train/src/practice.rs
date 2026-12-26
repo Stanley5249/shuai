@@ -62,6 +62,63 @@ const AVERAGE_KEEP: f32 = 0.995;
 const EXAM: Duration = Duration::from_mins(20);
 const SAVE: usize = 10;
 
+/// Tunable training hyperparameters recorded in checkpoints so isolated ablations stay
+/// strictly reproducible and resume-compatible.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct HyperParams {
+    pub grad_clip: f32,
+    pub gamma: f32,
+    pub prior_span: f32,
+    pub buffer_capacity: usize,
+}
+
+impl Default for HyperParams {
+    fn default() -> Self {
+        Self {
+            grad_clip: MOST_GRADIENT,
+            gamma: GAMMA,
+            prior_span: PRIOR_SPAN,
+            buffer_capacity: BUFFER_CAPACITY,
+        }
+    }
+}
+
+impl HyperParams {
+    fn from_env() -> Result<Self, Box<dyn Error>> {
+        let mut params = Self::default();
+        if let Ok(raw) = std::env::var("SHUAI_GRAD_CLIP") {
+            let value: f32 = raw.parse()?;
+            if !value.is_finite() || value <= 0.0 {
+                return Err("SHUAI_GRAD_CLIP must be positive and finite".into());
+            }
+            params.grad_clip = value;
+        }
+        if let Ok(raw) = std::env::var("SHUAI_GAMMA") {
+            let value: f32 = raw.parse()?;
+            if !value.is_finite() || !(0.9..=1.0).contains(&value) {
+                return Err("SHUAI_GAMMA must be in [0.9, 1.0]".into());
+            }
+            params.gamma = value;
+        }
+        if let Ok(raw) = std::env::var("SHUAI_PRIOR_SPAN") {
+            let value: f32 = raw.parse()?;
+            if !value.is_finite() || value < 0.0 {
+                return Err("SHUAI_PRIOR_SPAN must be non-negative and finite".into());
+            }
+            params.prior_span = value;
+        }
+        if let Ok(raw) = std::env::var("SHUAI_BUFFER_CAPACITY") {
+            let value: usize = raw.parse()?;
+            if value < MIN_EPISODES {
+                return Err("SHUAI_BUFFER_CAPACITY must be at least MIN_EPISODES".into());
+            }
+            params.buffer_capacity = value;
+        }
+        Ok(params)
+    }
+}
+
 /// Compact completed-Q search advantages stored in map coordinates (`dq in [-127, 127]`
 /// representing `q(a) - v_mix` in `[-1.0, 1.0]`). Unvisited actions implicitly get `dq = 0`,
 /// preventing entropy collapse while preserving full dihedral/translation augmentation.
@@ -177,7 +234,12 @@ impl EpisodeReader {
         }
     }
 
-    fn read_and_advance(&mut self, buffer: &[Arc<Episode>], inputs: &mut [Bf16]) -> Option<Sample> {
+    fn read_and_advance(
+        &mut self,
+        buffer: &[Arc<Episode>],
+        gamma: f32,
+        inputs: &mut [Bf16],
+    ) -> Option<Sample> {
         if self.step >= self.episode.moves[self.seat.player].len()
             || self.game.winning_team().is_some()
         {
@@ -216,7 +278,7 @@ impl EpisodeReader {
         let won = self.seat.player == self.episode.winner;
         let turns_left = self.episode.total_turns.saturating_sub(self.game.turn());
         #[expect(clippy::cast_possible_wrap, reason = "turn counts are below 2000")]
-        let discount = GAMMA.powi(turns_left as i32);
+        let discount = gamma.powi(turns_left as i32);
         let target_win = 0.5 + 0.5 * discount * if won { 1.0 } else { -1.0 };
         let truth = self.seat.truth(
             &self.game,
@@ -386,6 +448,7 @@ pub fn practice(
         return Err("use separate paths for inference weights and training state".into());
     }
     let sp_candidates = sp_candidates_from_env()?;
+    let hyperparams = HyperParams::from_env()?;
     let run_seed = rng.get_seed();
     let shape = first.shape();
     let mut device = Device::start(python, shape, first.weights())?;
@@ -398,7 +461,7 @@ pub fn practice(
     let (mut tables, mut buffer, mut readers) = if let Some(path) = &resume
         && matches!(budget, Budget::Rounds(_))
     {
-        let state = checkpoint::load(path, budget, run_seed, shape, sp_candidates)?;
+        let state = checkpoint::load(path, budget, run_seed, shape, sp_candidates, hyperparams)?;
         opt_steps = device.load_checkpoint(path)?;
         if opt_steps != state.schedule.updates {
             return Err("optimizer step mismatch".into());
@@ -414,7 +477,7 @@ pub fn practice(
         }
         (
             (0..TABLES).map(|_| Table::new(0.0, rng.fork())).collect(),
-            VecDeque::with_capacity(BUFFER_CAPACITY),
+            VecDeque::with_capacity(hyperparams.buffer_capacity),
             Vec::new(),
         )
     };
@@ -463,6 +526,7 @@ pub fn practice(
                 &mut tables,
                 progress,
                 sp_candidates,
+                hyperparams,
                 search_weights.as_ref(),
                 &mut buffer,
                 recorder.is_some(),
@@ -487,7 +551,9 @@ pub fn practice(
                 let batch_readers = &mut readers[start..start + BOARDS];
                 let samples: Vec<Option<Sample>> = (batch_readers.par_iter_mut())
                     .zip(device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
-                    .map(|(reader, inputs)| reader.read_and_advance(&slice, inputs))
+                    .map(|(reader, inputs)| {
+                        reader.read_and_advance(&slice, hyperparams.gamma, inputs)
+                    })
                     .collect();
                 let read_ns = RoundProfile::elapsed_ns(batch_t0);
                 let learn_t0 = profile.now();
@@ -505,11 +571,11 @@ pub fn practice(
                 let rate = PEAK_RATE * warmup * fall;
                 let norm = if let Some(optimizer) = &mut optimizer {
                     let gradient = device.backward()?;
-                    let norm = optimizer.step(gradient, rate, MOST_GRADIENT);
+                    let norm = optimizer.step(gradient, rate, hyperparams.grad_clip);
                     device.load(&optimizer.weights)?;
                     norm
                 } else {
-                    device.step(rate, MOST_GRADIENT, AVERAGE_KEEP)?
+                    device.step(rate, hyperparams.grad_clip, AVERAGE_KEEP)?
                 };
                 let step_ns = RoundProfile::elapsed_ns(step_t0);
                 profile.record_batch(
@@ -588,6 +654,7 @@ pub fn practice(
                     let state = checkpoint::State::capture(
                         shape,
                         sp_candidates,
+                        hyperparams,
                         &tables,
                         &buffer,
                         &readers,
@@ -669,6 +736,7 @@ fn play_turn(
     tables: &mut [Table],
     progress: f32,
     sp_candidates: usize,
+    hyperparams: HyperParams,
     _search_weights: Option<&SearchWeights>,
     buffer: &mut VecDeque<Arc<Episode>>,
     recording: bool,
@@ -787,6 +855,7 @@ fn play_turn(
                     &pair[player],
                     &v_pair[player],
                     static_w,
+                    hyperparams.prior_span,
                     table.temps[player],
                     turn,
                     &mut table.rng,
@@ -859,7 +928,7 @@ fn play_turn(
             finished.push(summary);
         }
         if let Some(episode) = episode {
-            if buffer.len() >= BUFFER_CAPACITY {
+            if buffer.len() >= hyperparams.buffer_capacity {
                 buffer.pop_front();
             }
             buffer.push_back(Arc::new(episode));
@@ -972,6 +1041,7 @@ fn select_from_plan(
     plan: &SeatPlan,
     v_nn_vals: &[f32],
     static_w: f32,
+    prior_span: f32,
     base_temp: f32,
     turn: u32,
     rng: &mut Rng,
@@ -996,7 +1066,7 @@ fn select_from_plan(
                 .fold(f32::NEG_INFINITY, f32::max);
             let clamped_logits: Vec<f32> = cands
                 .iter()
-                .map(|c| c.root_logit.max(max_prior - PRIOR_SPAN))
+                .map(|c| c.root_logit.max(max_prior - prior_span))
                 .collect();
             let prior_weights = softmax(&clamped_logits);
             let v_mix: f32 = prior_weights
