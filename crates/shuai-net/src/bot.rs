@@ -4,7 +4,7 @@ use shuai_sim::prelude::{Attack, Bot, Roster, View};
 
 use crate::{
     Answer, CELLS, Evaluator, Frame, INPUTS, Network, OUTPUTS, Observer, OpeningPlan, OpeningStep,
-    SearchConfig, is_safe_move, strategy, tactical_move,
+    SearchConfig, strategy, tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by optional opening planning, exact
@@ -57,6 +57,41 @@ pub struct Thoughts {
     /// The moves the player can make and how likely each one is, best first. `None` is to
     /// make no move.
     pub moves: Vec<(Option<Attack>, f32)>,
+}
+
+impl Thoughts {
+    /// Reads the network's outputs for what `observer` sees.
+    #[must_use]
+    pub fn read(observer: &Observer, outputs: &[f32]) -> Self {
+        let frame = observer.frame();
+        let answer = Answer::new(outputs);
+
+        let pass_action = frame.pass_action();
+        let actions: Vec<usize> = observer.actions().chain([pass_action]).collect();
+        let chances = softmax(
+            actions
+                .iter()
+                .map(|&action| answer.action(action))
+                .collect(),
+        );
+        let mut moves: Vec<_> = (actions.iter().zip(chances))
+            .map(|(&action, chance)| (frame.attack(action), chance))
+            .collect();
+        moves.sort_by(|(_, one), (_, other)| other.total_cmp(one));
+
+        let logits = (0..frame.grid().size()).map(|tile| {
+            if observer.may_hide_general(tile) {
+                answer.general(frame.slot(tile))
+            } else {
+                f32::NEG_INFINITY
+            }
+        });
+        Self {
+            win: 1.0 / (1.0 + (-answer.win()).exp()),
+            general: softmax(logits.collect()),
+            moves,
+        }
+    }
 }
 
 impl Shuai {
@@ -179,33 +214,7 @@ impl Shuai {
         let outputs = self
             .evaluator()
             .forward_grid_batch(&inputs, 1, token_rows, token_cols);
-        let answer = Answer::new(&outputs);
-
-        let pass_action = frame.pass_action();
-        let actions: Vec<usize> = observer.actions().chain([pass_action]).collect();
-        let chances = softmax(
-            actions
-                .iter()
-                .map(|&action| answer.action(action))
-                .collect(),
-        );
-        let mut moves: Vec<_> = (actions.iter().zip(chances))
-            .map(|(&action, chance)| (frame.attack(action), chance))
-            .collect();
-        moves.sort_by(|(_, one), (_, other)| other.total_cmp(one));
-
-        let logits = (0..view.grid.size()).map(|tile| {
-            if observer.may_hide_general(tile) {
-                answer.general(frame.slot(tile))
-            } else {
-                f32::NEG_INFINITY
-            }
-        });
-        let thoughts = Thoughts {
-            win: 1.0 / (1.0 + (-answer.win()).exp()),
-            general: softmax(logits.collect()),
-            moves,
-        };
+        let thoughts = Thoughts::read(observer, &outputs);
         Some((outputs, thoughts))
     }
 
@@ -393,16 +402,7 @@ impl Shuai {
             );
         }
         if self.mode == Mode::Standard {
-            self.strategy
-                .decide(view, observer, Some(&thoughts))
-                .or_else(|| {
-                    thoughts
-                        .moves
-                        .iter()
-                        .find(|&&(candidate, _)| is_safe_move(view, candidate))
-                        .or_else(|| thoughts.moves.first())
-                        .map(|&(candidate, _)| candidate)?
-                })
+            self.strategy.choose(view, observer, &thoughts)
         } else {
             thoughts.moves.first()?.0
         }

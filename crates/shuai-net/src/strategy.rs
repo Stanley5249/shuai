@@ -32,6 +32,22 @@ impl Strategy {
         self.rally_tile = None;
     }
 
+    /// Decides a move, or takes the network's favorite safe one if no rule applies.
+    #[must_use]
+    pub fn choose(
+        &mut self,
+        view: &View,
+        observer: &Observer,
+        thoughts: &Thoughts,
+    ) -> Option<Attack> {
+        self.decide(view, observer, Some(thoughts)).or_else(|| {
+            (thoughts.moves.iter())
+                .find(|&&(candidate, _)| is_safe_move(view, candidate))
+                .or_else(|| thoughts.moves.first())
+                .and_then(|&(candidate, _)| candidate)
+        })
+    }
+
     /// Decides the next strategic/tactical move from legal observations and neural beliefs.
     #[must_use]
     pub fn decide(
