@@ -84,11 +84,25 @@ struct Settings {
     /// The policy stays close to the one that played.
     critic_rounds: usize,
     /// The share of games against the hand-written strategy, which plays unlike the policy.
-    /// Its moves teach nothing, so this needs `keep_percent` below 100.
+    /// PPO cannot learn from its moves.
     #[serde(default)]
     rival: f32,
+    /// The share of games that the strategy plays against itself.
+    #[serde(default)]
+    lesson: f32,
+    /// How strongly the policy imitates the moves of the strategy, or 0 to leave them out.
+    #[serde(default)]
+    imitate: f32,
+    /// The share of the strategy's moves to imitate. Below `keep_percent=100` they come before
+    /// the policy's own moves.
+    #[serde(default = "a_quarter")]
+    imitated: f32,
     /// Ends a short test after this round but keeps the schedule of the whole run.
     last_round: usize,
+}
+
+const fn a_quarter() -> f32 {
+    0.25
 }
 
 const fn all_decisions() -> usize {
@@ -116,6 +130,9 @@ impl Default for Settings {
             burn_in: 600,
             critic_rounds: 10,
             rival: 0.0,
+            lesson: 0.0,
+            imitate: 0.0,
+            imitated: a_quarter(),
             last_round: usize::MAX,
         }
     }
@@ -141,12 +158,6 @@ impl Settings {
             || !settings.ticks.is_multiple_of(100 / settings.keep_percent)
         {
             return Err("keep_percent must be 25, 50 or 100 and retain whole batches".into());
-        }
-        // A rival takes one seat of its game, so half its share of decisions has to go.
-        if settings.rival > 0.0
-            && settings.rival / 2.0 > 0.8 * (1.0 - settings.keep_percent as f32 / 100.0)
-        {
-            return Err("keep_percent leaves no room for the moves of the rival".into());
         }
         Ok(settings)
     }
@@ -276,15 +287,15 @@ struct Table {
     now: Start,
     rng: Rng,
     potential: f32,
-    /// The seat that the hand-written strategy plays in this game.
-    rival: Option<(usize, Strategy)>,
+    /// The seats that the hand-written strategy plays in this game.
+    strategies: [Option<Strategy>; 2],
 }
 
 impl Table {
     fn new(planners: &Planners, settings: Settings, mut rng: Rng) -> Self {
         let now = planners.take(&mut rng);
         Self {
-            rival: pick_rival(settings.rival, &mut rng),
+            strategies: pick_strategies(settings, &mut rng),
             potential: now.potential(),
             now,
             rng,
@@ -299,13 +310,18 @@ impl Table {
     fn restart(&mut self, planners: &Planners, settings: Settings) {
         self.now = planners.take(&mut self.rng);
         self.potential = self.now.potential();
-        self.rival = pick_rival(settings.rival, &mut self.rng);
+        self.strategies = pick_strategies(settings, &mut self.rng);
     }
 }
 
-fn pick_rival(share: f32, rng: &mut Rng) -> Option<(usize, Strategy)> {
-    // A run without rivals keeps its stream of random numbers.
-    (share > 0.0 && rng.f32() < share).then(|| (rng.usize(0..2), Strategy::default()))
+fn pick_strategies(settings: Settings, rng: &mut Rng) -> [Option<Strategy>; 2] {
+    let roll = rng.f32();
+    let rival = rng.usize(0..2);
+    [0, 1].map(|player| {
+        let is_played =
+            roll < settings.lesson || player == rival && roll < settings.lesson + settings.rival;
+        is_played.then(Strategy::default)
+    })
 }
 
 /// Threads that keep a shelf of games past their planned opening.
@@ -386,6 +402,16 @@ impl Drop for Planners {
     }
 }
 
+/// Who made a decision, which tells what it can teach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Policy,
+    /// The hand-written strategy, whose move the policy imitates.
+    Teacher,
+    /// The hand-written strategy, without a lesson.
+    Rival,
+}
+
 /// One decision, with what the critic thought of it.
 struct Decision {
     actions: Vec<u16>,
@@ -398,8 +424,7 @@ struct Decision {
     /// The shaped reward of the tick and the reward of its result.
     rewards: [f32; 2],
     is_last: bool,
-    /// Whether the policy made it.
-    is_own: bool,
+    source: Source,
     advantage: f32,
     value_target: f32,
     win_target: f32,
@@ -458,6 +483,9 @@ struct PpoUpdate {
 #[derive(Default, Clone, Copy)]
 struct Score {
     boards: f32,
+    /// Decisions to imitate, and the sum of the policy's chances for them.
+    taught: f32,
+    taught_chance: f32,
     policy_loss: f32,
     kl: f32,
     clipped: f32,
@@ -476,6 +504,8 @@ impl Score {
     fn plus(self, other: Self) -> Self {
         Self {
             boards: self.boards + other.boards,
+            taught: self.taught + other.taught,
+            taught_chance: self.taught_chance + other.taught_chance,
             policy_loss: self.policy_loss + other.policy_loss,
             kl: self.kl + other.kl,
             clipped: self.clipped + other.clipped,
@@ -723,6 +753,12 @@ pub fn train(
 
         let decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
         let (mean, deviation) = spread(&decisions);
+        let grader = Grader {
+            settings,
+            teaches_policy,
+            mean,
+            deviation,
+        };
         let mut pools = training_pools(&decisions, mean, deviation, settings.keep_percent);
         let mut total = Score::default();
         let mut norms = 0.0;
@@ -744,16 +780,8 @@ pub fn train(
                     stream.wait()?;
                     waited += clock.elapsed();
                     let clock = Instant::now();
-                    part = part.plus(grade(
-                        &mut team,
-                        &decisions,
-                        wanted,
-                        stream.batch(half),
-                        settings,
-                        teaches_policy,
-                        mean,
-                        deviation,
-                    ));
+                    part =
+                        part.plus(grader.grade(&mut team, &decisions, wanted, stream.batch(half)));
                     stream.backward(half)?;
                     grading += clock.elapsed();
                 }
@@ -855,6 +883,7 @@ pub fn train(
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
             "advantage_deviation": deviation,
             "value_explained": value_explained,
+            "taught_chance": total.taught_chance / total.taught.max(1.0),
             "gradient_norm": norms / updates.max(1.0),
             "tactical": games(Tier::Tactical),
             "medium": games(Tier::Medium),
@@ -1041,7 +1070,7 @@ fn play_table(
         let actions = seat.actions();
         let chances = move_chances(outputs, &actions, settings.sharpness);
         let mut rest = table.rng.f32();
-        let choice = chances
+        let mut choice = chances
             .iter()
             .position(|&chance| {
                 rest -= chance;
@@ -1049,16 +1078,26 @@ fn play_table(
             })
             .unwrap_or(actions.len() - 1);
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
-        let mut is_own = true;
-        if let Some((rival, strategy)) = &mut table.rival
-            && *rival == player
-        {
-            is_own = false;
+        let mut source = Source::Policy;
+        if let Some(strategy) = &mut table.strategies[player] {
             let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
             let view = now.game.view(player, false);
             let thoughts = Thoughts::read(&seat.observer, &numbers);
             chosen[player] =
                 tactical_move(&view).or_else(|| strategy.choose(&view, &seat.observer, &thoughts));
+            let code =
+                chosen[player].map_or(Some(PASS), |attack| seat.observer.frame().action(attack));
+            let place = actions
+                .iter()
+                .position(|&one| Some(usize::from(one)) == code);
+            source = Source::Rival;
+            if let Some(place) = place
+                && settings.imitate > 0.0
+                && table.rng.f32() < settings.imitated
+            {
+                choice = place;
+                source = Source::Teacher;
+            }
         }
         if let Some(log) = &mut now.log {
             log.choose(now.game.turn(), player, chosen[player], actions.len());
@@ -1071,7 +1110,7 @@ fn play_table(
             win: 2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
             rewards: [0.0; 2],
             is_last: false,
-            is_own,
+            source,
             advantage: 0.0,
             value_target: 0.0,
             win_target: 0.0,
@@ -1098,7 +1137,11 @@ fn play_table(
         decision.is_last = is_last;
     }
     let finish = is_last.then(|| Finish {
-        beat_rival: (table.rival.as_ref()).map(|&(rival, _)| winner == Some(1 - rival)),
+        beat_rival: match &table.strategies {
+            [None, Some(_)] => Some(winner == Some(0)),
+            [Some(_), None] => Some(winner == Some(1)),
+            _ => None,
+        },
         record: now
             .log
             .take()
@@ -1186,10 +1229,10 @@ fn training_pools(
     if percent < 100 {
         let magnitude = |i: u32| {
             let decision = &decisions[i as usize];
-            if decision.is_own {
-                ((decision.advantage - mean) / deviation).abs()
-            } else {
-                -1.0
+            match decision.source {
+                Source::Policy => ((decision.advantage - mean) / deviation).abs(),
+                Source::Teacher => f32::INFINITY,
+                Source::Rival => -1.0,
             }
         };
         for pool in &mut pools {
@@ -1217,7 +1260,7 @@ fn batches_of(pools: &mut [Vec<u32>; CHIPS], rng: &mut Rng) -> Vec<u32> {
 }
 
 fn spread(decisions: &[Decision]) -> (f32, f32) {
-    let own = || decisions.iter().filter(|one| one.is_own);
+    let own = || decisions.iter().filter(|one| one.source == Source::Policy);
     let count = own().count().max(1) as f32;
     let mean = own().map(|one| one.advantage).sum::<f32>() / count;
     let square = own().map(|one| (one.advantage - mean).powi(2)).sum::<f32>();
@@ -1244,99 +1287,148 @@ struct GradeScratch {
     logs: Vec<f32>,
 }
 
-#[expect(clippy::too_many_arguments, reason = "one caller names them all")]
-fn grade(
-    team: &mut Team,
-    decisions: &[Decision],
-    batch: &[u32],
-    Batch { outputs, slopes }: Batch<'_>,
+/// What the policy learns from each decision of a round.
+#[derive(Clone, Copy)]
+struct Grader {
     settings: Settings,
     teaches_policy: bool,
+    /// The spread of the advantages.
     mean: f32,
     deviation: f32,
-) -> Score {
-    let share = 1.0 / BOARDS as f32;
-    let boards = (batch.chunks(GRADED))
-        .zip(outputs.chunks(GRADED * BOARD_OUTPUTS))
-        .zip(slopes.chunks_mut(GRADED * BOARD_OUTPUTS));
-    let scores = team.map(boards, |((batch, outputs), slopes)| {
-        let scratch = &mut GradeScratch::default();
-        (batch.iter())
-            .zip(outputs.as_chunks::<BOARD_OUTPUTS>().0)
-            .zip(slopes.as_chunks_mut::<BOARD_OUTPUTS>().0)
-            .map(|((&index, outputs), slopes)| {
-                let decision = &decisions[index as usize];
-                let lesson = &mut scratch.lesson;
-                lesson.reset(outputs);
-                let answer = lesson.answer();
-                scratch.chances.clear();
-                let mut min_raw = f32::INFINITY;
-                let mut max_raw = f32::NEG_INFINITY;
-                for &action in &decision.actions {
-                    let value = answer.action(action.into());
-                    min_raw = min_raw.min(value);
-                    max_raw = max_raw.max(value);
-                    scratch.chances.push(value * settings.sharpness);
-                }
-                let logit_span = max_raw - min_raw;
-                softmax_in_place(&mut scratch.chances);
-                let mut policy_gradient_sq = 0.0;
-                scratch.logs.clear();
-                let mut entropy = 0.0;
-                for &chance in &scratch.chances {
-                    let log = chance.max(1e-9).ln();
-                    scratch.logs.push(log);
-                    entropy -= chance * log;
-                }
-                let advantage = (decision.advantage - mean) / deviation;
-                let change = scratch.logs[decision.choice]
-                    - decision.chances[decision.choice].max(1e-9).ln();
-                let ratio = change.clamp(-10.0, 10.0).exp();
-                let cut = ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip);
-                let is_clipped = cut * advantage < ratio * advantage;
-                let pull = if is_clipped { 0.0 } else { advantage * ratio };
-                let mut kl = 0.0;
-                for (number, (&action, (&chance, &log))) in (decision
-                    .actions
-                    .iter()
-                    .zip(scratch.chances.iter().zip(&scratch.logs)))
-                .enumerate()
-                {
-                    let before = decision.chances[number];
-                    kl += before * (before.max(1e-9).ln() - log);
-                    let is_choice = f32::from(u8::from(number == decision.choice));
-                    let slope = if teaches_policy {
-                        pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
-                    } else {
-                        chance - before
-                    };
-                    let scaled = settings.sharpness * slope;
-                    policy_gradient_sq += scaled * scaled;
-                    lesson.push_action(action.into(), scaled);
-                }
-                let value_error = lesson.learn_value(decision.value_target, settings.value);
-                let win_error = lesson.learn_win(decision.win_target, settings.win);
-                let found = lesson.learn_truth(&decision.truth, settings.truth);
-                lesson.finish(share, slopes);
-                let is_hidden = f32::from(u8::from(!decision.truth.is_known));
-                Score {
-                    boards: 1.0,
-                    policy_loss: -(ratio * advantage).min(cut * advantage),
-                    kl,
-                    clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
-                    entropy,
-                    uniform_entropy: (scratch.chances.len() as f32).ln(),
-                    value_error,
-                    win_error,
-                    hidden: usize::from(!decision.truth.is_known),
-                    logit_span,
-                    policy_gradient_sq,
-                    hidden_nll: -is_hidden * found.max(1e-9).ln(),
-                }
-            })
-            .fold(Score::default(), Score::plus)
-    });
-    scores.into_iter().fold(Score::default(), Score::plus)
+}
+
+impl Grader {
+    fn grade(
+        self,
+        team: &mut Team,
+        decisions: &[Decision],
+        batch: &[u32],
+        Batch { outputs, slopes }: Batch<'_>,
+    ) -> Score {
+        let boards = (batch.chunks(GRADED))
+            .zip(outputs.chunks(GRADED * BOARD_OUTPUTS))
+            .zip(slopes.chunks_mut(GRADED * BOARD_OUTPUTS));
+        let scores = team.map(boards, |((batch, outputs), slopes)| {
+            let scratch = &mut GradeScratch::default();
+            (batch.iter())
+                .zip(outputs.as_chunks::<BOARD_OUTPUTS>().0)
+                .zip(slopes.as_chunks_mut::<BOARD_OUTPUTS>().0)
+                .map(|((&index, outputs), slopes)| {
+                    self.grade_one(&decisions[index as usize], outputs, slopes, scratch)
+                })
+                .fold(Score::default(), Score::plus)
+        });
+        scores.into_iter().fold(Score::default(), Score::plus)
+    }
+
+    /// Writes the gradient of the loss of one decision into `slopes`.
+    fn grade_one(
+        self,
+        decision: &Decision,
+        outputs: &[Bf16],
+        slopes: &mut [Bf16],
+        scratch: &mut GradeScratch,
+    ) -> Score {
+        let Self {
+            settings,
+            teaches_policy,
+            mean,
+            deviation,
+        } = self;
+        let lesson = &mut scratch.lesson;
+        lesson.reset(outputs);
+        let answer = lesson.answer();
+        scratch.chances.clear();
+        let mut min_raw = f32::INFINITY;
+        let mut max_raw = f32::NEG_INFINITY;
+        for &action in &decision.actions {
+            let value = answer.action(action.into());
+            min_raw = min_raw.min(value);
+            max_raw = max_raw.max(value);
+            scratch.chances.push(value * settings.sharpness);
+        }
+        let logit_span = max_raw - min_raw;
+        softmax_in_place(&mut scratch.chances);
+        let mut policy_gradient_sq = 0.0;
+        scratch.logs.clear();
+        let mut entropy = 0.0;
+        for &chance in &scratch.chances {
+            let log = chance.max(1e-9).ln();
+            scratch.logs.push(log);
+            entropy -= chance * log;
+        }
+        let is_taught = decision.source == Source::Teacher;
+        let advantage = (decision.advantage - mean) / deviation;
+        let change =
+            scratch.logs[decision.choice] - decision.chances[decision.choice].max(1e-9).ln();
+        let ratio = change.clamp(-10.0, 10.0).exp();
+        let cut = ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip);
+        let is_clipped = cut * advantage < ratio * advantage;
+        let pull = if is_clipped { 0.0 } else { advantage * ratio };
+        let mut kl = 0.0;
+        for (number, (&action, (&chance, &log))) in (decision
+            .actions
+            .iter()
+            .zip(scratch.chances.iter().zip(&scratch.logs)))
+        .enumerate()
+        {
+            let before = decision.chances[number];
+            kl += before * (before.max(1e-9).ln() - log);
+            let is_choice = f32::from(u8::from(number == decision.choice));
+            let slope = if decision.source == Source::Rival {
+                0.0
+            } else if is_taught {
+                settings.imitate * (chance - is_choice)
+            } else if teaches_policy {
+                pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
+            } else {
+                chance - before
+            };
+            let scaled = settings.sharpness * slope;
+            policy_gradient_sq += scaled * scaled;
+            lesson.push_action(action.into(), scaled);
+        }
+        let value_error = lesson.learn_value(decision.value_target, settings.value);
+        let win_error = lesson.learn_win(decision.win_target, settings.win);
+        let found = lesson.learn_truth(&decision.truth, settings.truth);
+        lesson.finish(1.0 / BOARDS as f32, slopes);
+        let is_hidden = f32::from(u8::from(!decision.truth.is_known));
+        if decision.source == Source::Rival {
+            return Score {
+                boards: 1.0,
+                value_error,
+                win_error,
+                ..Score::default()
+            };
+        }
+        if is_taught {
+            // Its chance says nothing about how far the policy moved.
+            return Score {
+                boards: 1.0,
+                taught: 1.0,
+                taught_chance: scratch.chances[decision.choice],
+                value_error,
+                win_error,
+                ..Score::default()
+            };
+        }
+        Score {
+            taught: 0.0,
+            taught_chance: 0.0,
+            boards: 1.0,
+            policy_loss: -(ratio * advantage).min(cut * advantage),
+            kl,
+            clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
+            entropy,
+            uniform_entropy: (scratch.chances.len() as f32).ln(),
+            value_error,
+            win_error,
+            hidden: usize::from(!decision.truth.is_known),
+            logit_span,
+            policy_gradient_sq,
+            hidden_nll: -is_hidden * found.max(1e-9).ln(),
+        }
+    }
 }
 
 const _: () = assert!(PASS <= u16::MAX as usize);
@@ -1362,7 +1454,7 @@ mod tests {
             win: value,
             rewards: [reward; 2],
             is_last,
-            is_own: true,
+            source: Source::Policy,
             advantage: 0.0,
             value_target: 0.0,
             win_target: 0.0,
@@ -1497,20 +1589,47 @@ mod tests {
                 outputs: &outputs,
                 slopes: &mut slopes,
             };
-            grade(
-                &mut Team::new(1),
-                std::slice::from_ref(&good),
-                &[0],
-                batch,
+            let grader = Grader {
                 settings,
-                true,
-                0.0,
-                1.0,
-            );
+                teaches_policy: true,
+                mean: 0.0,
+                deviation: 1.0,
+            };
+            grader.grade(&mut Team::new(1), std::slice::from_ref(&good), &[0], batch);
             f32::from(slopes[action])
         };
         assert!(slope_at(0.0) < 0.0);
         assert_eq!(slope_at(1.0), 0.0);
+    }
+
+    #[test]
+    fn only_a_teacher_shows_the_policy_a_move() {
+        let action = Answer::action_output(0);
+        let slope_from = |source: Source| {
+            let mut shown = decision(0.0, 0.0, false);
+            shown.source = source;
+            shown.advantage = -5.0;
+            let outputs = vec![Bf16::default(); BOARD_OUTPUTS];
+            let mut slopes = vec![Bf16::default(); BOARD_OUTPUTS];
+            let batch = Batch {
+                outputs: &outputs,
+                slopes: &mut slopes,
+            };
+            let grader = Grader {
+                settings: Settings {
+                    imitate: 1.0,
+                    ..Settings::default()
+                },
+                teaches_policy: true,
+                mean: 0.0,
+                deviation: 1.0,
+            };
+            grader.grade(&mut Team::new(1), std::slice::from_ref(&shown), &[0], batch);
+            f32::from(slopes[action])
+        };
+        assert!(slope_from(Source::Teacher) < 0.0);
+        assert_eq!(slope_from(Source::Rival), 0.0);
+        assert!(slope_from(Source::Policy) > 0.0);
     }
 
     #[test]
@@ -1527,16 +1646,13 @@ mod tests {
                 slopes: &mut slopes,
             };
             let one = std::slice::from_ref(&played);
-            let score = grade(
-                &mut Team::new(1),
-                one,
-                &[0],
-                batch,
-                Settings::default(),
-                false,
-                0.0,
-                1.0,
-            );
+            let grader = Grader {
+                settings: Settings::default(),
+                teaches_policy: false,
+                mean: 0.0,
+                deviation: 1.0,
+            };
+            let score = grader.grade(&mut Team::new(1), one, &[0], batch);
             (f32::from(slopes[action]), score.kl)
         };
         assert_eq!(slope_at(0.0), (0.0, 0.0));
