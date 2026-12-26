@@ -37,8 +37,13 @@ class InferenceEngine:
         self.model.load_weights(flat_weights, reset_optimizer=False)
 
         # Capture traces for power-of-two/key buckets up to max_batch so live search never recompiles.
-        buckets = sorted({b for b in (1, 4, 8, max_batch) if 1 <= b <= max_batch})
+        buckets = sorted(
+            {b for b in (1, 4, 8, 16, 32, 64, 128, max_batch) if 1 <= b <= max_batch}
+        )
         self._buckets = buckets
+        self._host_padded: dict[int, torch.Tensor] = {
+            b: torch.zeros(b, TOKENS, INPUTS, dtype=torch.bfloat16) for b in buckets
+        }
         self._inputs: dict[int, ttnn.Tensor] = {}
         self._outputs: dict[int, ttnn.Tensor] = {}
         self._traces: dict[int, Any] = {}
@@ -84,8 +89,9 @@ class InferenceEngine:
 
         bucket = next(b for b in self._buckets if b >= count)
         if count < bucket:
-            padded = torch.zeros(bucket, TOKENS, INPUTS, dtype=torch.bfloat16)
+            padded = self._host_padded[bucket]
             padded[:count].copy_(boards)
+            padded[count:].zero_()
             host_bf16 = padded.view(1, 1, bucket * TOKENS, INPUTS)
         else:
             host_bf16 = (
@@ -109,6 +115,7 @@ class InferenceEngine:
             if dev_in.is_allocated():
                 ttnn.deallocate(dev_in)
         self._inputs.clear()
+        self._host_padded.clear()
         self.model.release()
 
 
@@ -128,22 +135,42 @@ def main() -> None:
         max_batch, TOKENS, OUTPUTS
     )
 
-    with MeshContext(chips=1, trace_region_size=128_000_000) as mesh:
-        engine = InferenceEngine(mesh, shape, flat_weights, max_batch=max_batch)
+    trace_bytes = 256_000_000 if max_batch > 16 else 128_000_000
+    with MeshContext(chips=1, trace_region_size=trace_bytes) as mesh:
+        engines = [InferenceEngine(mesh, shape, flat_weights, max_batch=max_batch)]
         _reply("ready")
         for raw_line in sys.stdin:
-            parts = raw_line.strip().split()
-            if not parts:
+            stripped = raw_line.strip()
+            if not stripped:
                 continue
+            parts = stripped.split(maxsplit=1)
             cmd = parts[0]
             if cmd == "infer":
-                count = int(parts[1])
-                result = engine.infer(inputs[:count])
+                if len(parts) < 2:
+                    raise ValueError("infer requires count")
+                infer_args = parts[1].split()
+                count = int(infer_args[0])
+                slot = int(infer_args[1]) if len(infer_args) > 1 else 0
+                if not 0 <= slot < len(engines):
+                    raise ValueError(f"invalid infer slot: {slot}")
+                result = engines[slot].infer(inputs[:count])
                 outputs[:count].copy_(result)
                 _reply("done")
+            elif cmd == "load":
+                if len(parts) < 2:
+                    raise ValueError("load requires model path")
+                extra_shape, extra_weights, _ = load_safetensors(Path(parts[1]))
+                slot = len(engines)
+                engines.append(
+                    InferenceEngine(
+                        mesh, extra_shape, extra_weights, max_batch=max_batch
+                    )
+                )
+                _reply(f"loaded {slot}")
             else:
                 raise ValueError(f"unknown infer worker command: {cmd}")
-        engine.release()
+        for engine in engines:
+            engine.release()
 
 
 if __name__ == "__main__":
