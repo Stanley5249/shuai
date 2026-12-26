@@ -20,6 +20,11 @@ from tt_shuai.ops.program import (
 )
 from tt_shuai.shape import TILE, TOKENS
 
+# Heads that the compute kernels take through one step before the next.
+BATCH = 4
+# TT-Metal's rounded 1 / ln 2, which its polynomial for the rest expects.
+EXP_FACTOR = 1.4426950216293335
+
 
 def attn_fwd(
     qkv: ttnn.Tensor,
@@ -44,17 +49,16 @@ def attn_fwd(
     runtime = per_core(mesh, boards * heads)
 
     cb_sizes: dict[int, tuple[Any, int]] = {
-        0: (qkv.dtype, 4),  # Q (double buffered)
-        1: (qkv.dtype, 4),  # K
-        2: (qkv.dtype, 4),  # V
+        0: (qkv.dtype, 4 * BATCH),  # Q (double buffered)
+        1: (qkv.dtype, 4 * BATCH),  # K
+        2: (qkv.dtype, 4 * BATCH),  # V
         3: (BF16, 1),  # ones
-        4: (BF16, 4),  # S
-        5: (BF16, 2),  # row_max
-        6: (BF16, 4),  # E
-        7: (FP32, 2),  # E_sum
-        8: (BF16, 2),  # inv_z
-        9: (BF16, 4),  # P
-        16: (out_dtype, 4),  # O
+        4: (BF16, 4 * BATCH),  # S
+        5: (BF16, 2 * BATCH),  # row max
+        6: (BF16, 4 * BATCH),  # E
+        8: (BF16, 2 * BATCH),  # 1 / Z
+        9: (BF16, 4 * BATCH),  # P
+        16: (out_dtype, 4 * BATCH),  # O
     }
 
     program = ttnn.ProgramDescriptor(
@@ -79,7 +83,7 @@ def attn_fwd(
                 "attn_fwd_compute.cpp",
                 where,
                 compute(ttnn.MathFidelity.HiFi2, fp32=True, approx=False),
-                [bits(scale)],
+                [bits(scale * EXP_FACTOR), BATCH],
                 runtime=runtime,
             ),
         ],
@@ -115,25 +119,26 @@ def attn_bwd(
     runtime = per_core(mesh, boards * heads)
 
     cb_sizes: dict[int, tuple[Any, int]] = {
-        0: (qkv.dtype, 4),  # Q
-        1: (qkv.dtype, 4),  # K
-        2: (qkv.dtype, 4),  # V
-        3: (d_out.dtype, 4),  # dO
+        0: (qkv.dtype, 4 * BATCH),  # Q
+        1: (qkv.dtype, 4 * BATCH),  # K
+        2: (qkv.dtype, 4 * BATCH),  # V
+        3: (d_out.dtype, 4 * BATCH),  # dO
         4: (BF16, 1),  # ones
-        5: (BF16, 4),  # S
-        6: (BF16, 2),  # row_max
-        7: (BF16, 4),  # E
-        8: (FP32, 2),  # E_sum
-        9: (BF16, 2),  # inv_z
-        10: (BF16, 4),  # P
-        11: (BF16, 4),  # trans (P^T / dS^T)
-        12: (BF16, 4),  # dP
-        13: (FP32, 2),  # tmp (dP * P)
-        14: (BF16, 2),  # u (rowsum)
-        15: (BF16, 4),  # dS
-        16: (out_dtype, 4),  # dV
-        17: (out_dtype, 4),  # dQ
-        18: (out_dtype, 4),  # dK
+        5: (BF16, 4 * BATCH),  # S
+        6: (BF16, 2 * BATCH),  # row max
+        7: (BF16, 4 * BATCH),  # E
+        8: (BF16, 4 * BATCH),  # P * scale
+        9: (BF16, 4 * BATCH),  # 1 / Z and scale / Z
+        10: (BF16, 4 * BATCH),  # P
+        11: (BF16, 4 * BATCH),  # P^T or dS^T
+        12: (BF16, 4 * BATCH),  # dP
+        13: (FP32, 2 * BATCH),  # dP * P
+        14: (BF16, 2 * BATCH),  # its row sums
+        15: (BF16, 4 * BATCH),  # dS
+        16: (out_dtype, 4 * BATCH),  # dV
+        17: (out_dtype, 4 * BATCH),  # dQ
+        18: (out_dtype, 4 * BATCH),  # dK
+        19: (BF16, 4 * BATCH),  # dP - row sums
     }
 
     program = ttnn.ProgramDescriptor(
@@ -158,7 +163,7 @@ def attn_bwd(
                 "attn_bwd_compute.cpp",
                 where,
                 compute(ttnn.MathFidelity.HiFi2, fp32=True, approx=False),
-                [bits(scale)],
+                [bits(scale * EXP_FACTOR), BATCH, bits(scale)],
                 runtime=runtime,
             ),
         ],
