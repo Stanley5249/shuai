@@ -455,7 +455,7 @@ class ShuaiModel:
         return out
 
     def outer(self, x: ttnn.Tensor, grad: ttnn.Tensor) -> ttnn.Tensor:
-        """Computes `x^T @ grad` via L1-resident K-split Metalium kernel + reduction."""
+        """Computes `x^T @ grad` with the rows split over the cores."""
         return outer_product(x, grad, out_dtype=BF16)
 
     def backward(
