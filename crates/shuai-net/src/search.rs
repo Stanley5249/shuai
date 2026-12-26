@@ -515,11 +515,14 @@ pub fn propose_selfplay_candidates(
         return Vec::new();
     };
 
-    // Immediate forced 1-step general kill or imminent (dist <= 2) lethal home save only;
-    // distant threats (dist 3..8) still go through full NN candidate evaluation.
+    // Execute guaranteed 1-step kills (even if home is threatened), clean visible 2..3-step
+    // kills, and imminent (dist <= 3) lethal home saves immediately; distant threats still go
+    // through full NN candidate evaluation.
     if let Some(best0) = beam_nodes.first()
-        && ((best0.killed_general && best0.depth() == 1)
-            || (best0.saved_home && context.threat.is_some_and(|t| t.dist <= 2)))
+        && ((best0.killed_general
+            && (best0.depth() == 1
+                || (best0.depth() <= 3 && best0.fog_reveal == 0.0 && !best0.home_unsafe)))
+            || (best0.saved_home && context.threat.is_some_and(|t| t.dist <= 3)))
     {
         let attack = Some(best0.first_move);
         let code = frame.action(best0.first_move).unwrap_or(pass_action);
@@ -811,10 +814,13 @@ pub(super) fn choose(
         return thoughts.moves.first().and_then(|&(attack, _)| attack);
     };
 
-    // 1. Always execute guaranteed 1-step general kills or imminent (dist <= 2) lethal saves immediately.
+    // 1. Always execute guaranteed 1-step kills, clean visible 2..3-step kills, or imminent
+    // (dist <= 3) lethal saves immediately.
     if let Some(best0) = beam_nodes.first()
-        && ((best0.killed_general && best0.depth() == 1)
-            || (best0.saved_home && context.threat.is_some_and(|t| t.dist <= 2)))
+        && ((best0.killed_general
+            && (best0.depth() == 1
+                || (best0.depth() <= 3 && best0.fog_reveal == 0.0 && !best0.home_unsafe)))
+            || (best0.saved_home && context.threat.is_some_and(|t| t.dist <= 3)))
     {
         return Some(best0.first_move);
     }
@@ -3067,6 +3073,10 @@ fn is_remembered_passable(view: &View, observer: &Observer, tile: usize) -> bool
     observer.is_seen(tile) && !matches!(observer.remembered_terrain(tile), Terrain::Mountain)
 }
 
+fn defend_dist(view: &View) -> usize {
+    MAX_DEFEND_DIST.min((view.grid.width.min(view.grid.height) / 2).max(2))
+}
+
 fn build_home_map(
     view: &View,
     observer: &Observer,
@@ -3075,6 +3085,7 @@ fn build_home_map(
     scratch: &mut SearchScratch,
 ) -> (usize, bool) {
     let size = view.grid.size();
+    let max_d = defend_dist(view);
     scratch.home_dist.clear();
     scratch.home_dist.resize(size, INF);
     scratch.toward_home.clear();
@@ -3087,7 +3098,7 @@ fn build_home_map(
         let tile = scratch.bfs_queue[head];
         head += 1;
         let d = scratch.home_dist[tile];
-        if d >= MAX_DEFEND_DIST {
+        if d >= max_d {
             continue;
         }
         for next in view.grid.neighbors(tile) {
@@ -3111,7 +3122,7 @@ fn build_home_map(
             if d < nearest_enemy_home_dist {
                 nearest_enemy_home_dist = d;
             }
-            if d <= MAX_DEFEND_DIST && view.armies[tile] >= 2 {
+            if d <= max_d && view.armies[tile] >= 2 {
                 has_nearby_enemy = true;
             }
         } else if observer.remembered_terrain(tile) == enemy && d < nearest_enemy_home_dist {
@@ -3129,7 +3140,7 @@ fn build_home_map(
     scratch.home_path_cost[home] = 0;
     scratch.heap.push((Reverse(0), home));
     while let Some((Reverse(cost), tile)) = scratch.heap.pop() {
-        if cost > scratch.home_path_cost[tile] || scratch.home_dist[tile] >= MAX_DEFEND_DIST {
+        if cost > scratch.home_path_cost[tile] || scratch.home_dist[tile] >= max_d {
             continue;
         }
         let step_cost = if tile == home || view.terrain[tile] == enemy {
@@ -3139,9 +3150,7 @@ fn build_home_map(
         };
         let next_cost = cost.saturating_add(step_cost);
         for next in view.grid.neighbors(tile) {
-            if scratch.home_dist[next] > MAX_DEFEND_DIST
-                || !is_remembered_passable(view, observer, next)
-            {
+            if scratch.home_dist[next] > max_d || !is_remembered_passable(view, observer, next) {
                 continue;
             }
             if next_cost < scratch.home_path_cost[next] {
@@ -3160,10 +3169,10 @@ fn detect_threat(
     home_dist: &[usize],
     home_path_cost: &[i32],
 ) -> Option<Threat> {
+    let max_d = defend_dist(view);
     let mut worst: Option<Threat> = None;
     for tile in 0..view.grid.size() {
-        if view.terrain[tile] != enemy || home_dist[tile] > MAX_DEFEND_DIST || view.armies[tile] < 2
-        {
+        if view.terrain[tile] != enemy || home_dist[tile] > max_d || view.armies[tile] < 2 {
             continue;
         }
         let d = home_dist[tile];
@@ -3194,24 +3203,31 @@ fn leaves_home_lethal(
     if !context.has_nearby_enemy {
         return false;
     }
-    if view.terrain[attack.end] == context.enemy && view.armies[attack.end] >= 2 {
-        return false;
-    }
-    let remaining = if attack.half {
-        view.armies[context.home] - view.armies[context.home] / 2
+    let moving = if attack.half {
+        view.armies[context.home] / 2
     } else {
-        1
+        view.armies[context.home] - 1
     };
+    let remaining = view.armies[context.home] - moving;
+    let max_d = defend_dist(view);
     for tile in 0..context.size {
-        if view.terrain[tile] != context.enemy
-            || home_dist[tile] > MAX_DEFEND_DIST
-            || view.armies[tile] < 2
-        {
+        if view.terrain[tile] != context.enemy || home_dist[tile] > max_d || view.armies[tile] < 2 {
+            continue;
+        }
+        let enemy_army = if tile == attack.end {
+            if moving > view.armies[tile] {
+                continue;
+            }
+            view.armies[tile] - moving
+        } else {
+            view.armies[tile]
+        };
+        if enemy_army < 2 {
             continue;
         }
         let d = home_dist[tile];
         let defense = remaining + growth(view.turn, d.saturating_sub(1));
-        if (view.armies[tile] - 1) - home_path_cost[tile] > defense {
+        if (enemy_army - 1) - home_path_cost[tile] > defense {
             return true;
         }
     }
@@ -3547,5 +3563,113 @@ mod tests {
         assert_eq!(reply, EnemyReply::Captured);
         assert_eq!(view.terrain[1], Terrain::Player(1));
         assert_eq!(view.armies[1], 19);
+    }
+
+    #[test]
+    fn failed_home_counterattack_is_flagged_lethal_while_killing_counterattack_is_safe() {
+        let setup: Setup = "A . . B\n. . . .\n. . . .".parse().unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..10 {
+            game.tick();
+        }
+        let mut view = game.view(0, false);
+        view.armies[0] = 10;
+        view.terrain[1] = Terrain::Player(1);
+        view.armies[1] = 20;
+        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
+        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let thoughts = Thoughts {
+            win: 0.5,
+            general: vec![0.0; view.grid.size()],
+            moves: Vec::new(),
+        };
+        let mut scratch = SearchScratch::default();
+        let ctx = build_context(
+            &view,
+            &observer,
+            &outputs,
+            &thoughts,
+            SearchWeights::default(),
+            &mut scratch,
+        )
+        .unwrap();
+        let suicide = Attack {
+            start: 0,
+            end: 1,
+            half: false,
+        };
+        assert!(leaves_home_lethal(
+            &view,
+            &ctx,
+            &scratch.home_dist,
+            &scratch.home_path_cost,
+            suicide,
+        ));
+
+        view.armies[0] = 25;
+        let ctx2 = build_context(
+            &view,
+            &observer,
+            &outputs,
+            &thoughts,
+            SearchWeights::default(),
+            &mut scratch,
+        )
+        .unwrap();
+        assert!(!leaves_home_lethal(
+            &view,
+            &ctx2,
+            &scratch.home_dist,
+            &scratch.home_path_cost,
+            suicide,
+        ));
+    }
+
+    #[test]
+    fn tiny_board_defend_dist_scales_and_visible_three_step_kill_bypasses() {
+        let setup: Setup =
+            "A . . . . .\n. . . . . .\n. . . . . .\n. . . . . .\n. . . . . .\n. . . . . B"
+                .parse()
+                .unwrap();
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..10 {
+            game.tick();
+        }
+        let view = game.view(0, false);
+        assert_eq!(defend_dist(&view), 3);
+
+        // Visible 3-step deterministic kill should bypass immediately in self-play.
+        let mut view_kill = view;
+        view_kill.terrain[1] = Terrain::Player(0);
+        view_kill.armies[1] = 30;
+        view_kill.terrain[2] = Terrain::Player(0);
+        view_kill.armies[2] = 1;
+        view_kill.terrain[3] = Terrain::Player(0);
+        view_kill.armies[3] = 1;
+        view_kill.terrain[4] = Terrain::Player(1);
+        view_kill.armies[4] = 5;
+        view_kill.generals[1] = Some(4);
+        let observer = Observer::new(&view_kill, Frame::new(view_kill.grid).unwrap()).unwrap();
+        let outputs = vec![0.0; TOKENS * OUTPUTS];
+        let mut general = vec![0.0; view_kill.grid.size()];
+        general[4] = 1.0;
+        let thoughts = Thoughts {
+            win: 0.5,
+            general,
+            moves: Vec::new(),
+        };
+        let mut rng = fastrand::Rng::with_seed(9);
+        let cands =
+            propose_selfplay_candidates(&view_kill, &observer, &outputs, &thoughts, 6, 8, &mut rng);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(
+            cands[0].attack,
+            Some(Attack {
+                start: 1,
+                end: 2,
+                half: false,
+            })
+        );
+        assert_eq!(cands[0].terminal, Some(1.0));
     }
 }
