@@ -1,3 +1,5 @@
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,6 +37,46 @@ impl Bot for TimedShuai {
 
     fn watch(&mut self, view: &View, played: Option<Attack>) {
         self.inner.watch(view, played);
+    }
+}
+
+/// Asks a running `shuai-train serve` for each move, because one process owns the card.
+struct ServedShuai {
+    server: BufReader<TcpStream>,
+}
+
+impl ServedShuai {
+    fn connect(address: &str) -> io::Result<Self> {
+        let server = TcpStream::connect(address)?;
+        server.set_nodelay(true)?;
+        Ok(Self {
+            server: BufReader::new(server),
+        })
+    }
+
+    /// Sends a view. The server only searches if this player `moves`.
+    fn ask(&mut self, view: &View, moves: bool) -> io::Result<Option<Attack>> {
+        let mut line = serde_json::to_string(&(moves, view))?;
+        line.push('\n');
+        self.server.get_mut().write_all(line.as_bytes())?;
+        line.clear();
+        self.server.read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    }
+}
+
+impl Bot for ServedShuai {
+    fn decide(&mut self, view: &View) -> Option<Attack> {
+        self.ask(view, true).unwrap_or_else(|error| {
+            tracing::error!(%error, "the search server did not answer");
+            None
+        })
+    }
+
+    fn watch(&mut self, view: &View, _played: Option<Attack>) {
+        if let Err(error) = self.ask(view, false) {
+            tracing::error!(%error, "the search server did not answer");
+        }
     }
 }
 
@@ -93,6 +135,7 @@ async fn main() -> Result<()> {
         }
     };
     let (search_config, search_budget) = parse_search_env(evaluator.is_some())?;
+    let server = std::env::var("SHUAI_SERVER");
     let shutdown = CancellationToken::new();
     tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
 
@@ -105,6 +148,12 @@ async fn main() -> Result<()> {
     }
     session
         .run(async |context: MatchContext<'_>| {
+            if let Ok(address) = &server {
+                let bot = ServedShuai::connect(address)
+                    .into_diagnostic()
+                    .wrap_err("SHUAI_SERVER does not answer")?;
+                return play_whole_match(context, Box::new(bot)).await;
+            }
             let mut bot = build(Arc::clone(&network)).with_search_config(search_config);
             if let Some(eval) = &evaluator {
                 bot = bot.with_evaluator(Arc::clone(eval));

@@ -44,6 +44,7 @@ async function play(commands: string[], seed: number, replays: string) {
           SHUAI_POLICY: process.env["SHUAI_POLICY"],
           SHUAI_BACKEND: process.env["SHUAI_BACKEND"],
           SHUAI_PYTHON: process.env["SHUAI_PYTHON"],
+          SHUAI_SERVER: process.env["SHUAI_SERVER"],
           SHUAI_SEARCH_SIMS: process.env["SHUAI_SEARCH_SIMS"],
           SHUAI_SEARCH_BATCH: process.env["SHUAI_SEARCH_BATCH"],
           SHUAI_SEARCH_MS: process.env["SHUAI_SEARCH_MS"],
@@ -98,6 +99,7 @@ const files = weights ? [...commands, weights] : commands;
 const hashes = await Promise.all(files.map(digest));
 const policy = process.env["SHUAI_POLICY"];
 const backend = process.env["SHUAI_BACKEND"];
+const searcher = process.env["SHUAI_SERVER"];
 const search = {
   sims: process.env["SHUAI_SEARCH_SIMS"],
   batch: process.env["SHUAI_SEARCH_BATCH"],
@@ -107,7 +109,7 @@ const search = {
 await mkdir(folder);
 await Bun.write(
   join(folder, "run.json"),
-  JSON.stringify({ files, hashes, policy, backend, search, seed, pairs, timing: LIVE_TIMING }),
+  JSON.stringify({ files, hashes, policy, backend, searcher, search, seed, pairs, timing: LIVE_TIMING }),
 );
 for (let i = 0; i < pairs; i++) {
   for (const seat of [0, 1]) {

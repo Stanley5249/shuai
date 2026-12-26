@@ -7,6 +7,8 @@
 //! shuai-train ppo <seed> <output> <rounds> [first weights]
 //! shuai-train practice <weights> <output> [minutes]
 //! shuai-train compare <first weights> <second weights>
+//! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent]
+//! shuai-train serve <weights> <address> [settings]
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
@@ -28,6 +30,7 @@ mod optimizer;
 mod ppo;
 mod practice;
 mod profile;
+mod rollout;
 mod seat;
 mod sparse;
 mod team;
@@ -166,6 +169,23 @@ fn main() -> Result<(), Box<dyn Error>> {
             Rng::new(),
         ),
         ["compare", first, second] => compare::compare(&python, first, second),
+        ["rollout", weights, seed, pairs, settings @ ..] => {
+            let [first, second] =
+                [0, 1].map(|side| rollout::Settings::parse(settings.get(side).unwrap_or(&"")));
+            rollout::measure(
+                &python,
+                &load(weights)?,
+                seed.parse()?,
+                pairs.parse()?,
+                [first?, second?],
+            )
+        }
+        ["serve", weights, address, settings @ ..] => rollout::serve(
+            &python,
+            &load(weights)?,
+            address,
+            rollout::Settings::parse(settings.first().unwrap_or(&""))?,
+        ),
         ["tune-search", first, output, seed, generations] => tune_search::tune(
             first,
             Path::new(output),
