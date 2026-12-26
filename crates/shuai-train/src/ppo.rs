@@ -24,7 +24,7 @@ use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
 use crate::curriculum::{Tier, build_game};
-use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
+use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, CHIPS, HALF, Stream, chip_of};
 use crate::loss::{Lesson, Truth, sigmoid, softmax_in_place};
 use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::practice::tick_with_moves;
@@ -32,6 +32,8 @@ use crate::save;
 use crate::seat::Seat;
 
 const TABLES: usize = BOARDS / 2;
+const HALVES: usize = BOARDS / HALF;
+const HALF_TABLES: usize = HALF / 2;
 const AVERAGE_KEEP: f32 = 0.998;
 const WARMUP_STEPS: f32 = 200.0;
 const SAVE: usize = 10;
@@ -300,7 +302,6 @@ struct Rollout {
 
 #[derive(Default)]
 struct PlayTiming {
-    encode: Duration,
     answer: Duration,
     simulate: Duration,
 }
@@ -511,20 +512,19 @@ pub fn train(
         shape: [shape.width, shape.layers, shape.heads, shape.hidden],
         settings,
     };
-    let mut device = Device::start(python, shape, first.weights())?;
-    if !device.uses_native_optimizer() {
-        return Err("PPO needs the TT optimizer".into());
-    }
+    let mut stream = Stream::start(python, shape, first.weights(), settings.ticks)?;
     if let Some(path) = &resume {
         let saved: Progress = serde_json::from_slice(&fs::read(schedule_path(path))?)?;
         if saved.shape != state.shape || saved.rounds != state.rounds || saved.seed != state.seed {
             return Err("resume with the original seed, shape and total rounds".into());
         }
         state = Progress { settings, ..saved };
-        state.updates = device.load_checkpoint(path)?;
+        state.updates = stream.device().load_checkpoint(path)?;
         rng = Rng::with_seed(state.seed ^ state.round as u64);
     } else {
-        device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
+        stream
+            .device()
+            .init_optimizer(first.weights(), AVERAGE_KEEP)?;
     }
     let recorder = record
         .map(|root| {
@@ -550,21 +550,18 @@ pub fn train(
     let mut tables: Vec<Table> = (rngs.into_par_iter())
         .map(|rng| Table::new(&planners, begin, settings.small_maps, rng))
         .collect();
-    let mut idle = vec![Bf16::default(); BOARDS * BOARD_INPUTS];
-    for _ in 0..settings.burn_in {
-        let mut unused = Rollout::default();
-        play_tick(
-            &mut device,
-            &mut tables,
-            &planners,
-            begin,
-            settings,
-            &mut idle,
-            &mut unused,
-        )?;
+    for half in 0..HALVES {
+        encode_half(&mut stream, &mut tables, half);
     }
-    drop(idle);
-    let mut store = vec![Bf16::default(); settings.ticks * BOARDS * BOARD_INPUTS];
+    play(
+        &mut stream,
+        &mut tables,
+        &planners,
+        begin,
+        settings,
+        settings.burn_in,
+        &mut Rollout::default(),
+    )?;
     let profile = std::env::var("SHUAI_PROFILE").as_deref() == Ok("1");
     let started = Instant::now();
     let last_round = state.rounds.min(settings.last_round);
@@ -573,7 +570,7 @@ pub fn train(
         state.round += 1;
         let clock = Instant::now();
         let _span = recorder.as_ref().map(|writer| {
-            device.trace_round(&writer.run_id, writer.attempt_id, state.round);
+            stream.device().trace_round(&writer.run_id, writer.attempt_id, state.round);
             tracing::info_span!("ppo", run_id=%writer.run_id, attempt_id=writer.attempt_id, round_id=state.round).entered()
         });
         let mut rollout = Rollout {
@@ -582,61 +579,59 @@ pub fn train(
             ..Rollout::default()
         };
         let mut batches = Vec::new();
-        let mut decisions = Vec::with_capacity(settings.ticks);
-        for inputs in store.as_chunks_mut::<{ BOARDS * BOARD_INPUTS }>().0 {
-            decisions.push(play_tick(
-                &mut device,
-                &mut tables,
-                &planners,
-                progress,
-                settings,
-                inputs,
-                &mut rollout,
-            )?);
-        }
+        let (mut decisions, last) = play(
+            &mut stream,
+            &mut tables,
+            &planners,
+            progress,
+            settings,
+            settings.ticks,
+            &mut rollout,
+        )?;
         if let Some(timing) = &rollout.timing {
             eprintln!(
-                "[ppo {}] encode+copy={:?} answer={:?} simulate+sample={:?}",
-                state.round, timing.encode, timing.answer, timing.simulate
+                "[ppo {}] answer={:?} simulate+encode={:?}",
+                state.round, timing.answer, timing.simulate
             );
         }
         let teaches_policy = state.round > settings.critic_rounds;
-        let last = estimate(&mut device, &mut tables)?;
         judge(&mut decisions, &last, settings);
         let played = clock.elapsed().as_secs_f32();
 
         let decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
         let (mean, deviation) = spread(&decisions);
-        let mut order = training_indices(&decisions, mean, deviation, settings.keep_percent);
+        let mut pools = training_pools(&decisions, mean, deviation, settings.keep_percent);
         let mut total = Score::default();
         let mut norms = 0.0;
         let mut first_kl = None;
         let before = state.updates;
         for epoch in 1..=settings.epochs {
-            rng.shuffle(&mut order);
-            let gather = |inputs: &mut [Bf16], batch: &[usize; BOARDS]| {
-                (inputs.par_chunks_exact_mut(BOARD_INPUTS))
-                    .zip(batch)
-                    .for_each(|(inputs, &index)| {
-                        inputs.copy_from_slice(&store[index * BOARD_INPUTS..][..BOARD_INPUTS]);
-                    });
-            };
-            let groups = order.as_chunks::<BOARDS>().0;
-            gather(device.inputs(), &groups[0]);
-            for (index, batch) in groups.iter().enumerate() {
-                device.trace_update(state.updates + 1);
-                let started_batch = Instant::now();
-                let lesson = device.learn()?;
-                let graded = Instant::now();
-                let part = grade(
-                    &decisions,
-                    batch,
-                    lesson,
-                    settings,
-                    teaches_policy,
-                    mean,
-                    deviation,
-                );
+            let order = batches_of(&mut pools, &mut rng);
+            stream.set_order(&order);
+            for (index, batch) in order.as_chunks::<BOARDS>().0.iter().enumerate() {
+                stream.device().trace_update(state.updates + 1);
+                let mut part = Score::default();
+                let (mut waited, mut grading) = (Duration::ZERO, Duration::ZERO);
+                for half in 0..HALVES {
+                    stream.learn(index, half)?;
+                }
+                for (half, wanted) in batch.as_chunks::<HALF>().0.iter().enumerate() {
+                    let clock = Instant::now();
+                    stream.wait(half)?;
+                    waited += clock.elapsed();
+                    let clock = Instant::now();
+                    part = part.plus(grade(
+                        &decisions,
+                        wanted,
+                        stream.batch(half),
+                        settings,
+                        teaches_policy,
+                        mean,
+                        deviation,
+                    ));
+                    stream.backward(half)?;
+                    grading += clock.elapsed();
+                }
                 total = total.plus(part);
                 first_kl.get_or_insert(part.kl / part.boards);
                 state.updates += 1;
@@ -647,17 +642,8 @@ pub fn train(
                     && state.updates.is_multiple_of(gradient_interval);
                 let learning_rate = settings.rate * warmup * fall;
                 let stepping = Instant::now();
-                let (norm, rows) = device.train_step_with_inputs(
-                    learning_rate,
-                    settings.grad_clip,
-                    AVERAGE_KEEP,
-                    sample,
-                    |inputs| {
-                        if let Some(next) = groups.get(index + 1) {
-                            gather(inputs, next);
-                        }
-                    },
-                )?;
+                let (norm, rows) =
+                    stream.update(learning_rate, settings.grad_clip, AVERAGE_KEEP, sample)?;
                 if !norm.is_finite() {
                     return Err(format!("gradient norm {norm} in round {}", state.round).into());
                 }
@@ -690,8 +676,8 @@ pub fn train(
                         policy_grad_rms: (part.policy_gradient_sq / part.boards).sqrt(),
                         hidden_nll_sum: part.hidden_nll,
                         critic_only: !teaches_policy,
-                        learn_ms: (graded - started_batch).as_secs_f32() * 1000.0,
-                        grade_ms: (stepping - graded).as_secs_f32() * 1000.0,
+                        learn_ms: waited.as_secs_f32() * 1000.0,
+                        grade_ms: grading.as_secs_f32() * 1000.0,
                         step_ms: stepping.elapsed().as_secs_f32() * 1000.0,
                     });
                     if sample {
@@ -715,7 +701,7 @@ pub fn train(
             let ticks = one.ticks.checked_div(one.decided as u64).unwrap_or(0);
             json!({"decided": one.decided, "open": one.open, "ticks": ticks})
         };
-        device.end_round();
+        stream.device().end_round();
         let learned = clock.elapsed().as_secs_f32() - played;
         let value_explained = explained(&decisions);
         let line = json!({
@@ -766,7 +752,7 @@ pub fn train(
             if let Some(writer) = &recorder {
                 writer.flush();
             }
-            let average = device.export_average()?.to_vec();
+            let average = stream.device().export_average()?.to_vec();
             save(output, shape, &average)?;
             if let Some(folder) = &snapshots
                 && (state.round.is_multiple_of(5 * SAVE) || state.round == last_round)
@@ -775,7 +761,7 @@ pub fn train(
                 save(&path, shape, &average)?;
             }
             if let Some(path) = &checkpoint {
-                device.save_checkpoint(path)?;
+                stream.device().save_checkpoint(path)?;
                 fs::write(schedule_path(path), serde_json::to_vec(&state)?)?;
             }
         }
@@ -791,67 +777,121 @@ fn schedule_path(checkpoint: &Path) -> PathBuf {
     checkpoint.with_extension("schedule.json")
 }
 
-/// Plays one tick of all games and returns the decision of each seat.
-fn play_tick(
-    device: &mut Device,
+/// Writes what both seats of each table of a half read.
+fn encode_half(stream: &mut Stream, tables: &mut [Table], half: usize) {
+    let inputs = stream.turn(half).1;
+    (tables[half * HALF_TABLES..][..HALF_TABLES].par_iter_mut())
+        .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
+        .for_each(|(table, inputs)| encode_table(table, inputs));
+}
+
+fn encode_table(table: &Table, inputs: &mut [Bf16]) {
+    let (boards, _) = inputs.as_chunks_mut::<BOARD_INPUTS>();
+    for (seat, inputs) in table.now.seats.iter().zip(boards) {
+        seat.encode(inputs);
+    }
+}
+
+type Played = (Vec<Vec<Decision>>, Vec<[f32; 2]>);
+
+/// Plays `ticks` ticks of all games.
+///
+/// Returns the decisions of each tick, and the critic's estimates for the positions after them.
+/// The inputs of the next position must be in the stream, and they are again afterwards. While
+/// the card answers one half of the games, the host moves the other half.
+fn play(
+    stream: &mut Stream,
     tables: &mut [Table],
     planners: &ThreadPool,
     progress: f32,
     settings: Settings,
-    inputs: &mut [Bf16],
+    ticks: usize,
     rollout: &mut Rollout,
-) -> Result<Vec<Decision>, Box<dyn Error>> {
-    let start = rollout.timing.as_ref().map(|_| Instant::now());
-    (tables.par_iter_mut())
-        .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
-        .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
-        .for_each(|((table, shared), kept)| {
-            for (player, seat) in table.now.seats.iter().enumerate() {
-                let range = player * BOARD_INPUTS..(player + 1) * BOARD_INPUTS;
-                seat.encode(&mut kept[range]);
+) -> Result<Played, Box<dyn Error>> {
+    let slot = |tick: usize| {
+        // The ticks before the first round only need a place to run from.
+        if tick == ticks {
+            settings.ticks
+        } else {
+            tick % settings.ticks
+        }
+    };
+    for half in 0..HALVES {
+        stream.play(slot(0), half)?;
+    }
+    let mut rounds = Vec::with_capacity(ticks);
+    for tick in 0..ticks {
+        let mut decisions = Vec::with_capacity(BOARDS);
+        let (halves, _) = tables.as_chunks_mut::<HALF_TABLES>();
+        for (half, tables) in halves.iter_mut().enumerate() {
+            let start = Instant::now();
+            stream.wait(half)?;
+            let answered = Instant::now();
+            let (outputs, inputs) = stream.turn(half);
+            let played: Vec<([Decision; 2], Option<Finish>)> = (tables.par_iter_mut())
+                .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
+                .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
+                .map(|((table, outputs), inputs)| {
+                    let played = play_table(
+                        table,
+                        outputs,
+                        planners,
+                        progress,
+                        settings,
+                        rollout.recording,
+                    );
+                    encode_table(table, inputs);
+                    played
+                })
+                .collect();
+            stream.play(slot(tick + 1), half)?;
+            for (pair, finish) in played {
+                decisions.extend(pair);
+                if let Some(finish) = finish {
+                    rollout.finish(finish);
+                }
             }
-            shared.copy_from_slice(kept);
-        });
-    let encoded = start.map(|_| Instant::now());
-    let outputs = device.answer()?;
-    let answered = start.map(|_| Instant::now());
-    let played: Vec<([Decision; 2], Option<Finish>)> = (tables.par_iter_mut())
-        .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
-        .map(|(table, outputs)| {
-            play_table(
-                table,
-                outputs,
-                planners,
-                progress,
-                settings,
-                rollout.recording,
-            )
-        })
-        .collect();
-    let mut decisions = Vec::with_capacity(BOARDS);
-    for (pair, finish) in played {
-        decisions.extend(pair);
-        if let Some(finish) = finish {
-            if let Some(game) = finish.record {
-                rollout.games.push(*game);
-            }
-            let one = &mut rollout.tally[finish.tier as usize];
-            if finish.is_decided {
-                one.decided += 1;
-                one.ticks += u64::from(finish.ticks);
-            } else {
-                one.open += 1;
+            if let Some(timing) = &mut rollout.timing {
+                timing.answer += answered - start;
+                timing.simulate += answered.elapsed();
             }
         }
+        rounds.push(decisions);
     }
-    if let (Some(timing), Some(start), Some(encoded), Some(answered)) =
-        (&mut rollout.timing, start, encoded, answered)
-    {
-        timing.encode += encoded - start;
-        timing.answer += answered - encoded;
-        timing.simulate += answered.elapsed();
+    let mut last = Vec::with_capacity(BOARDS);
+    for half in 0..HALVES {
+        stream.wait(half)?;
+        last.extend(
+            stream
+                .turn(half)
+                .0
+                .as_chunks::<BOARD_OUTPUTS>()
+                .0
+                .iter()
+                .map(|outputs| {
+                    [
+                        mean_output(outputs, Answer::value_outputs()),
+                        2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
+                    ]
+                }),
+        );
     }
-    Ok(decisions)
+    Ok((rounds, last))
+}
+
+impl Rollout {
+    fn finish(&mut self, finish: Finish) {
+        if let Some(game) = finish.record {
+            self.games.push(*game);
+        }
+        let one = &mut self.tally[finish.tier as usize];
+        if finish.is_decided {
+            one.decided += 1;
+            one.ticks += u64::from(finish.ticks);
+        } else {
+            one.open += 1;
+        }
+    }
 }
 
 struct Finish {
@@ -971,28 +1011,6 @@ fn probabilities(mut logits: Vec<f32>, sharpness: f32) -> Vec<f32> {
     logits
 }
 
-/// Returns the critic's value and win estimates for the positions after a round.
-fn estimate(device: &mut Device, tables: &mut [Table]) -> Result<Vec<[f32; 2]>, Box<dyn Error>> {
-    (tables.par_iter_mut())
-        .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
-        .for_each(|(table, inputs)| {
-            for (seat, inputs) in
-                (table.now.seats.iter()).zip(inputs.as_chunks_mut::<BOARD_INPUTS>().0)
-            {
-                seat.encode(inputs);
-            }
-        });
-    let outputs = device.answer()?;
-    Ok((outputs.par_chunks_exact(BOARD_OUTPUTS))
-        .map(|outputs| {
-            [
-                mean_output(outputs, Answer::value_outputs()),
-                2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
-            ]
-        })
-        .collect())
-}
-
 /// Fills in the advantages and targets with generalized advantage estimation.
 fn judge(rounds: &mut [Vec<Decision>], last: &[[f32; 2]], settings: Settings) {
     let mut next = last.to_vec();
@@ -1019,22 +1037,43 @@ fn judge(rounds: &mut [Vec<Decision>], last: &[[f32; 2]], settings: Settings) {
     }
 }
 
-fn training_indices(
+/// Returns the decisions to learn from, apart for each chip that keeps their observations.
+///
+/// Below 100 percent, each chip keeps its share with the largest normalized advantages.
+fn training_pools(
     decisions: &[Decision],
     mean: f32,
     deviation: f32,
     percent: usize,
-) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..decisions.len()).collect();
-    if percent < 100 {
-        let keep = order.len() / (100 / percent);
-        let magnitude = |i: usize| ((decisions[i].advantage - mean) / deviation).abs();
-        order.select_nth_unstable_by(keep, |&i, &j| {
-            magnitude(j).total_cmp(&magnitude(i)).then(i.cmp(&j))
-        });
-        order.truncate(keep);
+) -> [Vec<u32>; CHIPS] {
+    let mut pools = [const { Vec::new() }; CHIPS];
+    for index in 0..decisions.len() {
+        pools[chip_of(index)].push(u32::try_from(index).expect("a round fits in u32"));
     }
-    order
+    if percent < 100 {
+        let magnitude = |i: u32| ((decisions[i as usize].advantage - mean) / deviation).abs();
+        for pool in &mut pools {
+            let keep = pool.len() / (100 / percent);
+            pool.select_nth_unstable_by(keep, |&i, &j| {
+                magnitude(j).total_cmp(&magnitude(i)).then(i.cmp(&j))
+            });
+            pool.truncate(keep);
+        }
+    }
+    pools
+}
+
+/// Shuffles the decisions of each chip and deals them out in equal runs.
+fn batches_of(pools: &mut [Vec<u32>; CHIPS], rng: &mut Rng) -> Vec<u32> {
+    const RUN: usize = HALF / CHIPS;
+    for pool in pools.iter_mut() {
+        rng.shuffle(pool);
+    }
+    let runs = pools[0].len() / RUN;
+    (0..runs)
+        .flat_map(|run| pools.iter().flat_map(move |pool| &pool[run * RUN..][..RUN]))
+        .copied()
+        .collect()
 }
 
 fn spread(decisions: &[Decision]) -> (f32, f32) {
@@ -1068,7 +1107,7 @@ struct GradeScratch {
 
 fn grade(
     decisions: &[Decision],
-    batch: &[usize],
+    batch: &[u32],
     Batch { outputs, slopes }: Batch<'_>,
     settings: Settings,
     teaches_policy: bool,
@@ -1083,7 +1122,7 @@ fn grade(
         .map_init(
             GradeScratch::default,
             |scratch, ((&index, outputs), slopes)| {
-                let decision = &decisions[index];
+                let decision = &decisions[index as usize];
                 let lesson = &mut scratch.lesson;
                 lesson.reset(outputs);
                 let answer = lesson.answer();
@@ -1211,19 +1250,40 @@ mod tests {
 
     #[test]
     fn filtering_ranks_both_tails_after_centering() {
-        let decisions = [3.0, 4.0, 0.0, 9.0, 4.0, 3.0, 5.0, 4.0].map(|advantage| Decision {
-            advantage,
-            ..decision(0.0, 0.0, false)
-        });
+        let pattern = [3.0, 4.0, 0.0, 9.0, 4.0, 3.0, 4.0, 4.0];
+        let decisions: Vec<Decision> = (0..BOARDS)
+            .map(|index| Decision {
+                advantage: pattern[index % 8],
+                ..decision(0.0, 0.0, false)
+            })
+            .collect();
         let (mean, deviation) = spread(&decisions);
-        let selected = |percent| training_indices(&decisions, mean, deviation, percent);
-        assert_eq!(selected(100), (0..8).collect::<Vec<_>>());
-        let mut half = selected(50);
-        half.sort_unstable();
-        assert_eq!(half, [0, 2, 3, 5]);
-        let mut quarter = selected(25);
-        quarter.sort_unstable();
-        assert_eq!(quarter, [2, 3]);
+        for (percent, places) in [
+            (100, &[0, 1, 2, 3, 4, 5, 6, 7][..]),
+            (50, &[0, 2, 3, 5]),
+            (25, &[2, 3]),
+        ] {
+            let pools = training_pools(&decisions, mean, deviation, percent);
+            for (chip, mut pool) in pools.into_iter().enumerate() {
+                pool.sort_unstable();
+                let wanted: Vec<u32> = (0..u32::try_from(BOARDS).unwrap())
+                    .filter(|&i| chip_of(i as usize) == chip && places.contains(&(i % 8)))
+                    .collect();
+                assert_eq!(pool, wanted);
+            }
+        }
+    }
+
+    #[test]
+    fn batches_visit_every_decision_once_on_its_own_chip() {
+        let decisions: Vec<Decision> = (0..3 * BOARDS).map(|_| decision(0.0, 0.0, false)).collect();
+        let mut pools = training_pools(&decisions, 0.0, 1.0, 100);
+        let mut order = batches_of(&mut pools, &mut Rng::with_seed(9));
+        for (place, &index) in order.iter().enumerate() {
+            assert_eq!(chip_of(index as usize), chip_of(place));
+        }
+        order.sort_unstable();
+        assert!(order.into_iter().map(|i| i as usize).eq(0..decisions.len()));
     }
 
     #[test]

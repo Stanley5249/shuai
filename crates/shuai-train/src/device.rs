@@ -17,6 +17,11 @@ pub const BOARD_INPUTS: usize = TOKENS * INPUTS;
 /// The numbers that the network answers for one board.
 pub const BOARD_OUTPUTS: usize = TOKENS * OUTPUTS;
 
+/// Half of the boards. A [`Stream`] computes one half while the host works on the other.
+pub const HALF: usize = BOARDS / 2;
+/// The chips that share the boards of a half. Each keeps the observations it computed.
+pub const CHIPS: usize = 2;
+
 /// The accelerator, behind a Python process that shares memory with this one.
 ///
 /// By default it runs `tt_shuai.worker`, keeping FP32 master weights, EMA average, and `AdamW`
@@ -71,6 +76,15 @@ struct Parts {
 impl Device {
     /// Starts the worker with `python`, a command line that has TTNN.
     pub fn start(python: &str, shape: Shape, weights: &[f32]) -> Result<Self, Box<dyn Error>> {
+        Self::start_with(python, shape, weights, None)
+    }
+
+    fn start_with(
+        python: &str,
+        shape: Shape,
+        weights: &[f32],
+        ticks: Option<usize>,
+    ) -> Result<Self, Box<dyn Error>> {
         let use_legacy = std::env::var("SHUAI_WORKER").as_deref() == Ok("legacy");
         let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
         let native_optimizer = !use_legacy && !cpu_optimizer;
@@ -147,6 +161,7 @@ impl Device {
                 [BOARDS, shape.width, shape.layers, shape.heads, shape.hidden]
                     .map(|size| size.to_string()),
             )
+            .args(ticks.map(|ticks| ticks.to_string()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -249,23 +264,14 @@ impl Device {
         keep: f32,
         sample: bool,
     ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
-        self.train_step_with_inputs(rate, max_norm, keep, sample, |_| {})
-    }
-
-    /// Prepares the next batch while the worker reads slopes and updates weights.
-    pub fn train_step_with_inputs(
-        &mut self,
-        rate: f32,
-        max_norm: f32,
-        keep: f32,
-        sample: bool,
-        prepare: impl FnOnce(&mut [Bf16]),
-    ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
         let suffix = if sample { " stats" } else { "" };
         self.send(&format!(
             "step {rate:.8e} {max_norm:.8e} {keep:.8e}{suffix}"
         ))?;
-        prepare(self.inputs());
+        self.norm_reply(sample)
+    }
+
+    fn norm_reply(&mut self, sample: bool) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
         let reply = self.wait_for("done")?;
         let norm_str = reply
             .strip_prefix("done ")
@@ -323,7 +329,10 @@ impl Device {
     fn send(&mut self, command: &str) -> Result<(), Box<dyn Error>> {
         let commands = self.commands.as_mut().ok_or("the worker has stopped")?;
         if let Some(f) = &self.flight
-            && (command == "answer" || command == "learn" || command.starts_with("step "))
+            && [
+                "answer", "learn", "step", "play", "backward", "wait", "update",
+            ]
+            .contains(&command.split(' ').next().unwrap_or_default())
         {
             writeln!(
                 commands,
@@ -352,6 +361,116 @@ impl Device {
     }
 }
 
+/// A [`Device`] that keeps the observations of a round, for PPO.
+///
+/// `play`, `learn` and `backward` return before the card is done. The host may only touch the
+/// inputs of a half once the card has answered them, and the slopes of a half before `backward`.
+pub struct Stream(Device);
+
+impl Stream {
+    /// Starts a worker with room for `ticks` ticks and the one after them.
+    pub fn start(
+        python: &str,
+        shape: Shape,
+        weights: &[f32],
+        ticks: usize,
+    ) -> Result<Self, Box<dyn Error>> {
+        if ["SHUAI_WORKER", "SHUAI_CPU_OPTIMIZER"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+        {
+            return Err("PPO needs the TT optimizer".into());
+        }
+        // The order of a round uses the space of the gradient.
+        if ticks * BOARDS > shape.size() {
+            return Err("the network is too small for the order of a round".into());
+        }
+        Ok(Self(Device::start_with(
+            python,
+            shape,
+            weights,
+            Some(ticks),
+        )?))
+    }
+
+    /// Returns the device for weights, checkpoints and tracing.
+    pub fn device(&mut self) -> &mut Device {
+        &mut self.0
+    }
+
+    /// Returns the outputs of a half after [`Self::wait`], and room for its next inputs.
+    pub fn turn(&mut self, half: usize) -> (&[Bf16], &mut [Bf16]) {
+        let parts = &self.0.parts;
+        let (start, middle) = (parts.inputs.start, parts.outputs.start);
+        let (inputs, outputs) = self.0.map[start..parts.outputs.end].split_at_mut(middle - start);
+        (
+            &numbers(outputs)[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS],
+            &mut numbers_mut(inputs)[half * HALF * BOARD_INPUTS..][..HALF * BOARD_INPUTS],
+        )
+    }
+
+    /// Returns the outputs of a half after [`Self::wait`], and room for their slopes.
+    pub fn batch(&mut self, half: usize) -> Batch<'_> {
+        let parts = &self.0.parts;
+        let (start, middle) = (parts.outputs.start, parts.slopes.start);
+        let (outputs, slopes) = self.0.map[start..parts.slopes.end].split_at_mut(middle - start);
+        let range = half * HALF * BOARD_OUTPUTS..(half + 1) * HALF * BOARD_OUTPUTS;
+        Batch {
+            outputs: &numbers(outputs)[range.clone()],
+            slopes: &mut numbers_mut(slopes)[range],
+        }
+    }
+
+    /// Stores the inputs of a half as those of `tick` and starts to answer them.
+    pub fn play(&mut self, tick: usize, half: usize) -> Result<(), Box<dyn Error>> {
+        self.0.send(&format!("play {tick} {half}"))
+    }
+
+    /// Chooses the decisions of every batch, numbered `tick * BOARDS + board`.
+    ///
+    /// Each half of a batch takes equal runs from each chip, as [`chip_of`] tells.
+    pub fn set_order(&mut self, order: &[u32]) {
+        let range = self.0.parts.gradient.clone();
+        numbers_mut(&mut self.0.map[range])[..order.len()].copy_from_slice(order);
+    }
+
+    /// Starts to answer half a batch of the order.
+    pub fn learn(&mut self, batch: usize, half: usize) -> Result<(), Box<dyn Error>> {
+        self.0.send(&format!("learn {batch} {half}"))
+    }
+
+    /// Waits for the outputs of a half.
+    pub fn wait(&mut self, half: usize) -> Result<(), Box<dyn Error>> {
+        self.0.run(&format!("wait {half}"))
+    }
+
+    /// Starts the backward pass of a half from its slopes.
+    pub fn backward(&mut self, half: usize) -> Result<(), Box<dyn Error>> {
+        self.0.send(&format!("backward {half}"))
+    }
+
+    /// Updates the weights from both halves and returns the gradient norm before clipping.
+    pub fn update(
+        &mut self,
+        rate: f32,
+        max_norm: f32,
+        keep: f32,
+        sample: bool,
+    ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
+        let suffix = if sample { " stats" } else { "" };
+        self.0.send(&format!(
+            "update {rate:.8e} {max_norm:.8e} {keep:.8e}{suffix}"
+        ))?;
+        self.0.norm_reply(sample)
+    }
+}
+
+/// Returns the chip that keeps the observation of a decision.
+#[must_use]
+pub fn chip_of(decision: usize) -> usize {
+    decision / (HALF / CHIPS) % CHIPS
+}
+
 impl Drop for Device {
     fn drop(&mut self) {
         // The worker closes the device and leaves once its input ends.
@@ -370,7 +489,7 @@ fn share(path: &Path, size: usize) -> Result<MmapMut, Box<dyn Error>> {
         .open(path)?;
     file.set_len(size as u64)?;
     // SAFETY: The worker and trainer take turns on each region. During step, the worker
-    // reads slopes and the trainer may write the disjoint inputs.
+    // reads slopes and the trainer may write the disjoint inputs. A stream takes turns on halves.
     #[expect(unsafe_code, reason = "another process shares the memory")]
     let map = unsafe { MmapMut::map_mut(&file) }?;
     Ok(map)
@@ -380,6 +499,7 @@ fn share(path: &Path, size: usize) -> Result<MmapMut, Box<dyn Error>> {
 trait Plain: Copy {}
 impl Plain for f32 {}
 impl Plain for Bf16 {}
+impl Plain for u32 {}
 
 fn numbers<T: Plain>(bytes: &[u8]) -> &[T] {
     // SAFETY: Every bit pattern is a valid `Plain` number.

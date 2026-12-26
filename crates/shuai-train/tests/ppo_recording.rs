@@ -24,8 +24,9 @@ fn ppo_tags_each_epoch_and_publishes_sampled_steps() {
 while read -r command; do
     echo "$command" >> commands
     case "$command" in
-        'step '*' stats '*) echo 'done 1 [{"matrix":"answer","gradient_l2":1,"max_abs":1,"zero_ratio":0,"update_ratio":null}]';;
-        'step '*) echo 'done 1';;
+        'play '*|'learn '*|'backward '*) ;;
+        'update '*' stats '*) echo 'done 1 [{"matrix":"answer","gradient_l2":1,"max_abs":1,"zero_ratio":0,"update_ratio":null}]';;
+        'update '*) echo 'done 1';;
         *) echo done;;
     esac
 done
@@ -55,16 +56,21 @@ done
     assert_eq!(
         commands
             .lines()
-            .filter(|s| *s == format!("answer @ {id} 1 1 0"))
+            .filter(|s| s.starts_with("play ") && s.ends_with(&format!(" @ {id} 1 1 0")))
             .count(),
-        3
+        6
     );
     for step in 1..=4 {
         let suffix = format!(" @ {id} 1 1 {step}");
-        assert!(commands.lines().any(|s| s == format!("learn{suffix}")));
+        let batch = (step - 1) % 2;
+        for half in 0..2 {
+            for call in [format!("learn {batch} {half}"), format!("backward {half}")] {
+                assert!(commands.lines().any(|s| s == format!("{call}{suffix}")));
+            }
+        }
         let call = commands
             .lines()
-            .find(|s| s.starts_with("step ") && s.ends_with(&suffix))
+            .find(|s| s.starts_with("update ") && s.ends_with(&suffix))
             .unwrap();
         assert_eq!(call.contains(" stats "), step % 2 == 0);
     }
