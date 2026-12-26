@@ -36,8 +36,15 @@ impl std::fmt::Debug for Shuai {
 enum Mode {
     Standard,
     Raw,
+    Planned,
     Search,
     Hybrid,
+}
+
+impl Mode {
+    fn plans_opening(self) -> bool {
+        matches!(self, Self::Standard | Self::Planned | Self::Hybrid)
+    }
 }
 
 /// What a network thinks of a player's position.
@@ -94,6 +101,15 @@ impl Shuai {
     pub fn raw(network: Arc<Network>) -> Self {
         Self {
             mode: Mode::Raw,
+            ..Self::new(network)
+        }
+    }
+
+    /// Plays the network's most likely move after the planned opening and exact tactical checks.
+    #[must_use]
+    pub fn planned(network: Arc<Network>) -> Self {
+        Self {
+            mode: Mode::Planned,
             ..Self::new(network)
         }
     }
@@ -340,7 +356,7 @@ impl Shuai {
     fn choose(&mut self, view: &View, should_stop: &dyn Fn() -> bool) -> Option<Attack> {
         self.observe(view);
         let observer = self.observer.as_ref()?;
-        if matches!(self.mode, Mode::Standard | Mode::Hybrid) {
+        if self.mode.plans_opening() {
             if let Some(attack) = tactical_move(view) {
                 self.opening = None;
                 return Some(attack);
@@ -399,7 +415,7 @@ impl Bot for Shuai {
     }
 
     fn replay(&mut self, view: &View, played: Option<Attack>) {
-        if !matches!(self.mode, Mode::Standard | Mode::Hybrid) {
+        if !self.mode.plans_opening() {
             self.watch(view, played);
             return;
         }
@@ -479,6 +495,32 @@ mod tests {
             }
             assert_eq!(lab.record().moves, original.moves, "branch at {turn}");
         }
+    }
+
+    #[test]
+    fn planned_play_follows_the_opening_before_the_network() {
+        let shape = Shape {
+            width: 16,
+            layers: 1,
+            heads: 2,
+            hidden: 32,
+        };
+        let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(0)));
+        let mut game = Game::new(&random_map(&[1, 2], 7)).unwrap();
+        let mut standard = Shuai::new(Arc::clone(&network));
+        let mut planned = Shuai::planned(Arc::clone(&network));
+        let mut moves = 0;
+        for _ in 0..40 {
+            let view = game.view(0, false);
+            let attack = standard.decide(&view);
+            assert_eq!(planned.decide(&view), attack, "turn {}", view.turn);
+            if let Some(attack) = attack {
+                moves += 1;
+                game.push_attack(0, attack, 0);
+            }
+            game.tick();
+        }
+        assert!(moves > 10, "{moves}");
     }
 
     #[test]

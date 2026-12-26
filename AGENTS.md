@@ -32,7 +32,7 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `just serve` opens the lab for simulated games on `http://127.0.0.1:8080`. To try a bot there over Socket.IO instead of on the production server, set `GENERALS_IO_ENDPOINT` to that address and `GENERALS_IO_ROOM=shuai` (or a shared room name for two external bots).
 
-`just arena <first weights> <second weights> [games]` accepts `raw:`, `search:` and `hybrid:` before either path. An unprefixed path uses the standard policy. For the `shuai` executable, set `SHUAI_POLICY` to `raw`, `search`, `hybrid` or `standard`. `just results <folder> <player>` counts the wins in a folder of replays.
+`just arena <first weights> <second weights> [games]` accepts `raw:`, `planned:`, `search:` and `hybrid:` before either path. An unprefixed path uses the standard policy. For the `shuai` executable, set `SHUAI_POLICY` to `raw`, `planned`, `search`, `hybrid` or `standard`. `just results <folder> <player>` counts the wins in a folder of replays.
 
 `just train` runs [the trainer](docs/evaluation.md#train). Never commit weights or replays. For TT changes, run `just tt-check` and, on an available N300d, `just tt-test-device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
 

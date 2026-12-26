@@ -159,6 +159,7 @@ For a change to the standard fighter, freeze the previous fighter and aim for 55
 If all games hit the turn limit, report the lack of decisive results. Check whether training ever sees a terminal reward before scaling up. If a change helps only against one opponent, keep the baseline and test the hypothesis on other development opponents. A policy can adapt to moves observed in the current game. Stop if the change depends on the opponent name, a known replay or a test seed.
 
 - `raw:` picks the highest policy probability.
+- `planned:` adds the opening planner and tactical checks to `raw:`. Compare it with `hybrid:` to isolate the search.
 - `search:` uses beam search guided by the policy and estimated enemy positions. It evaluates a shortlist with the value head.
 - `hybrid:` adds tactical checks and the opening planner before search. Compare it with `search:` to isolate those additions.
 - An unprefixed path uses the existing opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.

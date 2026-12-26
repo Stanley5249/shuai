@@ -4,7 +4,7 @@
 //! just arena networks/a.safetensors networks/b.safetensors [games]
 //! ```
 //!
-//! Use `raw:`, `search:`, `hybrid:`, or unprefixed (standard) before either weight path.
+//! Use `raw:`, `planned:`, `search:`, `hybrid:`, or unprefixed (standard) before either weight path.
 //! Search options use bracket syntax: `search[sims=64,batch=16,cpuct=1.35,static=0.25]:path`.
 //!
 //! Optional flags:
@@ -1764,6 +1764,7 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
             }
             match mode_str {
                 "raw" => (Shuai::raw, path),
+                "planned" => (Shuai::planned, path),
                 "search" => (Shuai::search, path),
                 "hybrid" => (Shuai::hybrid, path),
                 _ => (Shuai::new, spec),
