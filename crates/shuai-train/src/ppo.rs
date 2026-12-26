@@ -8,15 +8,15 @@ use std::error::Error;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use parquet_derive::ParquetRecordWriter;
 use rayon::prelude::*;
-use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
@@ -42,6 +42,8 @@ const WARMUP_STEPS: f32 = 200.0;
 const SAVE: usize = 10;
 /// Threads that plan the openings of the next games while the others play.
 const PLANNERS: usize = 5;
+/// Planned openings to choose from. New ones keep replacing others.
+const SHELF: usize = 2048;
 /// Cores that the team leaves to the threads of TTNN, which wait for the card, and to planners.
 pub const SPARE_CORES: usize = 8;
 /// Decisions that a thread grades at a time.
@@ -197,6 +199,20 @@ impl Start {
         }
     }
 
+    /// Starts the same game once more.
+    fn again(&self) -> Self {
+        Self {
+            seed: self.seed,
+            setup: self.setup.clone(),
+            log: None,
+            tier: self.tier,
+            game: self.game.clone(),
+            homes: self.homes,
+            seats: self.seats.clone(),
+            limit: self.limit,
+        }
+    }
+
     /// Measures the lead of player 0 in land, army and cities.
     fn potential(&self) -> f32 {
         let mut land = [1.0_f32; 2];
@@ -258,7 +274,6 @@ fn play_opening(game: &mut Game, seats: &mut [Seat; 2], end: u32) {
 
 struct Table {
     now: Start,
-    next: Receiver<Start>,
     rng: Rng,
     potential: f32,
     /// The seat that the hand-written strategy plays in this game.
@@ -266,16 +281,12 @@ struct Table {
 }
 
 impl Table {
-    fn new(planners: &ThreadPool, progress: f32, settings: Settings, mut rng: Rng) -> Self {
-        let small_maps = settings.small_maps;
-        let first = order(planners, rng.u64(..), progress, small_maps);
-        let next = order(planners, rng.u64(..), progress, small_maps);
-        let now = first.recv().expect("the planners outlive the tables");
+    fn new(planners: &Planners, settings: Settings, mut rng: Rng) -> Self {
+        let now = planners.take(&mut rng);
         Self {
             rival: pick_rival(settings.rival, &mut rng),
             potential: now.potential(),
             now,
-            next,
             rng,
         }
     }
@@ -285,9 +296,8 @@ impl Table {
         [0, 1].map(|seat| sheet.add(2 * table + seat, &self.now.seats[seat].observer))
     }
 
-    fn restart(&mut self, planners: &ThreadPool, progress: f32, settings: Settings) {
-        self.now = self.next.recv().expect("the planners outlive the tables");
-        self.next = order(planners, self.rng.u64(..), progress, settings.small_maps);
+    fn restart(&mut self, planners: &Planners, settings: Settings) {
+        self.now = planners.take(&mut self.rng);
         self.potential = self.now.potential();
         self.rival = pick_rival(settings.rival, &mut self.rng);
     }
@@ -298,13 +308,82 @@ fn pick_rival(share: f32, rng: &mut Rng) -> Option<(usize, Strategy)> {
     (share > 0.0 && rng.f32() < share).then(|| (rng.usize(0..2), Strategy::default()))
 }
 
-fn order(planners: &ThreadPool, seed: u64, progress: f32, small_maps: f32) -> Receiver<Start> {
-    let (sender, receiver) = sync_channel(1);
-    planners.spawn_fifo(move || {
-        // The receiver is gone once training ends.
-        let _ = sender.send(Start::new(seed, progress, small_maps));
-    });
-    receiver
+/// Threads that keep a shelf of games past their planned opening.
+///
+/// Planning takes longer than some rounds, so a table takes any game from the shelf instead of
+/// waiting. A game that comes twice still goes another way, because the policy samples.
+struct Planners {
+    shelf: Arc<Shelf>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+struct Shelf {
+    starts: Mutex<Vec<Arc<Start>>>,
+    /// The bits of how far the run is, from 0 to 1.
+    progress: AtomicU32,
+    is_over: AtomicBool,
+}
+
+impl Planners {
+    fn start(progress: f32, small_maps: f32, rng: &mut Rng) -> Self {
+        let seeds: Vec<u64> = (0..TABLES).map(|_| rng.u64(..)).collect();
+        let starts = (seeds.into_par_iter())
+            .map(|seed| Arc::new(Start::new(seed, progress, small_maps)))
+            .collect();
+        let shelf = Arc::new(Shelf {
+            starts: Mutex::new(starts),
+            progress: AtomicU32::new(progress.to_bits()),
+            is_over: AtomicBool::new(false),
+        });
+        let threads = (0..PLANNERS)
+            .map(|_| {
+                let (shelf, rng) = (Arc::clone(&shelf), rng.fork());
+                std::thread::spawn(move || {
+                    run_when_idle();
+                    shelf.fill(small_maps, rng);
+                })
+            })
+            .collect();
+        Self { shelf, threads }
+    }
+
+    fn take(&self, rng: &mut Rng) -> Start {
+        let start = {
+            let starts = self.shelf.starts.lock().expect("no planner panics");
+            Arc::clone(&starts[rng.usize(..starts.len())])
+        };
+        start.again()
+    }
+
+    fn set_progress(&self, progress: f32) {
+        (self.shelf.progress).store(progress.to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl Shelf {
+    fn fill(&self, small_maps: f32, mut rng: Rng) {
+        let mut place = rng.usize(..SHELF);
+        while !self.is_over.load(Ordering::Relaxed) {
+            let progress = f32::from_bits(self.progress.load(Ordering::Relaxed));
+            let start = Arc::new(Start::new(rng.u64(..), progress, small_maps));
+            let mut starts = self.starts.lock().expect("no planner panics");
+            if starts.len() < SHELF {
+                starts.push(start);
+            } else {
+                starts[place] = start;
+                place = (place + 1) % SHELF;
+            }
+        }
+    }
+}
+
+impl Drop for Planners {
+    fn drop(&mut self) {
+        self.shelf.is_over.store(true, Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// One decision, with what the critic thought of it.
@@ -589,16 +668,11 @@ pub fn train(
         })));
     }
 
-    let planners = Arc::new(
-        ThreadPoolBuilder::new()
-            .num_threads(PLANNERS)
-            .start_handler(|_| run_when_idle())
-            .build()?,
-    );
     let begin = state.round as f32 / state.rounds as f32;
+    let planners = Planners::start(begin, settings.small_maps, &mut rng);
     let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
     let mut tables: Vec<Table> = (rngs.into_par_iter())
-        .map(|rng| Table::new(&planners, begin, settings, rng))
+        .map(|rng| Table::new(&planners, settings, rng))
         .collect();
     let mut team = Team::on(&cores);
     play(
@@ -606,7 +680,6 @@ pub fn train(
         &mut team,
         &mut tables,
         &planners,
-        begin,
         settings,
         settings.burn_in,
         &mut Rollout::default(),
@@ -616,6 +689,7 @@ pub fn train(
     let last_round = state.rounds.min(settings.last_round);
     while state.round < last_round {
         let progress = state.round as f32 / state.rounds as f32;
+        planners.set_progress(progress);
         state.round += 1;
         let clock = Instant::now();
         let _span = recorder.as_ref().map(|writer| {
@@ -633,7 +707,6 @@ pub fn train(
             &mut team,
             &mut tables,
             &planners,
-            progress,
             settings,
             settings.ticks,
             &mut rollout,
@@ -841,13 +914,11 @@ type Played = (Vec<Vec<Decision>>, Vec<[f32; 2]>);
 ///
 /// Returns the decisions of each tick, and the critic's estimates for the positions after them.
 /// While the card answers one half of the games, the host moves the other half.
-#[expect(clippy::too_many_arguments, reason = "one caller names them all")]
 fn play(
     stream: &mut Stream,
     team: &mut Team,
     tables: &mut [Table],
-    planners: &ThreadPool,
-    progress: f32,
+    planners: &Planners,
     settings: Settings,
     ticks: usize,
     rollout: &mut Rollout,
@@ -884,14 +955,8 @@ fn play(
             let outputs = outputs.as_chunks::<{ 2 * BOARD_OUTPUTS }>().0;
             let games = tables.iter_mut().zip(outputs).enumerate();
             let played = team.map(games, |(index, (table, outputs))| {
-                let (pair, finish) = play_table(
-                    table,
-                    outputs,
-                    planners,
-                    progress,
-                    settings,
-                    rollout.recording,
-                );
+                let (pair, finish) =
+                    play_table(table, outputs, planners, settings, rollout.recording);
                 (pair, finish, table.show(index, &sheet))
             });
             let places: Vec<[Place; 2]> = played.iter().map(|&(_, _, places)| places).collect();
@@ -961,8 +1026,7 @@ struct Finish {
 fn play_table(
     table: &mut Table,
     outputs: &[Bf16],
-    planners: &ThreadPool,
-    progress: f32,
+    planners: &Planners,
     settings: Settings,
     recording: bool,
 ) -> ([Decision; 2], Option<Finish>) {
@@ -1044,7 +1108,7 @@ fn play_table(
         ticks,
     });
     if is_last {
-        table.restart(planners, progress, settings);
+        table.restart(planners, settings);
     } else {
         for seat in &mut now.seats {
             seat.update(&now.game);
