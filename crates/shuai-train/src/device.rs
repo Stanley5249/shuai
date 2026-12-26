@@ -249,10 +249,24 @@ impl Device {
         keep: f32,
         sample: bool,
     ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
+        self.train_step_with_inputs(rate, max_norm, keep, sample, |_| {})
+    }
+
+    /// Prepares the next batch while the worker reads slopes and updates weights.
+    pub fn train_step_with_inputs(
+        &mut self,
+        rate: f32,
+        max_norm: f32,
+        keep: f32,
+        sample: bool,
+        prepare: impl FnOnce(&mut [Bf16]),
+    ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
         let suffix = if sample { " stats" } else { "" };
-        let reply = self.run_reply(&format!(
+        self.send(&format!(
             "step {rate:.8e} {max_norm:.8e} {keep:.8e}{suffix}"
         ))?;
+        prepare(self.inputs());
+        let reply = self.wait_for("done")?;
         let norm_str = reply
             .strip_prefix("done ")
             .ok_or("worker did not return gradient norm")?;
@@ -302,6 +316,11 @@ impl Device {
     }
 
     fn run_reply(&mut self, command: &str) -> Result<String, Box<dyn Error>> {
+        self.send(command)?;
+        self.wait_for("done")
+    }
+
+    fn send(&mut self, command: &str) -> Result<(), Box<dyn Error>> {
         let commands = self.commands.as_mut().ok_or("the worker has stopped")?;
         if let Some(f) = &self.flight
             && (command == "answer" || command == "learn" || command.starts_with("step "))
@@ -314,7 +333,7 @@ impl Device {
         } else {
             writeln!(commands, "{command}")?;
         }
-        self.wait_for("done")
+        Ok(())
     }
 
     /// Skips the log lines of TTNN, which share the output.
@@ -350,7 +369,8 @@ fn share(path: &Path, size: usize) -> Result<MmapMut, Box<dyn Error>> {
         .truncate(true)
         .open(path)?;
     file.set_len(size as u64)?;
-    // SAFETY: Only the worker opens this file too, and the two take turns.
+    // SAFETY: The worker and trainer take turns on each region. During step, the worker
+    // reads slopes and the trainer may write the disjoint inputs.
     #[expect(unsafe_code, reason = "another process shares the memory")]
     let map = unsafe { MmapMut::map_mut(&file) }?;
     Ok(map)

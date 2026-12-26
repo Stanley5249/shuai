@@ -506,12 +506,16 @@ pub fn train(
         let before = state.updates;
         for epoch in 1..=settings.epochs {
             rng.shuffle(&mut order);
-            for batch in order.as_chunks::<BOARDS>().0 {
-                (device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
+            let gather = |inputs: &mut [Bf16], batch: &[usize; BOARDS]| {
+                (inputs.par_chunks_exact_mut(BOARD_INPUTS))
                     .zip(batch)
                     .for_each(|(inputs, &index)| {
                         inputs.copy_from_slice(&store[index * BOARD_INPUTS..][..BOARD_INPUTS]);
                     });
+            };
+            let groups = order.as_chunks::<BOARDS>().0;
+            gather(device.inputs(), &groups[0]);
+            for (index, batch) in groups.iter().enumerate() {
                 device.trace_update(state.updates + 1);
                 let started_batch = Instant::now();
                 let lesson = device.learn()?;
@@ -535,8 +539,17 @@ pub fn train(
                     && state.updates.is_multiple_of(gradient_interval);
                 let learning_rate = settings.rate * warmup * fall;
                 let stepping = Instant::now();
-                let (norm, rows) =
-                    device.train_step(learning_rate, settings.grad_clip, AVERAGE_KEEP, sample)?;
+                let (norm, rows) = device.train_step_with_inputs(
+                    learning_rate,
+                    settings.grad_clip,
+                    AVERAGE_KEEP,
+                    sample,
+                    |inputs| {
+                        if let Some(next) = groups.get(index + 1) {
+                            gather(inputs, next);
+                        }
+                    },
+                )?;
                 if !norm.is_finite() {
                     return Err(format!("gradient norm {norm} in round {}", state.round).into());
                 }
