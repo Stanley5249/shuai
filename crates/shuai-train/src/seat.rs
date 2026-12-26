@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use fastrand::Rng;
@@ -6,7 +5,6 @@ use shuai_net::{CELLS, Frame, Observer, PASS, TOKENS};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
-use crate::device::BOARD_INPUTS;
 use crate::loss::Truth;
 
 /// One player of a running game, as the network sees it.
@@ -95,15 +93,39 @@ impl Seat {
     }
 }
 
-/// Encodes any `24x24` fast-path [`Observer`] into BF16 device input slots.
+/// Encodes any `24x24` fast-path [`Observer`] directly into BF16 device input slots.
 pub fn encode_observer(observer: &Observer, inputs: &mut [Bf16]) {
-    thread_local! {
-        static NUMBERS: RefCell<Vec<f32>> = RefCell::new(vec![0.0; BOARD_INPUTS]);
-    }
-    NUMBERS.with_borrow_mut(|numbers| {
-        observer.encode(numbers);
-        for (input, &number) in inputs.iter_mut().zip(numbers.iter()) {
-            *input = number.into();
+    observer.encode_mapped(observer.frame(), inputs, Bf16::default(), Bf16::from);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::BOARD_INPUTS;
+
+    #[test]
+    fn direct_bf16_encoding_matches_f32_path_bit_for_bit() {
+        let setup = random_map(&[1, 2], 19);
+        let mut game = Game::new(&setup).unwrap();
+        let mut rng = Rng::with_seed(19);
+        let mut seat = Seat::new(&game, 0, &mut rng);
+        for _ in 0..80 {
+            let actions = seat.actions();
+            let chosen = actions
+                .first()
+                .and_then(|&a| seat.observer.frame().attack(a.into()));
+            if let Some(attack) = chosen {
+                game.push_attack(0, attack, 1);
+            }
+            game.tick();
+            seat.observer.moved(chosen);
+            seat.update(&game);
         }
-    });
+        let mut f32_buf = vec![0.0_f32; BOARD_INPUTS];
+        seat.observer.encode(&mut f32_buf);
+        let expected: Vec<Bf16> = f32_buf.into_iter().map(Bf16::from).collect();
+        let mut actual = vec![Bf16::default(); BOARD_INPUTS];
+        seat.encode(&mut actual);
+        assert_eq!(actual, expected);
+    }
 }

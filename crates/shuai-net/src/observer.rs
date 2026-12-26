@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
+use std::sync::OnceLock;
 
 use shuai_sim::prelude::{Attack, Terrain, View};
 
@@ -277,28 +278,30 @@ impl Observer {
     }
 
     fn fill_distances(
-        &self,
+        frame: &Frame,
+        blocked: &[bool],
         from: impl Iterator<Item = usize>,
         distances: &mut Vec<u16>,
-        queue: &mut Vec<usize>,
+        queue: &mut Vec<u16>,
     ) {
         distances.clear();
-        distances.resize(self.armies.len(), FAR);
+        distances.resize(blocked.len(), FAR);
         queue.clear();
-        queue.extend(from);
-        for &tile in queue.iter() {
+        for tile in from {
             distances[tile] = 0;
+            queue.push(u16::try_from(tile).expect("tile fits in u16"));
         }
         let mut position = 0;
         while let Some(&tile) = queue.get(position) {
             position += 1;
-            let next_dist = distances[tile] + 1;
-            for next in self.frame.grid().neighbors(tile) {
-                let blocked =
-                    matches!(self.terrain[next], Terrain::Mountain | Terrain::FogObstacle)
-                        || self.is_city[next] && self.terrain[next] == Terrain::Empty;
-                if distances[next] == FAR && !blocked {
-                    distances[next] = next_dist;
+            let next_dist = distances[usize::from(tile)] + 1;
+            for next in frame.around_raw(usize::from(tile)) {
+                if next == u16::MAX {
+                    continue;
+                }
+                let next_idx = usize::from(next);
+                if distances[next_idx] == FAR && !blocked[next_idx] {
+                    distances[next_idx] = next_dist;
                     queue.push(next);
                 }
             }
@@ -317,19 +320,38 @@ impl Observer {
     ///
     /// # Panics
     /// Panics if `frame.grid() != self.frame().grid()` or `inputs.len() != frame.tokens() * INPUTS`.
+    pub fn encode_for(&self, frame: &Frame, inputs: &mut [f32]) {
+        self.encode_mapped(frame, inputs, 0.0, |value| value);
+    }
+
+    /// Writes what the network reads, converting each written value through `map`.
+    ///
+    /// Unwritten slots stay `zero`, avoiding an intermediate `f32` buffer when targeting narrower
+    /// device formats such as BF16.
+    ///
+    /// # Panics
+    /// Panics if `frame.grid() != self.frame().grid()` or `inputs.len() != frame.tokens() * INPUTS`.
     #[expect(
         clippy::cast_precision_loss,
         clippy::too_many_lines,
         reason = "armies and turns fit f32; single pass over tiles avoids extra scratch reads"
     )]
-    pub fn encode_for(&self, frame: &Frame, inputs: &mut [f32]) {
+    pub fn encode_mapped<T: Copy>(
+        &self,
+        frame: &Frame,
+        inputs: &mut [T],
+        zero: T,
+        map: impl Fn(f32) -> T,
+    ) {
         #[derive(Default)]
         struct EncodeScratch {
+            blocked: Vec<bool>,
             from_home: Vec<u16>,
             from_enemy: Vec<u16>,
             from_goal: Vec<u16>,
             fog_gen_prior: Vec<f32>,
-            queue: Vec<usize>,
+            queue: Vec<u16>,
+            exp_lut: Vec<f32>,
         }
         thread_local! {
             static SCRATCH: RefCell<EncodeScratch> = RefCell::new(EncodeScratch::default());
@@ -338,9 +360,14 @@ impl Observer {
         assert_eq!(frame.grid(), self.frame.grid());
         let expected = frame.tokens() * INPUTS;
         assert_eq!(inputs.len(), expected);
-        inputs.fill(0.0);
+        inputs.fill(zero);
         let size = self.armies.len();
         let grid = frame.grid();
+        let min_gen_dist = if grid.width.min(grid.height) >= 15 {
+            HOME_DISTANCE
+        } else {
+            1
+        };
         let my_total_army = self
             .my_scores
             .front()
@@ -351,18 +378,44 @@ impl Observer {
             .map_or((1.0, 1.0), |&(army, land)| {
                 ((army as f32).max(1.0), (land as f32).max(1.0))
             });
+        let one = map(1.0);
+        let neg_one = map(-1.0);
+        let half = map(0.5);
+        let quarter = map(0.25);
 
         SCRATCH.with_borrow_mut(|scratch| {
-            self.fill_distances(
+            scratch.blocked.clear();
+            scratch.blocked.reserve(size);
+            let mut has_seen_enemy = false;
+            for tile in 0..size {
+                let terrain = self.terrain[tile];
+                let is_blocked = matches!(terrain, Terrain::Mountain | Terrain::FogObstacle)
+                    || (self.is_city[tile] && terrain == Terrain::Empty);
+                scratch.blocked.push(is_blocked);
+                if self.is_enemy(tile) {
+                    has_seen_enemy = true;
+                }
+            }
+
+            Self::fill_distances(
+                frame,
+                &scratch.blocked,
                 std::iter::once(self.home),
                 &mut scratch.from_home,
                 &mut scratch.queue,
             );
-            self.fill_distances(
-                (0..size).filter(|&tile| self.is_enemy(tile)),
-                &mut scratch.from_enemy,
-                &mut scratch.queue,
-            );
+            if has_seen_enemy {
+                Self::fill_distances(
+                    frame,
+                    &scratch.blocked,
+                    (0..size).filter(|&tile| self.is_enemy(tile)),
+                    &mut scratch.from_enemy,
+                    &mut scratch.queue,
+                );
+            } else {
+                scratch.from_enemy.clear();
+                scratch.from_enemy.resize(size, FAR);
+            }
 
             // Legal fog-general prior over candidate tiles.
             scratch.fog_gen_prior.clear();
@@ -375,22 +428,27 @@ impl Observer {
                 best_prior_tile = Some(eh);
             } else {
                 let mut gen_sum = 0.0_f32;
-                let has_seen_enemy = (0..size).any(|t| self.is_enemy(t));
                 for tile in 0..size {
-                    if !self.is_seen[tile] && self.terrain[tile] == Terrain::Fog {
-                        unseen_fog += 1;
+                    if self.is_seen[tile] || self.terrain[tile] != Terrain::Fog {
+                        continue;
                     }
-                    if !self.may_hide_general(tile) {
+                    unseen_fog += 1;
+                    if frame.distance(tile, self.home) < min_gen_dist {
                         continue;
                     }
                     let d_home = f32::from(scratch.from_home[tile].min(64));
-                    let open_neighbors = grid
-                        .neighbors(tile)
-                        .filter(|&n| {
-                            !matches!(self.terrain[n], Terrain::Mountain | Terrain::FogObstacle)
-                        })
-                        .count() as f32;
-                    let mut w = (0.5 + 0.25 * open_neighbors) * (1.0 + d_home / 16.0);
+                    let mut open_neighbors = 0_u32;
+                    for n in frame.around_raw(tile) {
+                        if n != u16::MAX
+                            && !matches!(
+                                self.terrain[usize::from(n)],
+                                Terrain::Mountain | Terrain::FogObstacle
+                            )
+                        {
+                            open_neighbors += 1;
+                        }
+                    }
+                    let mut w = (0.5 + 0.25 * open_neighbors as f32) * (1.0 + d_home / 16.0);
                     if has_seen_enemy {
                         let d_enemy = scratch.from_enemy[tile];
                         if d_enemy < FAR {
@@ -412,11 +470,18 @@ impl Observer {
             }
 
             let goal_source = self.enemy_home.or(best_prior_tile);
-            self.fill_distances(
-                goal_source.into_iter(),
-                &mut scratch.from_goal,
-                &mut scratch.queue,
-            );
+            if goal_source.is_some() {
+                Self::fill_distances(
+                    frame,
+                    &scratch.blocked,
+                    goal_source.into_iter(),
+                    &mut scratch.from_goal,
+                    &mut scratch.queue,
+                );
+            } else {
+                scratch.from_goal.clear();
+                scratch.from_goal.resize(size, FAR);
+            }
 
             let from_home = &scratch.from_home;
             let from_enemy = &scratch.from_enemy;
@@ -424,26 +489,51 @@ impl Observer {
             let fog_gen_prior = &scratch.fog_gen_prior;
             let enemy_radius = enemy_total_land.sqrt().max(2.0);
             let unseen_density = (enemy_total_land / unseen_fog.max(1) as f32).clamp(0.0, 1.0);
-            let nearest_enemy_home = (0..size)
-                .filter(|&t| self.is_enemy(t) && from_home[t] < FAR)
-                .map(|t| from_home[t])
-                .min()
-                .unwrap_or(FAR);
+            let nearest_enemy_home = if has_seen_enemy {
+                (0..size)
+                    .filter(|&t| self.is_enemy(t) && from_home[t] < FAR)
+                    .map(|t| from_home[t])
+                    .min()
+                    .unwrap_or(FAR)
+            } else {
+                FAR
+            };
             let home_under_pressure = nearest_enemy_home <= 7;
+
+            // Precompute exact exp(-d / enemy_radius) only for distances that appear.
+            scratch.exp_lut.clear();
+            if has_seen_enemy {
+                let mut max_fog_dist = 0_usize;
+                for tile in 0..size {
+                    if self.terrain[tile] == Terrain::Fog {
+                        let d_e = from_enemy[tile];
+                        if d_e < FAR {
+                            max_fog_dist = max_fog_dist.max(usize::from(d_e));
+                        }
+                    }
+                }
+                if max_fog_dist > 0 {
+                    scratch.exp_lut.reserve(max_fog_dist + 1);
+                    for d in 0..=max_fog_dist {
+                        scratch.exp_lut.push(
+                            (-f32::from(u16::try_from(d).unwrap_or(FAR)) / enemy_radius).exp(),
+                        );
+                    }
+                }
+            }
+            let exp_lut = &scratch.exp_lut;
 
             let near = |distance: u16| {
                 if distance == FAR {
-                    0.0
+                    zero
                 } else {
-                    1.0 / (1.0 + f32::from(distance) / 4.0)
+                    map(1.0 / (1.0 + f32::from(distance) / 4.0))
                 }
             };
-            let flag = |condition: bool| f32::from(u8::from(condition));
             let is_end = |attack: Option<Attack>, tile| attack.is_some_and(|step| step.end == tile);
 
             for tile in 0..size {
-                let slot = frame.slot(tile);
-                let start = slot / CELLS * INPUTS + slot % CELLS * CHANNELS;
+                let start = frame.cell_offset(tile);
                 let cell = &mut inputs[start..start + CHANNELS];
                 let terrain = self.terrain[tile];
                 let is_visible = self.is_visible[tile];
@@ -453,82 +543,137 @@ impl Observer {
                 let enemy = self.is_enemy(tile);
 
                 // 0..12: Spatial & Terrain
-                cell[0] = 1.0;
-                cell[1] = flag(mine);
-                cell[2] = flag(enemy && is_visible);
-                cell[3] = flag(is_visible && terrain == Terrain::Empty);
-                cell[4] = flag(!is_visible);
-                cell[5] = flag(!self.is_seen[tile]);
-                cell[6] = flag(terrain == Terrain::Mountain);
-                cell[7] = flag(terrain == Terrain::FogObstacle);
-                cell[8] = flag(self.is_city[tile]);
-                cell[9] = flag(self.home == tile);
-                cell[10] = flag(self.enemy_home == Some(tile));
-                cell[11] = flag(enemy && !is_visible);
+                cell[0] = one;
+                if mine {
+                    cell[1] = one;
+                }
+                if enemy && is_visible {
+                    cell[2] = one;
+                }
+                if is_visible && terrain == Terrain::Empty {
+                    cell[3] = one;
+                }
+                if !is_visible {
+                    cell[4] = one;
+                }
+                if !self.is_seen[tile] {
+                    cell[5] = one;
+                }
+                if terrain == Terrain::Mountain {
+                    cell[6] = one;
+                }
+                if terrain == Terrain::FogObstacle {
+                    cell[7] = one;
+                }
+                if self.is_city[tile] {
+                    cell[8] = one;
+                }
+                if self.home == tile {
+                    cell[9] = one;
+                }
+                if self.enemy_home == Some(tile) {
+                    cell[10] = one;
+                }
+                if enemy && !is_visible {
+                    cell[11] = one;
+                }
 
                 // 12..23: Multi-scale unclamped army features (distinguishes > 2000 & > 10000)
                 if mine {
-                    cell[12] = logarithm(army) / 10.0;
-                    cell[13] = army / (army + 50.0);
-                    cell[14] = army / (army + 1000.0);
-                    cell[15] = (army / my_total_army).clamp(0.0, 1.0);
-                    cell[16] = flag(army_i > 1);
-                    cell[17] = flag(army_i > 2);
+                    cell[12] = map(logarithm_i32(army_i) / 10.0);
+                    cell[13] = map(army / (army + 50.0));
+                    cell[14] = map(army / (army + 1000.0));
+                    cell[15] = map((army / my_total_army).clamp(0.0, 1.0));
+                    if army_i > 1 {
+                        cell[16] = one;
+                    }
+                    if army_i > 2 {
+                        cell[17] = one;
+                    }
                 } else if enemy && is_visible {
-                    cell[18] = logarithm(army) / 10.0;
-                    cell[19] = army / (army + 1000.0);
-                    cell[20] = (army / enemy_total_army).clamp(0.0, 1.0);
+                    cell[18] = map(logarithm_i32(army_i) / 10.0);
+                    cell[19] = map(army / (army + 1000.0));
+                    cell[20] = map((army / enemy_total_army).clamp(0.0, 1.0));
                 } else if enemy {
-                    cell[21] = logarithm(army) / 10.0;
-                } else {
-                    cell[22] = logarithm(army) / 6.0;
+                    cell[21] = map(logarithm_i32(army_i) / 10.0);
+                } else if army_i != 0 {
+                    cell[22] = map(logarithm_i32(army_i) / 6.0);
                 }
 
                 // 23..36: Memory, Fog Priors, Distances, History & Border Geometry
                 if self.is_seen[tile] {
-                    cell[23] = logarithm((self.turn - self.seen_at[tile]) as f32) / 7.0;
+                    let age = self.turn - self.seen_at[tile];
+                    if age != 0 {
+                        cell[23] = map(logarithm_u32(age) / 7.0);
+                    }
                 }
-                cell[24] = flag(self.may_hide_general(tile));
-                cell[25] = (fog_gen_prior[tile] * 20.0).min(1.0);
-                cell[26] = if enemy && is_visible {
-                    1.0
+                let may_hide = if let Some(eh) = self.enemy_home {
+                    eh == tile
+                } else {
+                    !self.is_seen[tile]
+                        && terrain == Terrain::Fog
+                        && frame.distance(tile, self.home) >= min_gen_dist
+                };
+                if may_hide {
+                    cell[24] = one;
+                }
+                let prior = fog_gen_prior[tile];
+                if prior != 0.0 {
+                    cell[25] = map((prior * 20.0).min(1.0));
+                }
+                if enemy && is_visible {
+                    cell[26] = one;
                 } else if enemy {
-                    0.85
+                    cell[26] = map(0.85);
                 } else if terrain == Terrain::Fog {
                     let d_e = from_enemy[tile];
                     if d_e < FAR {
-                        (-f32::from(d_e) / enemy_radius).exp()
-                    } else if grid.distance(tile, self.home) >= 6 {
-                        unseen_density
+                        let v = exp_lut
+                            .get(usize::from(d_e))
+                            .copied()
+                            .unwrap_or_else(|| (-f32::from(d_e) / enemy_radius).exp());
+                        cell[26] = map(v);
+                    } else if frame.distance(tile, self.home) >= 6 {
+                        cell[26] = map(unseen_density);
                     } else {
-                        0.2 * unseen_density
+                        cell[26] = map(0.2 * unseen_density);
                     }
-                } else {
-                    0.0
-                };
-                cell[27] = flag(self.is_exposed[tile]);
+                }
+                if self.is_exposed[tile] {
+                    cell[27] = one;
+                }
                 cell[28] = near(from_home[tile]);
-                cell[29] = near(from_enemy[tile]);
+                if has_seen_enemy {
+                    cell[29] = near(from_enemy[tile]);
+                }
                 cell[30] = near(from_goal[tile]);
-                cell[31] = flag(self.moves[0].is_some_and(|step| step.start == tile));
-                cell[32] = flag(is_end(self.moves[0], tile));
-                cell[33] = flag(is_end(self.moves[1], tile));
-                cell[34] = logarithm(self.changes[tile] as f32) / 8.0;
-                let (r, c) = grid.position(tile);
-                let border_dist = r.min(grid.height - 1 - r).min(c).min(grid.width - 1 - c);
-                cell[35] = (border_dist as f32 / 12.0).min(1.0);
+                if self.moves[0].is_some_and(|step| step.start == tile) {
+                    cell[31] = one;
+                }
+                if is_end(self.moves[0], tile) {
+                    cell[32] = one;
+                }
+                if is_end(self.moves[1], tile) {
+                    cell[33] = one;
+                }
+                let change = self.changes[tile];
+                if change != 0 {
+                    cell[34] = map(logarithm_i32(change) / 8.0);
+                }
+                cell[35] = map(frame.border_norm(tile));
 
                 // 36..52: Frame-aligned Directional Edges & Full/Half Action Outcomes (4 * 4)
-                let around = frame.around(tile);
+                let around = frame.around_raw(tile);
                 for (dir, neighbor) in around.into_iter().enumerate() {
-                    let base = 36 + dir * 4;
-                    let Some(next) = neighbor else {
+                    if neighbor == u16::MAX {
                         continue;
-                    };
+                    }
+                    let next = usize::from(neighbor);
                     let next_terrain = self.terrain[next];
                     if matches!(next_terrain, Terrain::Mountain | Terrain::FogObstacle) {
                         continue;
                     }
+                    let base = 36 + dir * 4;
                     let next_mine = self.is_mine(next);
                     let next_enemy = self.is_enemy(next);
                     let next_vis = self.is_visible[next];
@@ -545,59 +690,59 @@ impl Observer {
                     let threatened = next_enemy && next_vis && self.armies[next] - 1 > army_i;
                     if mine && army_i > 1 {
                         cell[base] = if threatened {
-                            -1.0
+                            neg_one
                         } else if next_mine {
-                            0.5
+                            half
                         } else {
-                            1.0
+                            one
                         };
                         // Full-move outcome (unclamped log-scale handles > 2000)
                         let full_move = army_i - 1;
                         cell[base + 1] = if next_mine {
-                            logarithm((full_move + self.armies[next]) as f32) / 10.0
+                            map(logarithm_i32(full_move + self.armies[next]) / 10.0)
                         } else {
-                            logarithm((full_move - est_def) as f32) / 10.0
+                            map(logarithm_i32(full_move - est_def) / 10.0)
                         };
                         // Half-move outcome
                         if army_i > 2 {
                             let half_move = army_i / 2;
                             cell[base + 2] = if next_mine {
-                                logarithm((half_move + self.armies[next]) as f32) / 10.0
+                                map(logarithm_i32(half_move + self.armies[next]) / 10.0)
                             } else {
-                                logarithm((half_move - est_def) as f32) / 10.0
+                                map(logarithm_i32(half_move - est_def) / 10.0)
                             };
                         }
                     } else if threatened {
-                        cell[base] = -1.0;
+                        cell[base] = neg_one;
                     } else {
-                        cell[base] = 0.25;
+                        cell[base] = quarter;
                     }
 
                     // Target priority / home risk along this direction
                     cell[base + 3] = if self.enemy_home == Some(next) {
-                        1.0
+                        one
                     } else if next_enemy && self.is_city[next] {
-                        0.8
+                        map(0.8)
                     } else if next_enemy && next_vis {
-                        0.55
+                        map(0.55)
                     } else if next_enemy {
-                        0.35
+                        map(0.35)
                     } else if self.is_city[next] && !next_mine {
-                        0.3
+                        map(0.3)
                     } else if !next_mine {
-                        0.15
+                        map(0.15)
                     } else if tile == self.home && home_under_pressure {
-                        -0.5
+                        map(-0.5)
                     } else if next == self.home && home_under_pressure {
-                        0.6
+                        map(0.6)
                     } else {
-                        0.0
+                        zero
                     };
                 }
             }
         });
 
-        let globals = self.globals();
+        let globals = self.globals().map(map);
         for token in inputs.as_chunks_mut::<INPUTS>().0 {
             token[CELLS * CHANNELS..].copy_from_slice(&globals);
         }
@@ -668,6 +813,44 @@ impl Observer {
 /// Shrinks large numbers smoothly without clamping, preserving sign.
 fn logarithm(number: f32) -> f32 {
     number.abs().ln_1p().copysign(number)
+}
+
+const LOG_LUT_LEN: usize = 4096;
+
+#[inline]
+#[expect(clippy::cast_precision_loss, reason = "LUT indices are at most 4095")]
+fn ln1p_lut() -> &'static [f32; LOG_LUT_LEN] {
+    static LUT: OnceLock<Box<[f32; LOG_LUT_LEN]>> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = Box::new([0.0_f32; LOG_LUT_LEN]);
+        for (i, slot) in table.iter_mut().enumerate() {
+            *slot = (i as f32).ln_1p();
+        }
+        table
+    })
+}
+
+#[inline]
+#[expect(clippy::cast_precision_loss, reason = "armies fit cleanly in f32")]
+fn logarithm_i32(number: i32) -> f32 {
+    let mag = number.unsigned_abs() as usize;
+    if mag < LOG_LUT_LEN {
+        let val = ln1p_lut()[mag];
+        if number < 0 { -val } else { val }
+    } else {
+        logarithm(number as f32)
+    }
+}
+
+#[inline]
+#[expect(clippy::cast_precision_loss, reason = "turns fit cleanly in f32")]
+fn logarithm_u32(number: u32) -> f32 {
+    let mag = number as usize;
+    if mag < LOG_LUT_LEN {
+        ln1p_lut()[mag]
+    } else {
+        (number as f32).ln_1p()
+    }
 }
 
 #[cfg(test)]

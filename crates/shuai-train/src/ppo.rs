@@ -24,7 +24,7 @@ use shuai_sim::prelude::*;
 use crate::bf16::Bf16;
 use crate::curriculum::{Tier, build_game};
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
-use crate::loss::{Lesson, Truth, logits, sigmoid, softmax};
+use crate::loss::{Lesson, Truth, sigmoid, softmax_in_place};
 use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::practice::tick_with_moves;
 use crate::save;
@@ -851,7 +851,8 @@ fn probabilities(mut logits: Vec<f32>, sharpness: f32) -> Vec<f32> {
     for logit in &mut logits {
         *logit *= sharpness;
     }
-    softmax(&logits)
+    softmax_in_place(&mut logits);
+    logits
 }
 
 /// Returns the critic's value and win estimates for the positions after a round.
@@ -942,6 +943,13 @@ fn explained(decisions: &[Decision]) -> f32 {
     1.0 - missed / f32::max(spread, 1e-9)
 }
 
+#[derive(Default)]
+struct GradeScratch {
+    lesson: Lesson,
+    chances: Vec<f32>,
+    logs: Vec<f32>,
+}
+
 fn grade(
     decisions: &[Decision],
     batch: &[usize],
@@ -956,60 +964,79 @@ fn grade(
         .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
         .zip(slopes.par_chunks_exact_mut(BOARD_OUTPUTS))
         .with_min_len(8)
-        .map_init(Lesson::default, |lesson, ((&index, outputs), slopes)| {
-            let decision = &decisions[index];
-            lesson.reset(outputs);
-            let raw = logits(lesson.answer(), &decision.actions);
-            let logit_span = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max)
-                - raw.iter().copied().fold(f32::INFINITY, f32::min);
-            let chances = probabilities(raw, settings.sharpness);
-            let mut policy_gradient_sq = 0.0;
-            let logs: Vec<f32> = chances.iter().map(|chance| chance.max(1e-9).ln()).collect();
-            let entropy = -(chances.iter().zip(&logs))
-                .map(|(chance, log)| chance * log)
-                .sum::<f32>();
-            let advantage = (decision.advantage - mean) / deviation;
-            let change = logs[decision.choice] - decision.chances[decision.choice].max(1e-9).ln();
-            let ratio = change.clamp(-10.0, 10.0).exp();
-            let cut = ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip);
-            let is_clipped = cut * advantage < ratio * advantage;
-            let pull = if is_clipped { 0.0 } else { advantage * ratio };
-            let mut kl = 0.0;
-            for (number, (&action, (&chance, &log))) in
-                (decision.actions.iter().zip(chances.iter().zip(&logs))).enumerate()
-            {
-                let before = decision.chances[number];
-                kl += before * (before.max(1e-9).ln() - log);
-                let is_choice = f32::from(u8::from(number == decision.choice));
-                let slope = if teaches_policy {
-                    pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
-                } else {
-                    chance - before
-                };
-                let scaled = settings.sharpness * slope;
-                policy_gradient_sq += scaled * scaled;
-                lesson.push_action(action.into(), scaled);
-            }
-            let value_error = lesson.learn_value(decision.value_target, settings.value);
-            let win_error = lesson.learn_win(decision.win_target, settings.win);
-            let found = lesson.learn_truth(&decision.truth, settings.truth);
-            lesson.finish(share, slopes);
-            let is_hidden = f32::from(u8::from(!decision.truth.is_known));
-            Score {
-                boards: 1.0,
-                policy_loss: -(ratio * advantage).min(cut * advantage),
-                kl,
-                clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
-                entropy,
-                uniform_entropy: (chances.len() as f32).ln(),
-                value_error,
-                win_error,
-                hidden: usize::from(!decision.truth.is_known),
-                logit_span,
-                policy_gradient_sq,
-                hidden_nll: -is_hidden * found.max(1e-9).ln(),
-            }
-        })
+        .map_init(
+            GradeScratch::default,
+            |scratch, ((&index, outputs), slopes)| {
+                let decision = &decisions[index];
+                let lesson = &mut scratch.lesson;
+                lesson.reset(outputs);
+                let answer = lesson.answer();
+                scratch.chances.clear();
+                let mut min_raw = f32::INFINITY;
+                let mut max_raw = f32::NEG_INFINITY;
+                for &action in &decision.actions {
+                    let value = answer.action(action.into());
+                    min_raw = min_raw.min(value);
+                    max_raw = max_raw.max(value);
+                    scratch.chances.push(value * settings.sharpness);
+                }
+                let logit_span = max_raw - min_raw;
+                softmax_in_place(&mut scratch.chances);
+                let mut policy_gradient_sq = 0.0;
+                scratch.logs.clear();
+                let mut entropy = 0.0;
+                for &chance in &scratch.chances {
+                    let log = chance.max(1e-9).ln();
+                    scratch.logs.push(log);
+                    entropy -= chance * log;
+                }
+                let advantage = (decision.advantage - mean) / deviation;
+                let change = scratch.logs[decision.choice]
+                    - decision.chances[decision.choice].max(1e-9).ln();
+                let ratio = change.clamp(-10.0, 10.0).exp();
+                let cut = ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip);
+                let is_clipped = cut * advantage < ratio * advantage;
+                let pull = if is_clipped { 0.0 } else { advantage * ratio };
+                let mut kl = 0.0;
+                for (number, (&action, (&chance, &log))) in (decision
+                    .actions
+                    .iter()
+                    .zip(scratch.chances.iter().zip(&scratch.logs)))
+                .enumerate()
+                {
+                    let before = decision.chances[number];
+                    kl += before * (before.max(1e-9).ln() - log);
+                    let is_choice = f32::from(u8::from(number == decision.choice));
+                    let slope = if teaches_policy {
+                        pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
+                    } else {
+                        chance - before
+                    };
+                    let scaled = settings.sharpness * slope;
+                    policy_gradient_sq += scaled * scaled;
+                    lesson.push_action(action.into(), scaled);
+                }
+                let value_error = lesson.learn_value(decision.value_target, settings.value);
+                let win_error = lesson.learn_win(decision.win_target, settings.win);
+                let found = lesson.learn_truth(&decision.truth, settings.truth);
+                lesson.finish(share, slopes);
+                let is_hidden = f32::from(u8::from(!decision.truth.is_known));
+                Score {
+                    boards: 1.0,
+                    policy_loss: -(ratio * advantage).min(cut * advantage),
+                    kl,
+                    clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
+                    entropy,
+                    uniform_entropy: (scratch.chances.len() as f32).ln(),
+                    value_error,
+                    win_error,
+                    hidden: usize::from(!decision.truth.is_known),
+                    logit_span,
+                    policy_gradient_sq,
+                    hidden_nll: -is_hidden * found.max(1e-9).ln(),
+                }
+            },
+        )
         .reduce(Score::default, Score::plus)
 }
 
@@ -1018,6 +1045,7 @@ const _: () = assert!(PASS <= u16::MAX as usize);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loss::logits;
 
     fn decision(value: f32, reward: f32, is_last: bool) -> Decision {
         Decision {

@@ -85,15 +85,26 @@ impl Lesson {
     /// on-board slots only, scaled by `weight`, avoiding wasted gradient on off-board `24x24` padding.
     /// Returns the chance that the old answer gave to the general's slot.
     pub fn learn_truth(&mut self, truth: &Truth, weight: f32) -> f32 {
-        let mut gen_logits = [f32::NEG_INFINITY; SLOTS];
+        let mut most = f32::NEG_INFINITY;
         for &slot in truth.valid_slots.iter() {
-            let idx = usize::from(slot);
-            gen_logits[idx] = self.answer().general(idx);
+            most = most.max(self.answer().general(usize::from(slot)));
         }
-        let chances = softmax(&gen_logits);
+        let mut chances = [0.0_f32; SLOTS];
+        let mut sum = 0.0_f32;
+        if most.is_finite() {
+            for &slot in truth.valid_slots.iter() {
+                let idx = usize::from(slot);
+                let prob = (self.answer().general(idx) - most).exp();
+                chances[idx] = prob;
+                sum += prob;
+            }
+        }
+        let inv_sum = if sum > 0.0 { 1.0 / sum } else { 0.0 };
         for &slot in truth.valid_slots.iter() {
             let idx = usize::from(slot);
-            let slope = chances[idx] - f32::from(u8::from(idx == truth.general));
+            let prob = chances[idx] * inv_sum;
+            chances[idx] = prob;
+            let slope = prob - f32::from(u8::from(idx == truth.general));
             self.slopes[Answer::general_output(idx)] = weight * GENERAL_WEIGHT * slope;
         }
         let share = weight * LAND_WEIGHT / 64.0;
@@ -125,18 +136,29 @@ pub fn sigmoid(logit: f32) -> f32 {
     1.0 / (1.0 + (-logit).exp())
 }
 
-pub fn softmax(logits: &[f32]) -> Vec<f32> {
+pub fn softmax_in_place(logits: &mut [f32]) {
     let most = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     if !most.is_finite() {
-        return vec![0.0; logits.len()];
+        logits.fill(0.0);
+        return;
     }
-    let mut chances: Vec<f32> = logits.iter().map(|logit| (logit - most).exp()).collect();
-    let sum: f32 = chances.iter().sum();
+    let mut sum = 0.0_f32;
+    for logit in logits.iter_mut() {
+        let p = (*logit - most).exp();
+        *logit = p;
+        sum += p;
+    }
     if sum > 0.0 {
-        for chance in &mut chances {
-            *chance /= sum;
+        let inv = 1.0 / sum;
+        for prob in logits.iter_mut() {
+            *prob *= inv;
         }
     }
+}
+
+pub fn softmax(logits: &[f32]) -> Vec<f32> {
+    let mut chances = logits.to_vec();
+    softmax_in_place(&mut chances);
     chances
 }
 

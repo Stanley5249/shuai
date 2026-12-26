@@ -1,10 +1,13 @@
 use fastrand::Rng;
 use shuai_sim::prelude::{Attack, Grid};
 
-use crate::{CELLS, PATCH, SIDE};
+use crate::{CELLS, CHANNELS, INPUTS, PATCH, SIDE};
 
 /// Fast-path token grid dimension along one side (`24 / 3 = 8`).
 pub const FAST_TOKEN_SIDE: usize = SIDE / PATCH;
+
+/// Sentinel for a missing neighbor in precomputed adjacency tables.
+const NO_TILE: u16 = u16::MAX;
 
 /// Where a map lies on the network's token grid, and how it is turned.
 ///
@@ -22,6 +25,14 @@ pub struct Frame {
     tiles: Vec<Option<usize>>,
     /// The board's direction for each side of a tile: above, below, left and right.
     turned: [usize; 4],
+    /// Precomputed frame-oriented neighbors (`NO_TILE` when off-board) for each tile.
+    around_tiles: Vec<[u16; 4]>,
+    /// Precomputed `(row, col)` for each tile.
+    coords: Vec<(u16, u16)>,
+    /// Precomputed normalized border distance `(min_edge / 12.0).min(1.0)` for each tile.
+    border_norm: Vec<f32>,
+    /// Precomputed feature offset `slot / CELLS * INPUTS + slot % CELLS * CHANNELS` for each tile.
+    cell_offsets: Vec<u32>,
 }
 
 impl Frame {
@@ -138,7 +149,7 @@ impl Frame {
             "the map fits on the token board"
         );
         let mut tiles = vec![None; token_rows * token_cols * CELLS];
-        let slots = (0..grid.size())
+        let slots: Vec<usize> = (0..grid.size())
             .map(|tile| {
                 let (mut row, mut column) = grid.position(tile);
                 if transposed {
@@ -162,6 +173,31 @@ impl Frame {
             let side = if transposed { side ^ 2 } else { side };
             side ^ usize::from(if side < 2 { upside_down } else { mirrored })
         });
+        let size = grid.size();
+        assert!(size < usize::from(NO_TILE), "map fits in u16 tile indices");
+        let mut around_tiles = Vec::with_capacity(size);
+        let mut coords = Vec::with_capacity(size);
+        let mut border_norm = Vec::with_capacity(size);
+        let mut cell_offsets = Vec::with_capacity(size);
+        for (tile, &slot) in slots.iter().enumerate() {
+            let (r, c) = grid.position(tile);
+            coords.push((
+                u16::try_from(r).expect("row fits in u16"),
+                u16::try_from(c).expect("column fits in u16"),
+            ));
+            let border_dist = r.min(grid.height - 1 - r).min(c).min(grid.width - 1 - c);
+            #[expect(clippy::cast_precision_loss, reason = "board dimensions are small")]
+            border_norm.push((border_dist as f32 / 12.0).min(1.0));
+            let offset = slot / CELLS * INPUTS + slot % CELLS * CHANNELS;
+            cell_offsets.push(u32::try_from(offset).expect("feature offset fits in u32"));
+            let mut around = [NO_TILE; 4];
+            for (side, next) in sides(grid, tile).enumerate() {
+                if let Some(next) = next {
+                    around[turned[side]] = u16::try_from(next).expect("tile fits in u16");
+                }
+            }
+            around_tiles.push(around);
+        }
         Self {
             grid,
             token_rows,
@@ -169,6 +205,10 @@ impl Frame {
             slots,
             tiles,
             turned,
+            around_tiles,
+            coords,
+            border_norm,
+            cell_offsets,
         }
     }
 
@@ -231,11 +271,32 @@ impl Frame {
 
     /// Returns the tiles next to a tile, by the board's direction.
     pub(crate) fn around(&self, tile: usize) -> [Option<usize>; 4] {
-        let mut around = [None; 4];
-        for (side, next) in sides(self.grid, tile).enumerate() {
-            around[self.turned[side]] = next;
-        }
-        around
+        self.around_tiles[tile].map(|next| (next != NO_TILE).then_some(usize::from(next)))
+    }
+
+    /// Returns precomputed frame-oriented neighbors (`u16::MAX` when off-board).
+    pub(crate) fn around_raw(&self, tile: usize) -> [u16; 4] {
+        self.around_tiles[tile]
+    }
+
+    /// Returns the Manhattan distance between two tiles without integer division.
+    #[inline]
+    pub(crate) fn distance(&self, first: usize, second: usize) -> usize {
+        let (r0, c0) = self.coords[first];
+        let (r1, c1) = self.coords[second];
+        usize::from(r0.abs_diff(r1) + c0.abs_diff(c1))
+    }
+
+    /// Returns precomputed `(border_dist as f32 / 12.0).min(1.0)` for `tile`.
+    #[inline]
+    pub(crate) fn border_norm(&self, tile: usize) -> f32 {
+        self.border_norm[tile]
+    }
+
+    /// Returns precomputed `slot / CELLS * INPUTS + slot % CELLS * CHANNELS` for `tile`.
+    #[inline]
+    pub(crate) fn cell_offset(&self, tile: usize) -> usize {
+        self.cell_offsets[tile] as usize
     }
 }
 
