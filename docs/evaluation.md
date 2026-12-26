@@ -86,6 +86,17 @@ The trainer writes Parquet with Zstd level 1. DuckDB reads completed rounds dire
 
 The trainer publishes each complete directory under `rounds/` by rename. `run.json` records settings and restart points. On resume, rounds after the restored checkpoint move to `superseded/`. A recording failure prints a warning and stops recording. Training and checkpointing continue independently. Check for missing round numbers before comparing results.
 
+### Diagnose a training update
+
+Run [diagnostics.sql](../crates/shuai-train/diagnostics.sql) after loading the views. The query counts measured updates and leaves missing fields null for older recordings. For gradients by matrix, use the [fixed CPU benchmark](experiments/2026-12-26-belief.md).
+
+| Metric | Meaning |
+| --- | --- |
+| `clipped_fraction` | Fraction of measured updates above the configured gradient limit |
+| `hidden_nll` | Mean negative log probability of the enemy general before the first sighting, with a probability floor of `1e-9` |
+| `logit_span` | Mean difference between the highest and lowest legal policy logits, including pass |
+| `policy_grad_rms` | Root mean square of the per-board policy logit gradient norm before batch scaling. Skipped policies contribute zero. |
+
 ### Match a training update to a TT flight
 
 With `SHUAI_RECORD` set, use `RUST_LOG=shuai_train=debug` for one log event per optimizer update. The run keeps its `run_id` across restarts. Each process gets a new `attempt_id` so repeating a round after a rollback does not reuse the same identifiers. Older rounds without these fields return null.

@@ -42,6 +42,11 @@ pub(super) struct Update {
     entropy: f32,
     win_mse: f32,
     general_probability: f32,
+    grad_clip: f32,
+    hidden_samples: usize,
+    hidden_nll_sum: f32,
+    policy_logit_span: f32,
+    policy_grad_rms: f32,
 }
 
 impl Update {
@@ -50,6 +55,7 @@ impl Update {
         optimizer_step: usize,
         learning_rate: f32,
         gradient_norm: f32,
+        grad_clip: f32,
         m: BatchMetrics,
     ) -> Self {
         let n = m.boards.max(1.0);
@@ -64,6 +70,11 @@ impl Update {
             entropy: m.entropy / n,
             win_mse: m.win_error / n,
             general_probability: m.general / n,
+            grad_clip,
+            hidden_samples: m.hidden_samples,
+            hidden_nll_sum: m.hidden_nll,
+            policy_logit_span: m.logit_span / n,
+            policy_grad_rms: (m.policy_gradient_sq / n).sqrt(),
         }
     }
 }
@@ -504,12 +515,21 @@ mod tests {
             1,
             0.001,
             0.3,
+            0.5,
             BatchMetrics {
+                hidden_samples: 1,
+                hidden_nll: 1.25,
+                policy_gradient_sq: 8.,
+                logit_span: 6.,
                 boards: 2.,
                 top1: 1.,
                 ..BatchMetrics::default()
             },
         );
+        assert_eq!(update.hidden_samples, 1);
+        assert_eq!(update.hidden_nll_sum.to_bits(), 1.25_f32.to_bits());
+        assert_eq!(update.policy_grad_rms.to_bits(), 2_f32.to_bits());
+        assert_eq!(update.policy_logit_span.to_bits(), 3_f32.to_bits());
         writer
             .publish(1, 0.5, 0.2, 0, &[update], vec![finished])
             .unwrap();

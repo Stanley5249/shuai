@@ -207,6 +207,7 @@ struct Sample {
     q_advs: Vec<(usize, f32)>,
     won: bool,
     target_win: f32,
+    general_hidden: bool,
     truth: Truth,
 }
 
@@ -280,6 +281,7 @@ impl EpisodeReader {
         #[expect(clippy::cast_possible_wrap, reason = "turn counts are below 2000")]
         let discount = gamma.powi(turns_left as i32);
         let target_win = 0.5 + 0.5 * discount * if won { 1.0 } else { -1.0 };
+        let general_hidden = self.seat.observer.enemy_home().is_none();
         let truth = self.seat.truth(
             &self.game,
             self.episode.setup.generals[1 - self.seat.player],
@@ -309,6 +311,7 @@ impl EpisodeReader {
             q_advs,
             won,
             target_win,
+            general_hidden,
             truth,
         })
     }
@@ -403,6 +406,10 @@ struct BatchMetrics {
     entropy: f32,
     win_error: f32,
     general: f32,
+    hidden_samples: usize,
+    hidden_nll: f32,
+    logit_span: f32,
+    policy_gradient_sq: f32,
 }
 
 impl BatchMetrics {
@@ -414,6 +421,10 @@ impl BatchMetrics {
             entropy: self.entropy + other.entropy,
             win_error: self.win_error + other.win_error,
             general: self.general + other.general,
+            hidden_samples: self.hidden_samples + other.hidden_samples,
+            hidden_nll: self.hidden_nll + other.hidden_nll,
+            logit_span: self.logit_span + other.logit_span,
+            policy_gradient_sq: self.policy_gradient_sq + other.policy_gradient_sq,
         }
     }
 }
@@ -593,7 +604,12 @@ pub fn practice(
                         "optimizer update"
                     );
                     updates.push(recording::Update::new(
-                        round, opt_steps, rate, norm, metrics,
+                        round,
+                        opt_steps,
+                        rate,
+                        norm,
+                        hyperparams.grad_clip,
+                        metrics,
                     ));
                 }
                 batches += 1;
@@ -1179,6 +1195,7 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
                 0.0
             };
             let mut policy_loss = 0.0_f32;
+            let mut policy_gradient_sq = 0.0;
             if let Some(target_probs) = target_probs {
                 for ((&action, &target_p), ((&chance, &log), &logit)) in sample
                     .actions
@@ -1189,6 +1206,7 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
                     let slope = weight * (chance - target_p)
                         + ent_w * chance * (log + entropy)
                         + LOGIT_L2_WEIGHT * logit;
+                    policy_gradient_sq += slope * slope;
                     lesson.push_action(action.into(), slope);
                     if target_p > 0.0 {
                         policy_loss -= target_p * log;
@@ -1207,7 +1225,56 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
                 entropy,
                 win_error,
                 general,
+                hidden_samples: usize::from(sample.general_hidden),
+                hidden_nll: if sample.general_hidden {
+                    -general.max(1e-9).ln()
+                } else {
+                    0.0
+                },
+                logit_span: raw_logits.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+                    - raw_logits.iter().copied().fold(f32::INFINITY, f32::min),
+                policy_gradient_sq,
             }
         })
         .reduce(BatchMetrics::default, BatchMetrics::plus)
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+
+    #[test]
+    fn only_unseen_generals_contribute_to_hidden_loss() {
+        let sample = |general_hidden| {
+            Some(Sample {
+                actions: vec![0, u16::try_from(PASS).unwrap()],
+                choice: 0,
+                has_search: false,
+                q_advs: vec![],
+                won: true,
+                target_win: 0.9,
+                truth: Truth {
+                    general: 0,
+                    valid_slots: vec![0, 1],
+                    land: vec![0],
+                    enemy_army_patch: [0.; shuai_net::TOKENS],
+                },
+                general_hidden,
+            })
+        };
+        let mut outputs = vec![Bf16::default(); 2 * BOARD_OUTPUTS];
+        outputs[Answer::action_output(0)] = 2.0.into();
+        let mut slopes = vec![Bf16::default(); outputs.len()];
+        let metrics = grade(
+            &[sample(true), sample(false)],
+            Batch {
+                outputs: &outputs,
+                slopes: &mut slopes,
+            },
+        );
+        assert_eq!(metrics.hidden_samples, 1);
+        assert!((metrics.hidden_nll - std::f32::consts::LN_2).abs() < 1e-6);
+        assert!((metrics.logit_span - 2.).abs() < 1e-6);
+        assert!(metrics.policy_gradient_sq > 0.);
+    }
 }

@@ -11,7 +11,10 @@ CREATE OR REPLACE TEMP VIEW rounds AS
     UNION ALL BY NAME SELECT NULL::VARCHAR AS run_id, NULL::UBIGINT AS attempt_id WHERE false;
 CREATE OR REPLACE TEMP VIEW updates AS
     SELECT u.*, r.run_id, r.attempt_id
-    FROM records('updates') u JOIN rounds r USING (run, round_id);
+    FROM records('updates', true) u JOIN rounds r USING (run, round_id)
+    UNION ALL BY NAME SELECT NULL::FLOAT AS grad_clip, NULL::BIGINT AS hidden_samples,
+        NULL::FLOAT AS hidden_nll_sum, NULL::FLOAT AS policy_logit_span,
+        NULL::FLOAT AS policy_grad_rms WHERE false;
 CREATE OR REPLACE TEMP VIEW games AS
     SELECT *, winner IS NULL AS truncated FROM records('games');
 CREATE OR REPLACE TEMP VIEW players AS FROM records('players');
