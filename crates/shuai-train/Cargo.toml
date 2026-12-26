@@ -10,14 +10,14 @@ publish = false
 [dependencies]
 fastrand.workspace = true
 memmap2.workspace = true
+parquet.workspace = true
+parquet_derive.workspace = true
 rayon.workspace = true
 safetensors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shuai-net.workspace = true
 shuai-sim.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

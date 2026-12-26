@@ -26,6 +26,7 @@ use crate::save;
 use crate::seat::{Seat, encode_observer};
 
 mod checkpoint;
+mod recording;
 
 const MIN_EPISODES: usize = 16;
 const TABLES: usize = BOARDS / 2;
@@ -311,8 +312,8 @@ fn replay_to(
     (game, seat, step)
 }
 
-#[derive(Clone, Copy)]
 struct Finished {
+    record: Option<Box<recording::GameRecord>>,
     tier: Tier,
     decisive: bool,
     turns: u32,
@@ -410,6 +411,14 @@ pub fn practice(
     let started = Instant::now();
     let mut last_exam = Instant::now();
 
+    let mut recorder = recording::Recorder::start(
+        budget,
+        start_round,
+        run_seed,
+        shape,
+        sp_candidates,
+        native_opt,
+    );
     let search_weights = first.search_weights().cloned();
     for round in start_round.. {
         let done = match budget {
@@ -423,6 +432,7 @@ pub fn practice(
         let round_start = Instant::now();
         let mut profile = RoundProfile::from_env();
         let mut finished = Vec::new();
+        let mut updates = Vec::new();
         for _ in 0..TURNS {
             play_turn(
                 &mut device,
@@ -431,6 +441,7 @@ pub fn practice(
                 sp_candidates,
                 search_weights.as_ref(),
                 &mut buffer,
+                recorder.is_some(),
                 &mut finished,
                 &mut profile,
             )?;
@@ -459,20 +470,22 @@ pub fn practice(
                 let batch = device.learn()?;
                 let learn_ns = RoundProfile::elapsed_ns(learn_t0);
                 let grade_t0 = profile.now();
-                sum = sum.plus(grade(&samples, batch));
+                let metrics = grade(&samples, batch);
+                sum = sum.plus(metrics);
                 let grade_ns = RoundProfile::elapsed_ns(grade_t0);
                 let step_t0 = profile.now();
                 opt_steps += 1;
                 let warmup = (opt_steps as f32 / WARMUP_STEPS).min(1.0);
                 let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * done.min(1.0)).cos());
                 let rate = PEAK_RATE * warmup * fall;
-                if let Some(optimizer) = &mut optimizer {
+                let norm = if let Some(optimizer) = &mut optimizer {
                     let gradient = device.backward()?;
-                    optimizer.step(gradient, rate, MOST_GRADIENT);
+                    let norm = optimizer.step(gradient, rate, MOST_GRADIENT);
                     device.load(&optimizer.weights)?;
+                    norm
                 } else {
-                    device.step(rate, MOST_GRADIENT, AVERAGE_KEEP)?;
-                }
+                    device.step(rate, MOST_GRADIENT, AVERAGE_KEEP)?
+                };
                 let step_ns = RoundProfile::elapsed_ns(step_t0);
                 profile.record_batch(
                     RoundProfile::elapsed_ns(batch_t0),
@@ -481,6 +494,11 @@ pub fn practice(
                     grade_ns,
                     step_ns,
                 );
+                if recorder.is_some() {
+                    updates.push(recording::Update::new(
+                        round, opt_steps, rate, norm, metrics,
+                    ));
+                }
                 batches += 1;
             }
         }
@@ -502,6 +520,18 @@ pub fn practice(
             sum.win_error / denom,
             100.0 * sum.general / denom,
         );
+        if let Some(writer) = &recorder {
+            let started = Instant::now();
+            let learned = round_start.elapsed().as_secs_f32() - played;
+            if let Err(error) =
+                writer.publish(round, played, learned, buffer.len(), &updates, finished)
+            {
+                eprintln!("recording stopped at round {round}: {error}");
+                recorder = None;
+            } else {
+                eprintln!("recorded round {round} in {:?}", started.elapsed());
+            }
+        }
         if round % SAVE == 0 || done >= 1.0 {
             let average = if let Some(optimizer) = &optimizer {
                 optimizer.average.clone()
@@ -605,6 +635,7 @@ fn play_turn(
     sp_candidates: usize,
     _search_weights: Option<&SearchWeights>,
     buffer: &mut VecDeque<Arc<Episode>>,
+    recording: bool,
     finished: &mut Vec<Finished>,
     profile: &mut RoundProfile,
 ) -> Result<(), Box<dyn Error>> {
@@ -745,6 +776,7 @@ fn play_turn(
             }
             timing.tick_update_ns += RoundProfile::elapsed_ns(tick_t0);
             let summary = Finished {
+                record: recording.then(|| Box::new(recording::GameRecord::capture(table))),
                 tier: table.tier,
                 decisive: winner.is_some(),
                 turns: table.game.turn(),

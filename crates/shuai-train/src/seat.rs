@@ -12,6 +12,8 @@ use crate::loss::Truth;
 pub struct Seat {
     pub player: usize,
     pub observer: Observer,
+    pub first_contact: Option<u32>,
+    pub first_sighting: Option<u32>,
 }
 
 impl Seat {
@@ -20,11 +22,33 @@ impl Seat {
         let view = game.view(player, false);
         let frame = Frame::random(view.grid, rng);
         let observer = Observer::new(&view, frame).expect("a player sees the own general");
-        Self { player, observer }
+        let mut seat = Self {
+            player,
+            observer,
+            first_contact: None,
+            first_sighting: None,
+        };
+        seat.observe(&view);
+        seat
     }
 
     pub fn update(&mut self, game: &Game) {
-        self.observer.update(&game.view(self.player, false));
+        let view = game.view(self.player, false);
+        self.observer.update(&view);
+        self.observe(&view);
+    }
+
+    fn observe(&mut self, view: &View) {
+        if self.first_contact.is_none()
+            && view
+                .terrain
+                .contains(&Terrain::Player(u8::from(self.player == 0)))
+        {
+            self.first_contact = Some(view.turn);
+        }
+        if self.first_sighting.is_none() && self.observer.enemy_home().is_some() {
+            self.first_sighting = Some(view.turn);
+        }
     }
 
     pub fn encode(&self, inputs: &mut [Bf16]) {

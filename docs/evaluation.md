@@ -25,6 +25,47 @@ Each round advances 512 games by 128 ticks. Search guides move selection. The cu
 
 Full training maps use seeds above the 32-bit range. Only the trainer may use hidden state for labels. Keep decisions limited to the player's view and memory.
 
+### Inspect self-play
+
+Use a fresh directory per run outside the repository. Recording is optional. Keep the same directory and total round count when you resume.
+
+```sh
+out=$(mktemp -d)
+export SHUAI_RECORD="$out" SHUAI_CHECKPOINT="$out/state.safetensors" SHUAI_SNAPSHOTS="$out/checkpoints"
+cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 60
+```
+
+After the first round, run this from the repository root in another shell. Set `SHUAI_RECORD` there to the same directory. A glob such as `/path/to/runs/*` compares runs. Keep `run` in cross-run joins.
+
+```sh
+uv run --no-project --with duckdb python - <<'PY'
+import os
+from pathlib import Path
+import duckdb
+
+db = duckdb.connect()
+db.execute("SET VARIABLE runs = ?", [os.environ["SHUAI_RECORD"]])
+db.execute(Path("crates/shuai-train/recording.sql").read_text())
+db.sql("FROM outcomes ORDER BY round_id DESC LIMIT 12").show()
+db.sql("""
+    SELECT run, tier, truncated, count(*) AS seats,
+           countif(first_contact_tick IS NULL) AS never_saw_enemy,
+           countif(first_sighting_tick IS NULL) AS never_saw_general,
+           countif(first_general_attack_tick IS NOT NULL) AS attacked_general
+    FROM player_games GROUP BY ALL
+""").show()
+db.sql("SELECT replay, end_tick FROM games WHERE sampled ORDER BY round_id DESC LIMIT 5").show()
+PY
+```
+
+Open a sampled `.gior` in the Lab. Replays contain executed moves. Use `end_tick` for trailing waits in a timeout. About one game in 32 also has `decisions` for both players. A null source means pass. Search advantages are signed integers in units of 1/127. They are null when the trainer stored no search target.
+
+- `rounds` counts per-round simulator ticks across all tables, excluding warmup and search. Each tick gives both players a decision. Two ticks advance the displayed turn by one. `round_id` on a game marks the round it ended.
+- `updates` records optimizer steps, pre-clip gradient norms and batch means. `general_probability` is the mean probability assigned to the true location.
+- `games` includes timeouts with a null winner. `player_games` records the first observed enemy tile, first observed enemy general and first executed attack on that general. Attack and final score data come from the simulator after play.
+
+The trainer publishes each complete directory under `rounds/` by rename. `run.json` records settings and restart points. On resume, rounds after the restored checkpoint move to `superseded/`. A recording failure prints a warning and stops recording. Training and checkpointing continue independently. Check for missing round numbers before comparing results.
+
 ### Continuing training
 
 For a fixed round budget, use the native TT optimizer and keep the checkpoint separate from the inference export. To continue an interrupted run, reuse the original seed and **total** round count, including completed rounds.
