@@ -109,7 +109,17 @@ const search = {
 await mkdir(folder);
 await Bun.write(
   join(folder, "run.json"),
-  JSON.stringify({ files, hashes, policy, backend, searcher, search, seed, pairs, timing: LIVE_TIMING }),
+  JSON.stringify({
+    files,
+    hashes,
+    policy,
+    backend,
+    searcher,
+    search,
+    seed,
+    pairs,
+    timing: LIVE_TIMING,
+  }),
 );
 for (let i = 0; i < pairs; i++) {
   for (const seat of [0, 1]) {
