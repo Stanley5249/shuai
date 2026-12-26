@@ -29,6 +29,7 @@ class MeshContext:
         *,
         trace_region_size: int = 256_000_000,
         l1_small_size: int = 0,
+        queues: int = 1,
         device_ids: Sequence[int] | None = None,
     ) -> None:
         self.chips = chips
@@ -39,6 +40,7 @@ class MeshContext:
             kwargs: dict[str, Any] = {
                 "trace_region_size": trace_region_size,
                 "l1_small_size": l1_small_size,
+                "num_command_queues": queues,
             }
             if device_ids is not None:
                 kwargs["physical_device_ids"] = list(device_ids)

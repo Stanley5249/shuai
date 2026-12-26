@@ -247,7 +247,7 @@ def test_l1_layout_matches_the_reference_and_replays(mesh: ttnn.MeshDevice):
         tape: list[object] = []
         answer = ttnn.to_memory_config(model.answer(model.tiles(x)), DRAM)
         out = ttnn.to_memory_config(model.forward(model.tiles(x), tape), DRAM)
-        grads = model.backward(tape, model.tiles(g), x)
+        grads = model.backward(tape, model.tiles(g), lambda: model.tiles(x))
         return answer, out, model.reduce_and_norm(grads)[0]
 
     def read(tensors: list[ttnn.Tensor]) -> list[torch.Tensor]:

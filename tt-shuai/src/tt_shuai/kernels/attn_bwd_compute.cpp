@@ -75,11 +75,11 @@ void kernel_main() {
         cb_reserve_back(cb_tmp, 2 * units);
         reconfig_data_format(cb_dp, cb_p);
         pack_reconfig_data_format(cb_tmp);
-        binary_tiles_init<true, EltwiseBinaryType::ELWMUL>(cb_dp, cb_p, true);
+        exact_mul_init<BroadcastType::NONE>(cb_dp, cb_p, true);
         for (uint32_t u = 0; u < units; ++u) {
             tile_regs_acquire();
             for (uint32_t i = 0; i < 4; ++i) {
-                mul_tiles(cb_dp, cb_p, 4 * u + i, 4 * u + i, i / 2);
+                exact_mul<BroadcastType::NONE>(cb_dp, cb_p, 4 * u + i, 4 * u + i, i / 2);
             }
             pack_tiles<2>(cb_tmp);
         }
@@ -120,11 +120,11 @@ void kernel_main() {
         cb_reserve_back(cb_ds, 4 * units);
         reconfig_data_format(cb_diff, cb_ps);
         pack_reconfig_data_format(cb_ds);
-        binary_tiles_init<true, EltwiseBinaryType::ELWMUL>(cb_diff, cb_ps, false);
+        exact_mul_init<BroadcastType::NONE>(cb_diff, cb_ps, false);
         for (uint32_t u = 0; u < units; ++u) {
             tile_regs_acquire();
             for (uint32_t i = 0; i < 4; ++i) {
-                mul_tiles(cb_diff, cb_ps, 4 * u + i, 4 * u + i, i);
+                exact_mul<BroadcastType::NONE>(cb_diff, cb_ps, 4 * u + i, 4 * u + i, i);
             }
             pack_tiles<4>(cb_ds);
         }

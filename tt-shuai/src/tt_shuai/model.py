@@ -1,5 +1,6 @@
 """TT-native Shuai transformer with on-device multi-chip reduction, clipping, AdamW, and EMA."""
 
+from collections.abc import Callable
 import math
 from pathlib import Path
 from typing import Any
@@ -458,15 +459,18 @@ class ShuaiModel:
         return outer_product(x, grad, out_dtype=BF16)
 
     def backward(
-        self, tape: list[Any], grad: ttnn.Tensor, inputs: ttnn.Tensor | None = None
+        self,
+        tape: list[Any],
+        grad: ttnn.Tensor,
+        load_inputs: Callable[[], ttnn.Tensor] | None = None,
     ) -> dict[str, ttnn.Tensor]:
         """Returns local per-chip gradients `{name: [1, 1, rows, cols]}`.
 
-        A sharded `grad` needs the row-major `inputs` again and is freed.
+        A sharded `grad` is freed and needs `load_inputs`, because L1 cannot keep the inputs.
         """
         if grad.is_sharded():
-            assert inputs is not None
-            return self._backward_l1(tape, grad, inputs)
+            assert load_inputs is not None
+            return self._backward_l1(tape, grad, load_inputs)
         width, heads = self.shape.width, self.shape.heads
         rows = int(grad.shape[2])
         boards = rows // TOKENS
@@ -504,7 +508,10 @@ class ShuaiModel:
         return grads
 
     def _backward_l1(
-        self, tape: list[Any], grad: ttnn.Tensor, inputs: ttnn.Tensor
+        self,
+        tape: list[Any],
+        grad: ttnn.Tensor,
+        load_inputs: Callable[[], ttnn.Tensor],
     ) -> dict[str, ttnn.Tensor]:
         width, heads = self.shape.width, self.shape.heads
         rows = int(grad.shape[2])
@@ -562,7 +569,7 @@ class ShuaiModel:
                     back = learn(f"{layer}.attend", normal, mixed)
                     free(mixed)
                     g = normalize(normal, load(scale), back, g)
-            tiles = self.tiles(inputs)
+            tiles = load_inputs()
             grads["embed"] = self.outer(tiles, g)
             free(tiles)
             by_board = ttnn.reshape(
@@ -575,19 +582,24 @@ class ShuaiModel:
         return grads
 
     def reduce_and_norm(
-        self, grads: dict[str, ttnn.Tensor]
+        self, *halves: dict[str, ttnn.Tensor]
     ) -> tuple[list[ttnn.Tensor], ttnn.Tensor]:
-        """Stacks grads by width, sums across chips via `all_gather_async`, and computes L2 norm^2."""
+        """Stacks grads by width, adds the parts of a batch, sums across chips via `all_gather_async`, and computes L2 norm^2."""
         stacked_reduced: list[ttnn.Tensor] = []
         norm_sq: ttnn.Tensor | None = None
         with flight_scope("reduce_and_norm"):
             for group in self.layout.groups:
-                parts = [grads[name] for name in group.names]
-                stacked = (
-                    parts[0]
-                    if len(parts) == 1
-                    else ttnn.concat(parts, dim=2, memory_config=DRAM)
-                )
+                stacks = []
+                for grads in halves:
+                    parts = [grads[name] for name in group.names]
+                    stacks.append(
+                        parts[0]
+                        if len(parts) == 1
+                        else ttnn.concat(parts, dim=2, memory_config=DRAM)
+                    )
+                stacked = stacks[0]
+                for other in stacks[1:]:
+                    stacked = ttnn.add(stacked, other)
                 if self.chips > 1:
                     both = self.gather(stacked, dim=0)
                     reduced = ttnn.sum(

@@ -54,6 +54,28 @@ inline void scaled_exp_tile() {
 }  // namespace ckernel::sfpu
 #endif
 
+// Elementwise products at full fidelity. HiFi2 drops low bits of one factor, which shrinks them.
+template <BroadcastType kind>
+inline void exact_mul_init(uint32_t cb_a, uint32_t cb_b, bool adds) {
+    if constexpr (kind == BroadcastType::COL) {
+        mul_bcast_cols_init(cb_a, cb_b, adds);
+    } else {
+        binary_tiles_init<true, EltwiseBinaryType::ELWMUL>(cb_a, cb_b, adds);
+    }
+    MATH((llk_math_eltwise_binary_init<EltwiseBinaryType::ELWMUL, kind, MathFidelity::HiFi4>(cb_a, cb_b, adds)));
+}
+
+template <BroadcastType kind>
+inline void exact_mul(uint32_t cb_a, uint32_t cb_b, uint32_t a, uint32_t b, uint32_t to) {
+    MATH((llk_math_eltwise_binary<
+          EltwiseBinaryType::ELWMUL,
+          kind,
+          DST_ACCUM_MODE,
+          MathFidelity::HiFi4,
+          EltwiseBinaryReuseDestType::NONE>(cb_a, cb_b, to, true)));
+    UNPACK((llk_unpack_AB<kind>(cb_a, cb_b, a, b)));
+}
+
 template <uint32_t count>
 inline void pack_tiles(uint32_t cb) {
     tile_regs_commit();
@@ -164,11 +186,11 @@ inline void compute_softmax_64x64(
     cb_reserve_back(cb_p, 4 * units);
     reconfig_data_format(cb_e, cb_invz);
     pack_reconfig_data_format(cb_p);
-    mul_bcast_cols_init(cb_e, cb_invz);
+    exact_mul_init<BroadcastType::COL>(cb_e, cb_invz, false);
     for (uint32_t u = 0; u < units; ++u) {
         tile_regs_acquire();
         for (uint32_t i = 0; i < 4; ++i) {
-            mul_tiles_bcast_cols(cb_e, cb_invz, 4 * u + i, sums * u + i / 2, i);
+            exact_mul<BroadcastType::COL>(cb_e, cb_invz, 4 * u + i, sums * u + i / 2, i);
         }
         pack_tiles<4>(cb_p);
     }
@@ -178,7 +200,7 @@ inline void compute_softmax_64x64(
         for (uint32_t u = 0; u < units; ++u) {
             tile_regs_acquire();
             for (uint32_t i = 0; i < 4; ++i) {
-                mul_tiles_bcast_cols(cb_e, cb_invz, 4 * u + i, sums * u + 2 + i / 2, i);
+                exact_mul<BroadcastType::COL>(cb_e, cb_invz, 4 * u + i, sums * u + 2 + i / 2, i);
             }
             pack_tiles<4>(cb_ps);
         }
