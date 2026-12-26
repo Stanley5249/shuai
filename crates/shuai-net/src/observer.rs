@@ -286,6 +286,9 @@ impl Observer {
     ) {
         distances.clear();
         distances.resize(blocked.len(), FAR);
+        if frame.grid().width <= 32 && frame.grid().height < ROWS - 1 {
+            return fill_rows(frame.grid().width, blocked, from, distances);
+        }
         queue.clear();
         for tile in from {
             distances[tile] = 0;
@@ -840,6 +843,52 @@ impl Observer {
     }
 }
 
+/// Rows of the highest board that [`fill_rows`] takes, with an empty one on each side.
+const ROWS: usize = 64;
+
+/// Fills in the steps to the nearest source, for boards whose rows fit in 32 bits.
+///
+/// Each round moves the tiles that it just reached by one step, a whole row at a time.
+fn fill_rows(
+    width: usize,
+    blocked: &[bool],
+    from: impl Iterator<Item = usize>,
+    distances: &mut [u16],
+) {
+    let height = blocked.len() / width;
+    let (mut free, mut reached, mut next) = ([0_u32; ROWS], [0_u32; ROWS], [0_u32; ROWS]);
+    for (row, tiles) in free[1..].iter_mut().zip(blocked.chunks_exact(width)) {
+        for (column, &is_blocked) in tiles.iter().enumerate() {
+            *row |= u32::from(!is_blocked) << column;
+        }
+    }
+    for tile in from {
+        distances[tile] = 0;
+        let (row, bit) = (1 + tile / width, 1 << (tile % width));
+        reached[row] |= bit;
+        free[row] &= !bit;
+    }
+    for distance in 1.. {
+        let mut any = 0;
+        for row in 1..=height {
+            let here = reached[row];
+            let around = here << 1 | here >> 1 | reached[row - 1] | reached[row + 1];
+            let mut new = free[row] & around;
+            next[row] = new;
+            free[row] ^= new;
+            any |= new;
+            while new != 0 {
+                distances[(row - 1) * width + new.trailing_zeros() as usize] = distance;
+                new &= new - 1;
+            }
+        }
+        if any == 0 {
+            return;
+        }
+        std::mem::swap(&mut reached, &mut next);
+    }
+}
+
 /// Shrinks large numbers smoothly without clamping, preserving sign.
 fn logarithm(number: f32) -> f32 {
     number.abs().ln_1p().copysign(number)
@@ -891,6 +940,34 @@ mod tests {
     use crate::TOKENS;
 
     /// What a player reads must not depend on anything that the fog hides.
+    #[test]
+    fn rows_of_bits_give_the_same_distances_as_a_queue() {
+        let mut rng = fastrand::Rng::with_seed(5);
+        let mut below = |limit: usize| rng.u32(..u32::try_from(limit).unwrap()) as usize;
+        for case in 0..200 {
+            let (width, height) = (1 + below(32), 1 + below(40));
+            let grid = Grid { width, height };
+            let blocked: Vec<bool> = (0..grid.size()).map(|_| below(10) < 3).collect();
+            let sources: Vec<usize> = (0..case % 4).map(|_| below(grid.size())).collect();
+            let mut expected = vec![FAR; grid.size()];
+            let mut queue = VecDeque::from(sources.clone());
+            for &tile in &sources {
+                expected[tile] = 0;
+            }
+            while let Some(tile) = queue.pop_front() {
+                for next in 0..grid.size() {
+                    if grid.distance(tile, next) == 1 && !blocked[next] && expected[next] == FAR {
+                        expected[next] = expected[tile] + 1;
+                        queue.push_back(next);
+                    }
+                }
+            }
+            let mut actual = vec![FAR; grid.size()];
+            fill_rows(width, &blocked, sources.into_iter(), &mut actual);
+            assert_eq!(actual, expected);
+        }
+    }
+
     #[test]
     fn hidden_armies_do_not_change_what_a_player_reads() {
         let setup = random_map(&[1, 2], 3);
