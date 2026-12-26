@@ -24,3 +24,9 @@ inline void read_tiles(const Accessor& source, uint32_t cb, uint32_t page, uint3
         to += bytes;
     }
 }
+
+// Hands a buffer that already lies in this core's L1 to the compute kernel.
+inline void lend(uint32_t cb, uint32_t tiles) {
+    cb_reserve_back(cb, tiles);
+    cb_push_back(cb, tiles);
+}

@@ -7,7 +7,8 @@ void kernel_main() {
     constexpr uint32_t width = get_compile_time_arg_val(0);
     constexpr uint32_t block = get_compile_time_arg_val(1);
     constexpr bool has_residual = get_compile_time_arg_val(2);
-    constexpr auto normal_args = TensorAccessorArgs<3>();
+    constexpr bool in_l1 = get_compile_time_arg_val(3);
+    constexpr auto normal_args = TensorAccessorArgs<4>();
     constexpr auto grad_args = TensorAccessorArgs<normal_args.next_compile_time_args_offset()>();
     constexpr auto scale_args = TensorAccessorArgs<grad_args.next_compile_time_args_offset()>();
     constexpr auto res_args = TensorAccessorArgs<scale_args.next_compile_time_args_offset()>();
@@ -24,6 +25,15 @@ void kernel_main() {
     const auto res_acc = TensorAccessor(res_args, get_common_arg_val<uint32_t>(3), get_tile_size(cb_res));
 
     push_ones(cb_ones);
+    if constexpr (in_l1) {
+        lend(cb_normal, count * width);
+        lend(cb_grad, count * width);
+        lend(cb_inv_rms, count);
+        if constexpr (has_residual) {
+            lend(cb_res, count * width);
+        }
+        return;
+    }
 
     for (uint32_t row = start; row < start + count; ++row) {
         const uint32_t base = row * width;
