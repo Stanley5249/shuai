@@ -102,6 +102,48 @@ def forward_backward_reference(
     return outputs.detach(), grads
 
 
+def imagine_reference(
+    shape: Shape,
+    weights: torch.Tensor,
+    inputs: torch.Tensor,
+    moves: list[torch.Tensor],
+    slopes: list[torch.Tensor],
+) -> tuple[list[torch.Tensor], dict[str, torch.Tensor]]:
+    """FP32 version of `ShuaiModel.imagine` and its backward pass by autograd."""
+    matrices = {
+        name: tensor.float().clone().detach().requires_grad_(True)
+        for name, tensor in unflatten_weights(shape, weights).items()
+    }
+    head_dim = shape.width // shape.heads
+
+    def stack(x: torch.Tensor, layers: range) -> torch.Tensor:
+        for layer in layers:
+            qkv = rms_norm_ref(x) @ matrices[f"{layer}.attend"]
+            q, k, v = (
+                part.view(*part.shape[:2], shape.heads, head_dim).transpose(1, 2)
+                for part in qkv.chunk(3, dim=-1)
+            )
+            shares = (q @ k.mT / math.sqrt(head_dim)).softmax(dim=-1)
+            read = (shares @ v).transpose(1, 2).flatten(2)
+            x = x + read @ matrices[f"{layer}.join"]
+            active = torch.relu(rms_norm_ref(x) @ matrices[f"{layer}.widen"])
+            x = x + active @ matrices[f"{layer}.narrow"]
+        return rms_norm_ref(x)
+
+    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    latent = stack(x, range(shape.layers))
+    outs = [latent @ matrices["foresee"]]
+    for move in moves:
+        # Halves the gradient that goes back to the last position.
+        latent = 0.5 * latent + 0.5 * latent.detach()
+        x = move.float() @ matrices["act"] + latent
+        latent = stack(x, range(shape.layers, shape.layers + shape.dynamics))
+        outs += [latent @ matrices["answer"], latent @ matrices["foresee"]]
+    torch.autograd.backward(outs, [slope.float() for slope in slopes])
+    grads = {n: p.grad.detach().clone() for n, p in matrices.items() if p.grad is not None}
+    return [out.detach() for out in outs], grads
+
+
 @dataclasses.dataclass
 class OptimizerConfig:
     """Hyperparameters matching `crates/shuai-train/src/optimizer.rs`."""
@@ -173,6 +215,7 @@ class ReferenceOptimizer:
             "layers": str(self.shape.layers),
             "heads": str(self.shape.heads),
             "hidden": str(self.shape.hidden),
+            "dynamics": str(self.shape.dynamics),
             "steps": str(self.steps),
             "keep": repr(self.keep),
         }
@@ -193,6 +236,7 @@ class ReferenceOptimizer:
                 layers=int(meta["layers"]),
                 heads=int(meta["heads"]),
                 hidden=int(meta["hidden"]),
+                dynamics=int(meta.get("dynamics", 0)),
             )
             opt = cls(
                 shape,

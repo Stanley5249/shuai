@@ -20,14 +20,17 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
-    Answer, Network, OpeningPlan, OpeningStep, PASS, Strategy, Style, Thoughts, tactical_move,
+    Answer, HORIZONS, Moves, Network, OpeningPlan, OpeningStep, PASS, RESOURCES, Strategy, Style,
+    Thoughts, resources, tactical_move,
 };
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
 use crate::curriculum::{Tier, build_game};
-use crate::device::{BOARD_OUTPUTS, BOARDS, Batch, CHIPS, HALF, HALVES, Stream, chip_of};
-use crate::loss::{Lesson, Truth, sigmoid, softmax_in_place};
+use crate::device::{BOARD_OUTPUTS, BOARDS, Batch, CHIPS, Dreams, HALF, HALVES, Stream, chip_of};
+use crate::dream;
+use crate::library::{self, Record, Script};
+use crate::loss::{Economy, Lesson, Truth, sigmoid, softmax_in_place};
 use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::practice::tick_with_moves;
 use crate::save;
@@ -99,6 +102,27 @@ struct Settings {
     /// the policy's own moves.
     #[serde(default = "a_quarter")]
     imitated: f32,
+    /// The share of games that repeat a game of people from `SHUAI_HUMANS`.
+    #[serde(default)]
+    humans: f32,
+    /// The weight of predicting the economy, which only shapes what the trunk knows.
+    #[serde(default)]
+    economy: f32,
+    /// The boards of each batch that learn to imagine, and for how many ticks.
+    #[serde(default)]
+    dreams: usize,
+    #[serde(default)]
+    dream_steps: usize,
+    #[serde(default)]
+    dream_policy: f32,
+    #[serde(default)]
+    dream_other: f32,
+    #[serde(default)]
+    dream_win: f32,
+    #[serde(default)]
+    dream_board: f32,
+    #[serde(default)]
+    dream_economy: f32,
     /// Ends a short test after this round but keeps the schedule of the whole run.
     last_round: usize,
 }
@@ -135,6 +159,15 @@ impl Default for Settings {
             lesson: 0.0,
             imitate: 0.0,
             imitated: a_quarter(),
+            humans: 0.0,
+            economy: 0.0,
+            dreams: 0,
+            dream_steps: 5,
+            dream_policy: 0.1,
+            dream_other: 0.5,
+            dream_win: 2.0,
+            dream_board: 2.0,
+            dream_economy: 5.0,
             last_round: usize::MAX,
         }
     }
@@ -164,6 +197,24 @@ impl Settings {
         Ok(settings)
     }
 
+    fn dreams(&self) -> Option<Dreams> {
+        (self.dreams > 0).then_some(Dreams {
+            steps: self.dream_steps,
+            boards: self.dreams,
+        })
+    }
+
+    fn dream_weights(&self) -> dream::Weights {
+        dream::Weights {
+            policy: self.dream_policy,
+            other: self.dream_other,
+            win: self.dream_win,
+            board: self.dream_board,
+            economy: self.dream_economy,
+            blind: 0.5,
+        }
+    }
+
     /// Rewards a step between two potentials. A finished game has none, so that the sum over a
     /// game only depends on its start and shaping cannot change which play is best.
     fn shape(&self, before: f32, after: f32) -> f32 {
@@ -182,9 +233,29 @@ pub struct Start {
 
     pub seats: [Seat; 2],
     pub limit: u32,
+    /// The game of people that this one repeats.
+    script: Option<Script>,
 }
 
 impl Start {
+    /// Repeats a game of people from its first turn.
+    fn repeat(library: &[Arc<Record>], rng: &mut Rng) -> Self {
+        let script = Script::pick(library, rng);
+        let setup = script.setup().clone();
+        let game = Game::new(&setup).expect("the library plays its games");
+        Self {
+            seed: 0,
+            log: None,
+            tier: Tier::Full,
+            homes: [setup.generals[0], setup.generals[1]],
+            seats: [0, 1].map(|player| Seat::new(&game, player, rng)),
+            limit: script.turns(),
+            script: Some(script),
+            setup,
+            game,
+        }
+    }
+
     pub fn new(seed: u64, progress: f32, small_maps: f32) -> Self {
         let mut rng = Rng::with_seed(seed);
         let tier = pick_tier(progress, small_maps, &mut rng);
@@ -209,6 +280,7 @@ impl Start {
             homes,
             seats,
             limit,
+            script: None,
         }
     }
 
@@ -223,6 +295,7 @@ impl Start {
             homes: self.homes,
             seats: self.seats.clone(),
             limit: self.limit,
+            script: None,
         }
     }
 
@@ -297,9 +370,9 @@ struct Table {
 
 impl Table {
     fn new(planners: &Planners, settings: Settings, mut rng: Rng) -> Self {
-        let now = planners.take(&mut rng);
+        let now = planners.next(settings, &mut rng);
         Self {
-            strategies: pick_strategies(settings, &mut rng),
+            strategies: now.strategies(settings, &mut rng),
             potential: now.potential(),
             growth: Default::default(),
             now,
@@ -313,10 +386,19 @@ impl Table {
     }
 
     fn restart(&mut self, planners: &Planners, settings: Settings) {
-        self.now = planners.take(&mut self.rng);
+        self.now = planners.next(settings, &mut self.rng);
         self.potential = self.now.potential();
         self.growth = Default::default();
-        self.strategies = pick_strategies(settings, &mut self.rng);
+        self.strategies = self.now.strategies(settings, &mut self.rng);
+    }
+}
+
+impl Start {
+    fn strategies(&self, settings: Settings, rng: &mut Rng) -> [Option<Strategy>; 2] {
+        match self.script {
+            Some(_) => [None, None],
+            None => pick_strategies(settings, rng),
+        }
     }
 }
 
@@ -350,6 +432,7 @@ fn pick_style(rng: &mut Rng) -> Style {
 /// Planning takes longer than some rounds, so a table takes any game from the shelf instead of
 /// waiting. A game that comes twice still goes another way, because the policy samples.
 struct Planners {
+    library: Vec<Arc<Record>>,
     shelf: Arc<Shelf>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -362,7 +445,7 @@ struct Shelf {
 }
 
 impl Planners {
-    fn start(progress: f32, small_maps: f32, rng: &mut Rng) -> Self {
+    fn start(library: Vec<Arc<Record>>, progress: f32, small_maps: f32, rng: &mut Rng) -> Self {
         let seeds: Vec<u64> = (0..TABLES).map(|_| rng.u64(..)).collect();
         let starts = (seeds.into_par_iter())
             .map(|seed| Arc::new(Start::new(seed, progress, small_maps)))
@@ -381,7 +464,19 @@ impl Planners {
                 })
             })
             .collect();
-        Self { shelf, threads }
+        Self {
+            library,
+            shelf,
+            threads,
+        }
+    }
+
+    fn next(&self, settings: Settings, rng: &mut Rng) -> Start {
+        if !self.library.is_empty() && rng.f32() < settings.humans {
+            Start::repeat(&self.library, rng)
+        } else {
+            self.take(rng)
+        }
     }
 
     fn take(&self, rng: &mut Rng) -> Start {
@@ -425,7 +520,7 @@ impl Drop for Planners {
 
 /// Who made a decision, which tells what it can teach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
+pub enum Source {
     Policy,
     /// The hand-written strategy, whose move the policy imitates.
     Teacher,
@@ -434,21 +529,47 @@ enum Source {
 }
 
 /// One decision, with what the critic thought of it.
-struct Decision {
-    actions: Vec<u16>,
-    choice: usize,
+pub struct Decision {
+    pub actions: Vec<u16>,
+    pub choice: usize,
     /// The chance of each action when it was played.
-    chances: Vec<f32>,
-    truth: Truth,
+    pub chances: Vec<f32>,
+    pub truth: Truth,
+    turn: u32,
+    /// The moves of both players on the seat's board, even if they did not come from the policy.
+    own_action: usize,
+    pub other_action: Option<usize>,
+    /// The slot and scaled army of each owned tile. The opponent's are negative.
+    pub board: Vec<(u16, f32)>,
+    /// The resources before the tick, and what the network expected of their future.
+    pub economy: [f32; RESOURCES],
+    expected: Economy,
+    pub economy_target: Economy,
     value: f32,
     win: f32,
     /// The shaped reward of the tick and the reward of its result.
     rewards: [f32; 2],
-    is_last: bool,
-    source: Source,
+    pub is_last: bool,
+    pub source: Source,
     advantage: f32,
-    value_target: f32,
-    win_target: f32,
+    pub value_target: f32,
+    pub win_target: f32,
+}
+
+impl Decision {
+    /// Returns what both players did, or only the own move for a dream that is `blind`.
+    pub fn moves(&self, blind: bool) -> Moves {
+        Moves {
+            own: self.own_action,
+            other: self.other_action.filter(|_| !blind),
+            turn: self.turn,
+        }
+    }
+
+    /// Returns the chance of having won after the last tick of a game, if somebody did.
+    pub fn result(&self) -> Option<f32> {
+        (self.rewards[1] != 0.0).then_some((self.rewards[1] + 1.0) / 2.0)
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -516,6 +637,9 @@ struct Score {
     uniform_entropy: f32,
     value_error: f32,
     win_error: f32,
+    /// The error of the predicted economy over each horizon, and of expecting no change.
+    economy_error: [f32; HORIZONS.len()],
+    still_error: [f32; HORIZONS.len()],
     hidden: usize,
     logit_span: f32,
     policy_gradient_sq: f32,
@@ -535,6 +659,8 @@ impl Score {
             uniform_entropy: self.uniform_entropy + other.uniform_entropy,
             value_error: self.value_error + other.value_error,
             win_error: self.win_error + other.win_error,
+            economy_error: std::array::from_fn(|i| self.economy_error[i] + other.economy_error[i]),
+            still_error: std::array::from_fn(|i| self.still_error[i] + other.still_error[i]),
             hidden: self.hidden + other.hidden,
             logit_span: self.logit_span + other.logit_span,
             policy_gradient_sq: self.policy_gradient_sq + other.policy_gradient_sq,
@@ -549,7 +675,7 @@ struct Progress {
     rounds: usize,
     round: usize,
     updates: usize,
-    shape: [usize; 4],
+    shape: [usize; 5],
     settings: Settings,
 }
 
@@ -683,12 +809,24 @@ pub fn train(
         rounds: rounds.get(),
         round: 0,
         updates: 0,
-        shape: [shape.width, shape.layers, shape.heads, shape.hidden],
+        shape: [
+            shape.width,
+            shape.layers,
+            shape.heads,
+            shape.hidden,
+            shape.dynamics,
+        ],
         settings,
     };
     let cores = Cores::split(SPARE_CORES);
     cores.leave_team();
-    let mut stream = Stream::start(python, shape, first.weights(), settings.ticks)?;
+    let mut stream = Stream::start(
+        python,
+        shape,
+        first.weights(),
+        settings.ticks,
+        settings.dreams(),
+    )?;
     if let Some(path) = &resume {
         let saved: Progress = serde_json::from_slice(&fs::read(schedule_path(path))?)?;
         if saved.shape != state.shape || saved.rounds != state.rounds || saved.seed != state.seed {
@@ -721,7 +859,11 @@ pub fn train(
     }
 
     let begin = state.round as f32 / state.rounds as f32;
-    let planners = Planners::start(begin, settings.small_maps, &mut rng);
+    let library = match path("SHUAI_HUMANS") {
+        Some(folder) if settings.humans > 0.0 => library::read(&folder)?,
+        _ => Vec::new(),
+    };
+    let planners = Planners::start(library, begin, settings.small_maps, &mut rng);
     let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
     let mut tables: Vec<Table> = (rngs.into_par_iter())
         .map(|rng| Table::new(&planners, settings, rng))
@@ -783,12 +925,18 @@ pub fn train(
         };
         let mut pools = training_pools(&decisions, mean, deviation, settings.keep_percent);
         let mut total = Score::default();
+        let mut dreamt = vec![dream::Score::default(); settings.dream_steps + 1];
         let mut norms = 0.0;
         let mut first_kl = None;
         let before = state.updates;
         for epoch in 1..=settings.epochs {
             let order = batches_of(&mut pools, &mut rng);
             stream.set_order(&order);
+            if let Some(room) = stream.dream_plan() {
+                let batches = order.len() / BOARDS;
+                let blind = settings.dream_weights().blind;
+                dream::plan(&mut team, &decisions, batches, blind, &mut rng, room);
+            }
             let batches_in_order = order.as_chunks::<BOARDS>().0;
             for (index, batch) in batches_in_order.iter().enumerate() {
                 if index == 0 {
@@ -805,6 +953,24 @@ pub fn train(
                     part =
                         part.plus(grader.grade(&mut team, &decisions, wanted, stream.batch(half)));
                     stream.backward(half)?;
+                    grading += clock.elapsed();
+                }
+                if settings.dreams > 0 {
+                    let clock = Instant::now();
+                    stream.wait()?;
+                    waited += clock.elapsed();
+                    let clock = Instant::now();
+                    if let Some((starts, Batch { outputs, slopes })) = stream.dream(index) {
+                        let how = (settings.dream_weights(), settings.sharpness);
+                        let steps = settings.dream_steps;
+                        let scores = dream::grade(
+                            &mut team, &decisions, starts, steps, how, outputs, slopes,
+                        );
+                        for (sum, one) in dreamt.iter_mut().zip(scores) {
+                            *sum = sum.plus(one);
+                        }
+                    }
+                    stream.backward(HALVES)?;
                     grading += clock.elapsed();
                 }
                 total = total.plus(part);
@@ -902,6 +1068,9 @@ pub fn train(
             "uniform_entropy": mean_of(total.uniform_entropy),
             "value_mse": mean_of(total.value_error),
             "win_mse": mean_of(total.win_error),
+            "economy_mse": total.economy_error.map(mean_of),
+            "still_economy_mse": total.still_error.map(mean_of),
+            "dream": dreamt.iter().map(|one| one.show()).collect::<Vec<_>>(),
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
             "advantage_deviation": deviation,
             "value_explained": value_explained,
@@ -960,7 +1129,7 @@ fn schedule_path(checkpoint: &Path) -> PathBuf {
     checkpoint.with_extension("schedule.json")
 }
 
-type Played = (Vec<Vec<Decision>>, Vec<[f32; 2]>);
+type Played = (Vec<Vec<Decision>>, Vec<([f32; 2], Economy)>);
 
 /// Plays `ticks` ticks of all games.
 ///
@@ -1037,10 +1206,13 @@ fn play(
                 .0
                 .iter()
                 .map(|outputs| {
-                    [
-                        mean_output(outputs, Answer::value_outputs()),
-                        2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
-                    ]
+                    (
+                        [
+                            mean_output(outputs, Answer::value_outputs()),
+                            2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
+                        ],
+                        read_economy(outputs),
+                    )
                 }),
         );
     }
@@ -1109,6 +1281,8 @@ fn play_table(
         now.log = Some(GameLog::new(now.tier, now.seed, now.game.turn()));
     }
     let mut chosen = [None; 2];
+    let script = now.script.as_mut().map(|script| script.moves(&now.game));
+    let (lands, armies) = count_resources(&now.game);
     let mut decisions = [0, 1].map(|player| {
         let seat = &now.seats[player];
         let outputs = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
@@ -1140,6 +1314,20 @@ fn play_table(
                 source = Source::Teacher;
             }
         }
+        if let Some(moves) = script {
+            chosen[player] = moves[player];
+            let code =
+                chosen[player].map_or(Some(PASS), |attack| seat.observer.frame().action(attack));
+            let place = (actions.iter()).position(|&one| Some(usize::from(one)) == code);
+            source = Source::Rival;
+            if let Some(place) = place
+                && settings.imitate > 0.0
+                && (chosen[player].is_some() || Script::waits(&now.game))
+            {
+                choice = place;
+                source = Source::Teacher;
+            }
+        }
         if let Some(log) = &mut now.log {
             log.choose(now.game.turn(), player, chosen[player], actions.len());
         }
@@ -1147,6 +1335,16 @@ fn play_table(
             chances,
             choice,
             truth: seat.truth(&now.game, now.homes[1 - player]),
+            turn: now.game.turn(),
+            own_action: PASS,
+            other_action: None,
+            board: seat.board(&now.game),
+            economy: resources(
+                [lands[player], lands[1 - player]],
+                [armies[player], armies[1 - player]],
+            ),
+            expected: read_economy(outputs),
+            economy_target: Economy::default(),
             value: mean_output(outputs, Answer::value_outputs()),
             win: 2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
             rewards: [0.0; 2],
@@ -1158,11 +1356,22 @@ fn play_table(
             actions,
         }
     });
+    for (player, decision) in decisions.iter_mut().enumerate() {
+        let frame = now.seats[player].observer.frame();
+        let code = |attack: Option<Attack>| attack.map_or(Some(PASS), |one| frame.action(one));
+        decision.own_action = code(chosen[player]).unwrap_or(PASS);
+        decision.other_action = code(chosen[1 - player]);
+    }
     let executed = tick_with_moves(&mut now.game, chosen);
     for (seat, attack) in now.seats.iter_mut().zip(executed) {
         seat.observer.moved(attack);
     }
-    let winner = now.game.winning_team().map(|team| usize::from(team - 1));
+    let mut winner = now.game.winning_team().map(|team| usize::from(team - 1));
+    if let Some(script) = &now.script
+        && now.game.turn() >= now.limit
+    {
+        winner = Some(script.winner());
+    }
     let ticks = now.game.turn();
     let is_last = winner.is_some() || ticks >= now.limit;
     if let Some(place) = GROWTH.iter().position(|&turn| turn == ticks) {
@@ -1179,6 +1388,20 @@ fn play_table(
     for (decision, sign) in decisions.iter_mut().zip([1.0, -1.0]) {
         decision.rewards = [sign * shaped, sign * result];
         decision.is_last = is_last;
+    }
+    if is_last {
+        // The winner takes everything, which is where the economy ends.
+        let (lands, armies) = count_resources(&now.game);
+        for (player, decision) in decisions.iter_mut().enumerate() {
+            let mine = |sums: [f32; 2]| match winner {
+                Some(one) if one == player => [sums[0] + sums[1], 0.0],
+                Some(_) => [0.0, sums[0] + sums[1]],
+                None => [sums[player], sums[1 - player]],
+            };
+            let land = mine(lands.map(|land| land as f32)).map(|land| land as u32);
+            let army = mine(armies.map(|army| army as f32)).map(|army| army as i64);
+            decision.economy_target = [resources(land, army); HORIZONS.len()];
+        }
     }
     let finish = is_last.then(|| Finish {
         growth: table.growth,
@@ -1203,6 +1426,27 @@ fn play_table(
         }
     }
     (decisions, finish)
+}
+
+/// Returns the land and army of both players.
+fn count_resources(game: &Game) -> ([u32; 2], [i64; 2]) {
+    let (mut lands, mut armies) = ([0; 2], [0; 2]);
+    for score in game.scores() {
+        lands[score.player] = score.land;
+        armies[score.player] = score.army;
+    }
+    (lands, armies)
+}
+
+fn read_economy(outputs: &[Bf16]) -> Economy {
+    std::array::from_fn(|horizon| {
+        std::array::from_fn(|resource| {
+            let sum: f32 = Answer::economy_outputs(horizon, resource)
+                .map(|output| f32::from(outputs[output]))
+                .sum();
+            sum * Answer::ECONOMY_SHARE
+        })
+    })
 }
 
 pub fn mean_output(outputs: &[Bf16], indices: impl Iterator<Item = usize>) -> f32 {
@@ -1233,8 +1477,9 @@ fn probabilities(mut logits: Vec<f32>, sharpness: f32) -> Vec<f32> {
 }
 
 /// Fills in the advantages and targets with generalized advantage estimation.
-fn judge(rounds: &mut [Vec<Decision>], last: &[[f32; 2]], settings: Settings) {
-    let mut next = last.to_vec();
+fn judge(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)], settings: Settings) {
+    let mut next: Vec<[f32; 2]> = last.iter().map(|one| one.0).collect();
+    foresee_economy(rounds, last);
     let mut advantages = vec![[0.0_f32; 2]; last.len()];
     for decisions in rounds.iter_mut().rev() {
         for ((decision, next), advantages) in
@@ -1254,6 +1499,35 @@ fn judge(rounds: &mut [Vec<Decision>], last: &[[f32; 2]], settings: Settings) {
             decision.value_target = advantages[0] + now[0];
             decision.win_target = ((advantages[1] + now[1] + 1.0) / 2.0).clamp(0.0, 1.0);
             *next = now;
+        }
+    }
+}
+
+/// Fills in the average economy over each horizon, which later predictions continue.
+fn foresee_economy(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)]) {
+    /// How much a target trusts what came later over the next prediction.
+    const TRUST: f32 = 0.97;
+    // The resources, predictions and targets after the tick.
+    let mut later: Vec<(Option<[f32; RESOURCES]>, Economy, Economy)> =
+        last.iter().map(|one| (None, one.1, one.1)).collect();
+    for decisions in rounds.iter_mut().rev() {
+        for (decision, (now, expected, target)) in decisions.iter_mut().zip(&mut later) {
+            if !decision.is_last {
+                // The last tick of a round has no later resources to read.
+                let reached = now.unwrap_or(decision.economy);
+                for (horizon, ticks) in HORIZONS.into_iter().enumerate() {
+                    let keep = 1.0 - 1.0 / ticks;
+                    for resource in 0..RESOURCES {
+                        let future = (1.0 - TRUST) * expected[horizon][resource]
+                            + TRUST * target[horizon][resource];
+                        decision.economy_target[horizon][resource] =
+                            (1.0 - keep) * reached[resource] + keep * future;
+                    }
+                }
+            }
+            *now = Some(decision.economy);
+            *expected = decision.expected;
+            *target = decision.economy_target;
         }
     }
 }
@@ -1435,6 +1709,11 @@ impl Grader {
         }
         let value_error = lesson.learn_value(decision.value_target, settings.value);
         let win_error = lesson.learn_win(decision.win_target, settings.win);
+        let economy_error = lesson.learn_economy(&decision.economy_target, settings.economy);
+        let still_error = decision.economy_target.map(|target| {
+            let errors = target.iter().zip(&decision.economy);
+            errors.map(|(a, b)| (a - b).powi(2)).sum::<f32>() / RESOURCES as f32
+        });
         let found = lesson.learn_truth(&decision.truth, settings.truth);
         lesson.finish(1.0 / BOARDS as f32, slopes);
         let is_hidden = f32::from(u8::from(!decision.truth.is_known));
@@ -1443,6 +1722,8 @@ impl Grader {
                 boards: 1.0,
                 value_error,
                 win_error,
+                economy_error,
+                still_error,
                 ..Score::default()
             };
         }
@@ -1454,6 +1735,8 @@ impl Grader {
                 taught_chance: scratch.chances[decision.choice],
                 value_error,
                 win_error,
+                economy_error,
+                still_error,
                 ..Score::default()
             };
         }
@@ -1468,6 +1751,8 @@ impl Grader {
             uniform_entropy: (scratch.chances.len() as f32).ln(),
             value_error,
             win_error,
+            economy_error,
+            still_error,
             hidden: usize::from(!decision.truth.is_known),
             logit_span,
             policy_gradient_sq,
@@ -1495,6 +1780,13 @@ mod tests {
                 land: vec![],
                 enemy_army_patch: [0.0; shuai_net::TOKENS],
             },
+            turn: 50,
+            own_action: PASS,
+            other_action: None,
+            board: vec![],
+            economy: [0.0; RESOURCES],
+            expected: Economy::default(),
+            economy_target: Economy::default(),
             value,
             win: value,
             rewards: [reward; 2],
@@ -1503,6 +1795,78 @@ mod tests {
             advantage: 0.0,
             value_target: 0.0,
             win_target: 0.0,
+        }
+    }
+
+    #[test]
+    fn dreams_learn_the_slope_of_their_loss() {
+        const STEPS: usize = 2;
+        let mut rng = Rng::with_seed(5);
+        let answers = BOARD_OUTPUTS;
+        let sights = shuai_net::TOKENS * shuai_net::FORESIGHT;
+        let decisions: Vec<Decision> = (0..(STEPS + 1) * BOARDS)
+            .map(|index| Decision {
+                other_action: Some(index % 3 * 77),
+                board: vec![(0, 0.5), (1, -0.25)],
+                economy: [0.1, 0.2, 0.3, 0.4],
+                ..decision(0.0, 0.0, false)
+            })
+            .collect();
+        let outputs: Vec<Bf16> = (0..sights + STEPS * (answers + sights))
+            .map(|_| Bf16::from(rng.f32() - 0.5))
+            .collect();
+        let mut team = Team::on(&Cores::split(SPARE_CORES));
+        let weights = dream::Weights {
+            policy: 1.0,
+            other: 1.0,
+            win: 0.0,
+            board: 64.0,
+            economy: 1.0,
+            blind: 0.0,
+        };
+        let mut measure = |outputs: &[Bf16]| {
+            let mut slopes = vec![Bf16::default(); outputs.len()];
+            let how = (weights, 4.0);
+            let scores = dream::grade(
+                &mut team,
+                &decisions,
+                &[3],
+                STEPS,
+                how,
+                outputs,
+                &mut slopes,
+            );
+            let loss: f32 = (scores.iter())
+                .map(|one| {
+                    one.policy + one.other + 0.5 * (one.army + RESOURCES as f32 * one.economy)
+                })
+                .sum();
+            (loss / STEPS as f32, slopes)
+        };
+        let (_, slopes) = measure(&outputs);
+        let army = shuai_net::Foresight::army_output(1);
+        let now = shuai_net::Foresight::now_outputs(2).next().unwrap();
+        let second = sights + answers;
+        for place in [
+            77,
+            army,
+            second + army,
+            second + now,
+            sights,
+            sights + 9,
+            second + 154,
+        ] {
+            let sides = [-0.0625, 0.0625].map(|step| {
+                let mut moved = outputs.clone();
+                moved[place] = Bf16::from(f32::from(moved[place]) + step);
+                (f32::from(moved[place]), measure(&moved).0)
+            });
+            let slope = (sides[1].1 - sides[0].1) / (sides[1].0 - sides[0].0);
+            let given = f32::from(slopes[place]);
+            assert!(
+                (slope - given).abs() < 1e-3 + 0.05 * slope.abs(),
+                "{place}: {slope} and {given}"
+            );
         }
     }
 
@@ -1590,7 +1954,7 @@ mod tests {
             vec![decision(0.4, 1.0, true)],
             vec![decision(-0.5, 0.0, false)],
         ];
-        judge(&mut rounds, &[[0.8, 0.8]], settings);
+        judge(&mut rounds, &[([0.8, 0.8], Economy::default())], settings);
         let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-6, "{a} {b}");
         close(rounds[2][0].advantage, 0.5 * 0.8 + 0.5);
         close(rounds[1][0].advantage, 0.6);

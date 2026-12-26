@@ -1302,6 +1302,7 @@ mod tests {
                 layers: 1,
                 heads: 2,
                 hidden: 32,
+                dynamics: 0,
             },
             &mut rng,
         ))

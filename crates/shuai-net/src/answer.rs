@@ -1,4 +1,4 @@
-use crate::{CELLS, OUTPUTS, TOKENS};
+use crate::{CELLS, HORIZONS, OUTPUTS, RESOURCES, TOKENS};
 
 /// The fast-path `24x24` action code that makes no move. Larger boards use `Frame::pass_action`.
 pub const PASS: usize = TOKENS * CELLS * 8;
@@ -10,6 +10,10 @@ const PASSING: usize = LAND + CELLS;
 const WINNING: usize = PASSING + 1;
 const ENEMY_ARMY: usize = WINNING + 1;
 const VALUE: usize = ENEMY_ARMY + 1;
+/// Two outputs of each token hold the economy. Every number is the mean over eight tokens.
+const ECONOMY: usize = VALUE + 1;
+const ECONOMY_ROW: usize = 8;
+const _: () = assert!(HORIZONS.len() * RESOURCES <= 2 * TOKENS / ECONOMY_ROW);
 
 /// What the network says about one position.
 #[derive(Debug, Clone, Copy)]
@@ -66,6 +70,15 @@ impl<'a> Answer<'a> {
         self.mean(VALUE)
     }
 
+    /// Returns the expected [`resources`](crate::resources) over one of the [`HORIZONS`].
+    #[must_use]
+    pub fn economy(self, horizon: usize, resource: usize) -> f32 {
+        let sum: f32 = Self::economy_outputs(horizon, resource)
+            .map(|output| self.outputs[output])
+            .sum();
+        sum * Self::ECONOMY_SHARE
+    }
+
     /// Returns the logit of the opponent's general being in a slot.
     #[must_use]
     pub fn general(self, slot: usize) -> f32 {
@@ -88,6 +101,19 @@ impl<'a> Answer<'a> {
     fn mean(self, output: usize) -> f32 {
         let sum: f32 = self.outputs.iter().skip(output).step_by(OUTPUTS).sum();
         sum / self.tokens as f32
+    }
+
+    /// How much each of its outputs counts in a number of the economy.
+    pub const ECONOMY_SHARE: f32 = 1.0 / 8.0;
+
+    /// Iterates over the outputs whose mean is [`Self::economy`].
+    pub fn economy_outputs(horizon: usize, resource: usize) -> impl Iterator<Item = usize> {
+        let number = horizon * RESOURCES + resource;
+        let (column, row) = (
+            number * ECONOMY_ROW / TOKENS,
+            number % (TOKENS / ECONOMY_ROW),
+        );
+        (0..ECONOMY_ROW).map(move |token| (row * ECONOMY_ROW + token) * OUTPUTS + ECONOMY + column)
     }
 
     /// How much each token counts in the logits of a pass and of winning on the `24x24` fast path.

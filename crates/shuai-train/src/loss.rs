@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use shuai_net::{Answer, CELLS, OUTPUTS, PASS, TOKENS};
+use shuai_net::{Answer, CELLS, HORIZONS, OUTPUTS, PASS, RESOURCES, TOKENS};
 
 use crate::bf16::Bf16;
 use crate::device::BOARD_OUTPUTS;
@@ -25,6 +25,9 @@ pub struct Truth {
     /// Scaled log total enemy army (`ln(1 + army) / 8.0`) per `3x3` token patch.
     pub enemy_army_patch: [f32; TOKENS],
 }
+
+/// The scaled resources over each horizon.
+pub type Economy = [[f32; RESOURCES]; HORIZONS.len()];
 
 /// The network's answers for one board, and the gradient of the loss for them.
 #[derive(Default)]
@@ -61,6 +64,53 @@ impl Lesson {
         } else {
             self.slopes[Answer::action_output(action)] += slope;
         }
+    }
+
+    /// Learns the chances of some actions against all others, legal or not, and returns the
+    /// cross-entropy.
+    pub fn learn_every_action(
+        &mut self,
+        wanted: &[(usize, f32)],
+        sharpness: f32,
+        weight: f32,
+    ) -> f32 {
+        const MOVES: usize = 8 * CELLS;
+        let mut chances = Vec::with_capacity(PASS + 1);
+        for token in self.outputs.as_chunks::<OUTPUTS>().0 {
+            chances.extend(token[..MOVES].iter().map(|logit| logit * sharpness));
+        }
+        chances.push(self.answer().action(PASS) * sharpness);
+        softmax_in_place(&mut chances);
+        let mut loss = 0.0;
+        for &(action, chance) in wanted {
+            loss -= chance * chances[action].max(1e-9).ln();
+        }
+        for &(action, chance) in wanted {
+            chances[action] -= chance;
+        }
+        let tokens = self.slopes.as_chunks_mut::<OUTPUTS>().0.iter_mut();
+        for (token, errors) in tokens.zip(chances.chunks(MOVES)) {
+            for (slope, error) in token.iter_mut().zip(errors) {
+                *slope += weight * sharpness * error;
+            }
+        }
+        self.push_action(PASS, weight * sharpness * chances[PASS]);
+        loss
+    }
+
+    /// Learns the future economy and returns the squared error over each horizon.
+    pub fn learn_economy(&mut self, target: &Economy, weight: f32) -> [f32; HORIZONS.len()] {
+        let mut errors = [0.0; HORIZONS.len()];
+        for (horizon, (target, sum)) in target.iter().zip(&mut errors).enumerate() {
+            for (resource, target) in target.iter().enumerate() {
+                let error = self.answer().economy(horizon, resource) - target;
+                *sum += error * error / RESOURCES as f32;
+                for output in Answer::economy_outputs(horizon, resource) {
+                    self.slopes[output] += weight * error * Answer::ECONOMY_SHARE;
+                }
+            }
+        }
+        errors
     }
 
     /// Learns the chance of winning and returns the squared error of the old answer.

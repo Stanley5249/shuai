@@ -6,7 +6,7 @@ use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 use thiserror::Error;
 
 use crate::frame::FAST_TOKEN_SIDE;
-use crate::{INPUTS, OUTPUTS, SEARCH_WEIGHTS, SearchWeights, TOKENS};
+use crate::{FORESIGHT, INPUTS, OUTPUTS, SEARCH_WEIGHTS, SearchWeights, TOKENS};
 
 /// Keeps the norm of a token without numbers finite.
 const EPSILON: f32 = 1e-6;
@@ -36,6 +36,9 @@ pub struct Shape {
     pub heads: usize,
     /// The numbers of a token inside a feed-forward part.
     pub hidden: usize,
+    /// The layers that turn a latent position and the moves of a tick into the next one. A
+    /// network without any cannot imagine.
+    pub dynamics: usize,
 }
 
 impl Shape {
@@ -47,15 +50,21 @@ impl Shape {
             ("embed".to_owned(), INPUTS, width),
             ("place".to_owned(), TOKENS, width),
         ];
-        for layer in 0..self.layers {
-            matrices.extend([
+        let layer = |layer: usize| {
+            [
                 (format!("{layer}.attend"), width, 3 * width),
                 (format!("{layer}.join"), width, width),
                 (format!("{layer}.widen"), width, hidden),
                 (format!("{layer}.narrow"), hidden, width),
-            ]);
-        }
+            ]
+        };
+        matrices.extend((0..self.layers).flat_map(layer));
         matrices.push(("answer".to_owned(), width, OUTPUTS));
+        if self.dynamics > 0 {
+            matrices.push(("act".to_owned(), INPUTS, width));
+            matrices.extend((self.layers..self.layers + self.dynamics).flat_map(layer));
+            matrices.push(("foresee".to_owned(), width, FORESIGHT));
+        }
         matrices
     }
 
@@ -173,7 +182,7 @@ impl Network {
         let mut weights = Vec::with_capacity(shape.size());
         for (name, rows, columns) in shape.matrices() {
             let gain = match name.rsplit('.').next() {
-                Some("place" | "answer") => 0.1,
+                Some("place" | "answer" | "foresee") => 0.1,
                 // Every layer adds to the same sum.
                 Some("join" | "narrow") => 1.0 / (2.0 * shape.layers as f32).sqrt(),
                 _ => 1.0,
@@ -182,6 +191,32 @@ impl Network {
             weights.extend((0..rows * columns).map(|_| scale * (2.0 * rng.f32() - 1.0)));
         }
         Self::new(shape, weights)
+    }
+
+    /// Returns a network that answers the same and has untrained dynamics.
+    ///
+    /// # Panics
+    /// Panics if the network already has dynamics.
+    #[must_use]
+    pub fn with_dynamics(&self, dynamics: usize, rng: &mut Rng) -> Self {
+        assert_eq!(self.shape.dynamics, 0, "the network can already imagine");
+        let mut weights = Self::random(
+            Shape {
+                dynamics,
+                ..self.shape
+            },
+            rng,
+        )
+        .weights;
+        // The matrices of the dynamics come after all others.
+        weights[..self.weights.len()].copy_from_slice(&self.weights);
+        Self::new(
+            Shape {
+                dynamics,
+                ..self.shape
+            },
+            weights,
+        )
     }
 
     /// Returns the network's shape.
@@ -226,6 +261,7 @@ impl Network {
                 layers: field("layers")?,
                 heads: field("heads")?,
                 hidden: field("hidden")?,
+                dynamics: field("dynamics").unwrap_or(0),
             })
         })();
         let shape = shape.ok_or(NetworkError::Shape)?;
@@ -265,6 +301,7 @@ impl Network {
             layers,
             heads,
             hidden,
+            dynamics,
         } = self.shape;
         let header = [
             ("format".to_owned(), "v2".to_owned()),
@@ -273,6 +310,7 @@ impl Network {
             ("layers".to_owned(), layers.to_string()),
             ("heads".to_owned(), heads.to_string()),
             ("hidden".to_owned(), hidden.to_string()),
+            ("dynamics".to_owned(), dynamics.to_string()),
         ];
         let bytes: Vec<u8> = self.weights.iter().flat_map(|w| w.to_le_bytes()).collect();
         let search_bytes: Vec<u8> = self
@@ -330,21 +368,31 @@ impl Network {
         token_rows: usize,
         token_cols: usize,
     ) -> Vec<f32> {
+        let latents = self.represent(inputs, count, token_rows, token_cols);
+        let rows = count * token_rows * token_cols;
+        multiply(&latents, self.matrix(2 + 4 * self.shape.layers), rows)
+    }
+
+    /// Returns the latent position of `count` boards: `width` numbers for each token, which
+    /// [`Self::answers`] and [`Self::imagine`] read.
+    ///
+    /// # Panics
+    /// Panics if `inputs.len() != count * token_rows * token_cols * INPUTS`.
+    #[must_use]
+    pub fn represent(
+        &self,
+        inputs: &[f32],
+        count: usize,
+        token_rows: usize,
+        token_cols: usize,
+    ) -> Vec<f32> {
         let tokens = token_rows * token_cols;
         assert!(tokens > 0 && count > 0);
         assert_eq!(inputs.len(), count * tokens * INPUTS);
-        let Shape {
-            width,
-            heads,
-            hidden,
-            ..
-        } = self.shape;
+        let width = self.shape.width;
         let total_rows = count * tokens;
-        let mut matrices = self.ranges.iter().map(|range| &self.weights[range.clone()]);
-        let mut next = || matrices.next().expect("the weights fit the shape");
-
-        let mut x = multiply(inputs, next(), total_rows);
-        let place_raw = next();
+        let mut x = multiply(inputs, self.matrix(0), total_rows);
+        let place_raw = self.matrix(1);
         let place_interp;
         let place: &[f32] = if token_rows == FAST_TOKEN_SIDE && token_cols == FAST_TOKEN_SIDE {
             place_raw
@@ -356,9 +404,88 @@ impl Network {
             add(board, place);
         }
 
+        self.run_layers(x, 2, self.shape.layers, [count, tokens])
+    }
+
+    /// Answers from latent positions of fast-path boards.
+    #[must_use]
+    pub fn answers(&self, latents: &[f32]) -> Vec<f32> {
+        let rows = latents.len() / self.shape.width;
+        multiply(latents, self.matrix(2 + 4 * self.shape.layers), rows)
+    }
+
+    /// Returns what only an imagining network says about latent positions: [`FORESIGHT`] numbers
+    /// for each token, which [`crate::Foresight`] reads.
+    ///
+    /// # Panics
+    /// Panics if the network has no dynamics.
+    #[must_use]
+    pub fn foresights(&self, latents: &[f32]) -> Vec<f32> {
+        assert!(self.shape.dynamics > 0, "the network cannot imagine");
+        let last = self.ranges.len() - 1;
+        multiply(latents, self.matrix(last), latents.len() / self.shape.width)
+    }
+
+    /// Returns the latent positions one tick after fast-path `latents`, one for each of `moves`.
+    ///
+    /// # Panics
+    /// Panics if the network has no dynamics or the numbers do not match.
+    #[must_use]
+    pub fn imagine(&self, latents: &[f32], moves: &[crate::Moves]) -> Vec<f32> {
+        assert!(self.shape.dynamics > 0, "the network cannot imagine");
+        let (width, count) = (self.shape.width, moves.len());
+        assert_eq!(latents.len(), count * TOKENS * width);
+        let first = 2 + 4 * self.shape.layers + 1;
+        let act = self.matrix(first);
+        let row = |input: usize| &act[input * width..][..width];
+        let mut x = latents.to_vec();
+        let mut shared = vec![0.0; width];
+        for (board, moves) in x.chunks_exact_mut(TOKENS * width).zip(moves) {
+            shared.fill(0.0);
+            for (number, input) in moves.shared().into_iter().zip(INPUTS - crate::GLOBALS..) {
+                if number != 0.0 {
+                    add_scaled(&mut shared, row(input), number);
+                }
+            }
+            for token in board.chunks_exact_mut(width) {
+                add(token, &shared);
+            }
+            for input in moves.entries().into_iter().flatten() {
+                add(
+                    &mut board[input / INPUTS * width..][..width],
+                    row(input % INPUTS),
+                );
+            }
+        }
+        self.run_layers(x, first + 1, self.shape.dynamics, [count, TOKENS])
+    }
+
+    fn matrix(&self, index: usize) -> &[f32] {
+        &self.weights[self.ranges[index].clone()]
+    }
+
+    /// Adds `layers` layers, whose matrices start at `first`, to `x` and normalizes the sum.
+    fn run_layers(
+        &self,
+        mut x: Vec<f32>,
+        first: usize,
+        layers: usize,
+        [count, tokens]: [usize; 2],
+    ) -> Vec<f32> {
+        let Shape {
+            width,
+            heads,
+            hidden,
+            ..
+        } = self.shape;
+        let total_rows = count * tokens;
+        let mut matrices = self.ranges[first..]
+            .iter()
+            .map(|range| &self.weights[range.clone()]);
+        let mut next = || matrices.next().expect("the weights fit the shape");
         let mut attended = vec![0.0; total_rows * width];
         let mut scores = vec![0.0; tokens * tokens];
-        for _ in 0..self.shape.layers {
+        for _ in 0..layers {
             let mixed = multiply(&normalize(&x, width), next(), total_rows);
             attend_batch(
                 &mixed,
@@ -377,7 +504,7 @@ impl Network {
             }
             add(&mut x, &multiply(&wide, next(), total_rows));
         }
-        multiply(&normalize(&x, width), next(), total_rows)
+        normalize(&x, width)
     }
 }
 
@@ -491,6 +618,12 @@ fn normalize(x: &[f32], width: usize) -> Vec<f32> {
     normalized
 }
 
+fn add_scaled(x: &mut [f32], y: &[f32], scale: f32) {
+    for (x, y) in x.iter_mut().zip(y) {
+        *x += scale * y;
+    }
+}
+
 fn add(x: &mut [f32], y: &[f32]) {
     for (x, y) in x.iter_mut().zip(y) {
         *x += y;
@@ -559,6 +692,7 @@ mod tests {
         layers: 2,
         heads: 2,
         hidden: 64,
+        dynamics: 0,
     };
 
     #[test]

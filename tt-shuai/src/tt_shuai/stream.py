@@ -5,6 +5,7 @@ batch runs as two halves. The host works on one half while the card computes the
 """
 
 from collections.abc import Callable
+import dataclasses
 import math
 from typing import Any
 
@@ -17,12 +18,37 @@ from tt_shuai.diagnostics import Sample, matrix_statistics
 from tt_shuai.mesh import BF16, DRAM, allocate, mapper
 from tt_shuai.model import SUM, ShuaiModel
 from tt_shuai.ops.gather import gather_boards
-from tt_shuai.shape import OUTPUTS, TOKENS
+from tt_shuai.shape import FORESIGHT, OUTPUTS, TOKENS
 from tt_shuai.sparse import CHUNK, CHUNK_PAGES, CHUNKS, FIELDS, PAGE
+
+# Words of the moves of one step: the numbers that all tokens share, and two entries per player.
+MOVE_WORDS = 32
+MOVE_ENTRIES = 4
 
 HALVES = 2
 WORK, MOVE = 0, 1
 type Numbers = npt.NDArray[np.uint32]
+
+
+@dataclasses.dataclass
+class DreamMemory:
+    """Shared memory for the boards of each batch that also learn to imagine `steps` ticks.
+
+    `moves` holds `[batches, chips, steps, boards / chips, MOVE_WORDS]` words, and `order` the
+    first decision of each board. Outputs and slopes hold the foresight of the first position,
+    and then the answers and foresight after each step.
+    """
+
+    steps: int
+    boards: int
+    moves: torch.Tensor
+    order: Numbers
+    outputs: torch.Tensor
+    slopes: torch.Tensor
+
+    @staticmethod
+    def columns(steps: int) -> list[int]:
+        return [FORESIGHT, *[OUTPUTS, FORESIGHT] * steps]
 
 
 class Stream:
@@ -44,8 +70,10 @@ class Stream:
         slopes: torch.Tensor,
         order: Numbers,
         samples: bool,
+        dream: DreamMemory | None = None,
     ) -> None:
         self.mesh = mesh
+        self.dream = dream
         self.model = model
         self.chips = int(mesh.get_num_devices())
         self.boards = outputs.shape[0] // TOKENS
@@ -118,8 +146,74 @@ class Stream:
         self.kept: list[Any] = []
         self.done: list[Any] = []
         # The backward pass of each half, which still reads its index.
-        self.reading: list[Any] = [None] * HALVES
+        self.reading: list[Any] = [None] * (HALVES + 1)
+        if dream is not None:
+            self._open_dream(dream)
         self._capture(samples=samples)
+
+    def _open_dream(self, dream: DreamMemory) -> None:
+        mesh, chips = self.mesh, self.chips
+        share = dream.boards // chips
+        rows = share * TOKENS
+
+        def host(memory: torch.Tensor) -> list[ttnn.Tensor]:
+            sizes = [dream.boards * TOKENS * n for n in dream.columns(dream.steps)]
+            return [
+                ttnn.from_torch(
+                    part.view(chips, 1, rows, -1),
+                    layout=ttnn.ROW_MAJOR_LAYOUT,
+                    mesh_mapper=mapper(mesh, shard=0),
+                )
+                for part in memory.split(sizes)
+            ]
+
+        self.dream_outputs = host(dream.outputs)
+        self.host_dream_slopes = host(dream.slopes)
+        self.dream_slopes = [
+            allocate((1, 1, rows, columns), BF16, mesh, layout=ttnn.ROW_MAJOR_LAYOUT)
+            for columns in dream.columns(dream.steps)
+        ]
+        pages = dream.steps * share * MOVE_WORDS // PAGE
+        self.host_moves = [
+            ttnn.from_torch(
+                batch.reshape(chips, 1, pages, PAGE),
+                layout=ttnn.ROW_MAJOR_LAYOUT,
+                mesh_mapper=mapper(mesh, shard=0),
+            )
+            for batch in dream.moves
+        ]
+        self.moves = allocate(
+            (1, 1, pages, PAGE), ttnn.int32, mesh, layout=ttnn.ROW_MAJOR_LAYOUT
+        )
+        self.dream_index = allocate(
+            (1, 1, 1, FIELDS * share),
+            ttnn.uint32,
+            mesh,
+            layout=ttnn.ROW_MAJOR_LAYOUT,
+        )
+        self.move_index = []
+        for step in range(dream.steps):
+            fields = np.zeros((share, FIELDS), dtype=np.uint32)
+            fields[:, 0] = self.moves.buffer_address()
+            fields[:, 1] = (step * share + np.arange(share)) * MOVE_WORDS
+            fields[:, 2] = MOVE_ENTRIES
+            index = allocate(
+                (1, 1, 1, FIELDS * share),
+                ttnn.uint32,
+                mesh,
+                layout=ttnn.ROW_MAJOR_LAYOUT,
+            )
+            table = torch.from_numpy(np.tile(fields.reshape(1, 1, 1, -1), (chips, 1, 1, 1)))
+            ttnn.copy_host_to_device_tensor(self._words(table), index, cq_id=WORK)
+            self.move_index.append(index)
+
+    def _words(self, table: torch.Tensor) -> ttnn.Tensor:
+        return ttnn.from_torch(
+            table,
+            dtype=ttnn.uint32,
+            layout=ttnn.ROW_MAJOR_LAYOUT,
+            mesh_mapper=mapper(self.mesh, shard=0),
+        )
 
     def _inputs(self, half: int) -> ttnn.Tensor:
         return gather_boards(self.slots[0][0], self.index[half])
@@ -132,7 +226,34 @@ class Stream:
             ttnn.copy_host_to_device_tensor(
                 self.host_slopes[half], self.slopes[half], cq_id=WORK
             )
+        dream = self.dream
+        if dream is not None:
+            share = dream.boards // self.chips
+            first = np.arange(share, dtype=np.uint32)
+            chips = [first + chip * self.share for chip in range(self.chips)]
+            self._send_dream(np.concatenate(chips), 0)
+            for source, target in zip(
+                self.host_dream_slopes, self.dream_slopes, strict=True
+            ):
+                ttnn.copy_host_to_device_tensor(source, target, cq_id=WORK)
         ttnn.synchronize_device(self.mesh)
+
+        def dream_inputs() -> ttnn.Tensor:
+            return gather_boards(self.slots[0][0], self.dream_index)
+
+        def dream_moves(step: int) -> ttnn.Tensor:
+            return gather_boards(self.moves, self.move_index[step])
+
+        def imagine() -> tuple[list[ttnn.Tensor], list[Any]]:
+            assert dream is not None
+            tape: list[Any] = []
+            outs = model.imagine(dream_inputs(), dream_moves, dream.steps, tape)
+            return outs, tape
+
+        def imagine_backward(tape: list[Any]) -> dict[str, ttnn.Tensor]:
+            return model.imagine_backward(
+                list(tape), self.dream_slopes, dream_inputs, dream_moves
+            )
 
         def answer(half: int) -> ttnn.Tensor:
             out = model.answer(self._inputs(half))
@@ -158,15 +279,20 @@ class Stream:
         # Every program has to exist before the first trace.
         warm = [answer(0), learn(0)]
         one = backward(0, warm[1][1])
+        parts = [one, one]
+        if dream is not None:
+            dreamt = imagine()
+            parts.append(imagine_backward(dreamt[1]))
+            del dreamt
         model.send_settings(rate=0.0, max_norm=1.0)
-        stacked, norm = finish([one, one])
+        stacked, norm = finish(parts)
         if samples:
             assert model.p is not None
             matrix_statistics(model.layout, stacked, ttnn.clone(model.p), model.p, SUM)
         model.use_average()
         model.use_weights()
         ttnn.synchronize_device(self.mesh)
-        del warm, one, stacked, norm
+        del warm, one, parts, stacked, norm
 
         def capture(run: Callable[[], Any]) -> tuple[Any, Any]:
             trace = ttnn.begin_trace_capture(self.mesh, cq_id=WORK)
@@ -179,9 +305,15 @@ class Stream:
         halves = range(HALVES)
         self.answers = [capture(lambda h=h: answer(h)) for h in halves]
         self.learns = [capture(lambda h=h: learn(h)) for h in halves]
+        if dream is not None:
+            self.learns.append(capture(imagine))
         self.backwards = [
             capture(lambda h=h: backward(h, self.learns[h][1][1])) for h in halves
         ]
+        if dream is not None:
+            self.backwards.append(
+                capture(lambda: imagine_backward(self.learns[HALVES][1][1]))
+            )
         self.finish_trace, (self.stacked, self.norm_sq) = capture(
             lambda: finish([grads for _, grads in self.backwards])
         )
@@ -212,6 +344,24 @@ class Stream:
             ttnn.wait_for_event(MOVE, self.reading[half])
             self.reading[half] = None
         ttnn.copy_host_to_device_tensor(host, self.index[half], cq_id=MOVE)
+
+    def _send_dream(self, wanted: Numbers, batch: int) -> None:
+        """Sends where the first boards of a dream are, and the moves that follow."""
+        assert self.dream is not None
+        share = self.dream.boards // self.chips
+        chip = wanted % self.boards // self.share % self.chips
+        if (chip != np.arange(len(wanted)) // share).any():
+            raise ValueError("a dream starts on a board that the other chip holds")
+        table = torch.from_numpy(
+            self.where[wanted].reshape(self.chips, 1, 1, FIELDS * share)
+        )
+        if self.reading[HALVES] is not None:
+            ttnn.wait_for_event(MOVE, self.reading[HALVES])
+            self.reading[HALVES] = None
+        ttnn.copy_host_to_device_tensor(
+            self._words(table), self.dream_index, cq_id=MOVE
+        )
+        ttnn.copy_host_to_device_tensor(self.host_moves[batch], self.moves, cq_id=MOVE)
 
     def _after(self, first: int, then: int) -> None:
         ttnn.wait_for_event(then, ttnn.record_event(self.mesh, first))
@@ -255,6 +405,9 @@ class Stream:
         wanted = self.order[base : base + self.boards].reshape(HALVES, -1)
         for half in range(HALVES):
             self._send_index(half, wanted[half])
+        if self.dream is not None:
+            size = self.dream.boards
+            self._send_dream(self.dream.order[batch * size :][:size], batch)
         self._after(MOVE, WORK)
         self.done = []
         for trace, _ in self.learns:
@@ -265,6 +418,11 @@ class Stream:
     def _leave(self, half: int) -> Any:
         """Reads the outputs of a half while the card computes something else."""
         ttnn.wait_for_event(MOVE, self.done[half])
+        if half == HALVES:
+            outs = self.learns[half][1][0]
+            for out, host in zip(outs, self.dream_outputs, strict=True):
+                ttnn.copy_device_to_host_tensor(out, host, blocking=False, cq_id=MOVE)
+            return ttnn.record_event(self.mesh, MOVE)
         return self._read(half, self.learns[half][1][0], MOVE)
 
     def backward(self, half: int) -> Any:
@@ -273,15 +431,19 @@ class Stream:
         Returns the event of the outputs of the next half, if there is one. Their read waits for
         that half, so it must not come before these slopes in the queue.
         """
-        ttnn.copy_host_to_device_tensor(
-            self.host_slopes[half], self.slopes[half], cq_id=MOVE
+        pairs = (
+            zip(self.host_dream_slopes, self.dream_slopes, strict=True)
+            if half == HALVES
+            else [(self.host_slopes[half], self.slopes[half])]
         )
+        for source, target in pairs:
+            ttnn.copy_host_to_device_tensor(source, target, cq_id=MOVE)
         self._after(MOVE, WORK)
         ttnn.execute_trace(
             self.mesh, self.backwards[half][0], cq_id=WORK, blocking=False
         )
         self.reading[half] = ttnn.record_event(self.mesh, WORK)
-        return self._leave(half + 1) if half + 1 < HALVES else None
+        return self._leave(half + 1) if half + 1 < len(self.learns) else None
 
     def update(
         self, rate: float, max_norm: float, keep: float, samples: list[Sample] | None

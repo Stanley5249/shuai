@@ -478,6 +478,7 @@ mod tests {
             layers: 1,
             heads: 2,
             hidden: 32,
+            dynamics: 0,
         };
         let network = Network::random(shape, &mut fastrand::Rng::with_seed(0));
         let mut roster = Roster::default();
@@ -511,6 +512,7 @@ mod tests {
             layers: 1,
             heads: 2,
             hidden: 32,
+            dynamics: 0,
         };
         let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(0)));
         let mut game = Game::new(&random_map(&[1, 2], 7)).unwrap();
@@ -537,6 +539,7 @@ mod tests {
             layers: 1,
             heads: 2,
             hidden: 64,
+            dynamics: 0,
         };
         let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(4)));
         for side in [32, 50] {
@@ -584,6 +587,7 @@ mod tests {
             layers: 1,
             heads: 2,
             hidden: 64,
+            dynamics: 0,
         };
         let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(13)));
         let setup = random_map(&[1, 2], 7);

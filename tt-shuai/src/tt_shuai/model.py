@@ -233,6 +233,7 @@ class ShuaiModel:
             "layers": str(self.shape.layers),
             "heads": str(self.shape.heads),
             "hidden": str(self.shape.hidden),
+            "dynamics": str(self.shape.dynamics),
             "steps": str(self.steps),
             "keep": repr(self.keep),
         }
@@ -252,6 +253,7 @@ class ShuaiModel:
                 layers=int(meta["layers"]),
                 heads=int(meta["heads"]),
                 hidden=int(meta["hidden"]),
+                dynamics=int(meta.get("dynamics", 0)),
             )
             if loaded_shape != self.shape:
                 raise ValueError(
@@ -427,7 +429,35 @@ class ShuaiModel:
                 free(*tensors)
 
         normal, x, scale = self.enter(inputs, emit_scale=keeps)
-        for layer in range(self.shape.layers):
+        normal, scale = self._stack(normal, x, scale, range(self.shape.layers), tape)
+        out = self.linear(normal, "answer", BF16, config=SUM)
+        if tape is not None:
+            tape.append((None if in_l1 else inputs, *keep(normal, scale)))
+        drop(normal, scale)
+        return out
+
+    def _stack(
+        self,
+        normal: ttnn.Tensor,
+        x: ttnn.Tensor,
+        scale: ttnn.Tensor | None,
+        layers: range,
+        tape: list[Any] | None,
+    ) -> tuple[ttnn.Tensor, ttnn.Tensor | None]:
+        """Runs some layers on `x` and returns it normalized, with its scale. Frees its arguments."""
+        keeps = tape is not None
+        in_l1 = x.is_sharded()
+
+        def keep(*tensors: ttnn.Tensor | None) -> tuple[ttnn.Tensor | None, ...]:
+            if not in_l1:
+                return tensors
+            return tuple(t and ttnn.to_memory_config(t, DRAM) for t in tensors)
+
+        def drop(*tensors: ttnn.Tensor | None) -> None:
+            if in_l1 or not keeps:
+                free(*tensors)
+
+        for layer in layers:
             with flight_scope(f"layer.{layer}"):
                 qkv = self.linear(normal, f"{layer}.attend")
                 read = attn_fwd(qkv, heads=self.shape.heads, out_dtype=BFP8)
@@ -458,11 +488,119 @@ class ShuaiModel:
                 free(x, narrow_out)
                 x = x_next
         free(x)
-        out = self.linear(normal, "answer", BF16, config=SUM)
-        if tape is not None:
-            tape.append((None if in_l1 else inputs, *keep(normal, scale)))
-        drop(normal, scale)
-        return out
+        return normal, scale
+
+    def imagine(
+        self,
+        inputs: ttnn.Tensor,
+        actions: Callable[[int], ttnn.Tensor],
+        steps: int,
+        tape: list[Any],
+    ) -> list[ttnn.Tensor]:
+        """Follows recorded moves from the latent position of `inputs` without new observations.
+
+        Returns the foresight of the first position, then the answers and foresight of each
+        position after it. Every step normalizes the last latent plus the embedded moves.
+        """
+        assert inputs.is_sharded()
+        outs = []
+        normal, x, scale = self.enter(inputs, emit_scale=True)
+        first_layer = self.shape.layers
+        normal, scale = self._stack(normal, x, scale, range(first_layer), tape)
+
+        def look(*names: str) -> None:
+            for name in names:
+                out = self.linear(normal, name, BF16, config=SUM)
+                outs.append(ttnn.untilize(out, use_multicore=True, memory_config=DRAM))
+                free(out)
+
+        look("foresee")
+        for step in range(steps):
+            with flight_scope(f"imagine.{step}"):
+                tape.append(tuple(ttnn.to_memory_config(t, DRAM) for t in (normal, scale)))
+                free(scale)
+                moves = actions(step)
+                embedded = self.linear(moves, "act", BF16)
+                free(moves)
+                last = normal
+                normal, x, scale = rms_norm_fwd(
+                    embedded, residual=last, out_dtype=BFP8, emit_scale=True
+                )
+                free(embedded, last)
+                layers = range(first_layer, first_layer + self.shape.dynamics)
+                normal, scale = self._stack(normal, x, scale, layers, tape)
+                look("answer", "foresee")
+        tape.append(tuple(ttnn.to_memory_config(t, DRAM) for t in (normal, scale)))
+        free(normal, scale)
+        return outs
+
+    def imagine_backward(
+        self,
+        tape: list[Any],
+        slopes: list[ttnn.Tensor],
+        load_inputs: Callable[[], ttnn.Tensor],
+        actions: Callable[[int], ttnn.Tensor],
+    ) -> dict[str, ttnn.Tensor]:
+        """Returns the gradients of `imagine` for row-major slopes in the order of its outputs."""
+        rows = int(slopes[0].shape[2])
+        grads: dict[str, ttnn.Tensor] = {}
+        steps = len(slopes) // 2
+        first_layer = self.shape.layers
+        later: ttnn.Tensor | None = None
+
+        def load(tensor: ttnn.Tensor) -> ttnn.Tensor:
+            columns = int(tensor.padded_shape[-1])
+            return ttnn.to_memory_config(tensor, row_shards(self.mesh, rows, columns))
+
+        with flight_scope("imagine_backward"):
+            for step in reversed(range(steps + 1)):
+                normal, scale = map(load, tape.pop())
+                names = ("answer", "foresee") if step else ("foresee",)
+                total = later
+                for name in names:
+                    place = 0 if step == 0 else 2 * step - (name == "answer")
+                    slope = self.tiles(slopes[place])
+                    self._learn(grads, name, normal, slope)
+                    back = self.back(slope, name)
+                    free(slope)
+                    if total is None:
+                        total = back
+                    else:
+                        both = ttnn.add(total, back, memory_config=back.memory_config())
+                        free(total, back)
+                        total = both
+                assert total is not None
+                g = rms_norm_bwd(normal, scale, total)
+                free(normal, scale, total)
+                g = ttnn.move(g)
+                if step == 0:
+                    g = self._unstack(tape, g, range(first_layer), grads)
+                    self._leave(grads, g, load_inputs)
+                else:
+                    layers = range(first_layer, first_layer + self.shape.dynamics)
+                    g = self._unstack(tape, g, layers, grads)
+                    moves = actions(step - 1)
+                    self._learn(grads, "act", moves, g)
+                    free(moves)
+                    # The gradient of early steps would otherwise grow with every later one.
+                    later = ttnn.multiply(g, 0.5, memory_config=g.memory_config())
+                    free(g)
+        return grads
+
+    def _learn(
+        self,
+        grads: dict[str, ttnn.Tensor],
+        name: str,
+        x: ttnn.Tensor,
+        slope: ttnn.Tensor,
+    ) -> None:
+        """Adds the gradient of a matrix, which several steps may share."""
+        grad = self.outer(x, slope)
+        if name in grads:
+            total = ttnn.add(grads[name], grad)
+            free(grads[name], grad)
+            grad = total
+        grads[name] = grad
 
     def outer(self, x: ttnn.Tensor, grad: ttnn.Tensor) -> ttnn.Tensor:
         """Computes `x^T @ grad` with the rows split over the cores."""
@@ -523,16 +661,61 @@ class ShuaiModel:
         grad: ttnn.Tensor,
         load_inputs: Callable[[], ttnn.Tensor],
     ) -> dict[str, ttnn.Tensor]:
-        width, heads = self.shape.width, self.shape.heads
-        rows = int(grad.shape[2])
         grads: dict[str, ttnn.Tensor] = {}
+        with flight_scope("backward"):
+            _, normal, scale = tape.pop()
+            rows = int(grad.shape[2])
+            normal, scale = (
+                ttnn.to_memory_config(
+                    t, row_shards(self.mesh, rows, int(t.padded_shape[-1]))
+                )
+                for t in (normal, scale)
+            )
+            self._learn(grads, "answer", normal, grad)
+            back = self.back(grad, "answer")
+            free(grad)
+            g = rms_norm_bwd(normal, scale, back)
+            free(normal, scale, back)
+            g = self._unstack(tape, ttnn.move(g), range(self.shape.layers), grads)
+            self._leave(grads, g, load_inputs)
+        return grads
+
+    def _leave(
+        self,
+        grads: dict[str, ttnn.Tensor],
+        g: ttnn.Tensor,
+        load_inputs: Callable[[], ttnn.Tensor],
+    ) -> None:
+        """Learns the matrices before the first layer and frees `g`."""
+        tiles = load_inputs()
+        grads["embed"] = self.outer(tiles, g)
+        free(tiles)
+        rows, width = int(g.shape[2]), self.shape.width
+        by_board = ttnn.reshape(
+            ttnn.to_memory_config(g, DRAM), (rows // TOKENS, 1, TOKENS, width)
+        )
+        free(g)
+        grads["place"] = ttnn.sum(
+            by_board, dim=0, keepdim=True, compute_kernel_config=SUM
+        )
+
+    def _unstack(
+        self,
+        tape: list[Any],
+        g: ttnn.Tensor,
+        layers: range,
+        grads: dict[str, ttnn.Tensor],
+    ) -> ttnn.Tensor:
+        """Takes a sharded gradient back through some layers. Frees `g`."""
+        heads = self.shape.heads
+        rows = int(g.shape[2])
 
         def load(tensor: ttnn.Tensor) -> ttnn.Tensor:
             columns = int(tensor.padded_shape[-1])
             return ttnn.to_memory_config(tensor, row_shards(self.mesh, rows, columns))
 
         def learn(name: str, x: ttnn.Tensor, slope: ttnn.Tensor) -> ttnn.Tensor:
-            grads[name] = self.outer(x, slope)
+            self._learn(grads, name, x, slope)
             return self.back(slope, name)
 
         def normalize(
@@ -546,50 +729,34 @@ class ShuaiModel:
             # The gradient outlives the next buffers, so it must not split the free space.
             return ttnn.move(out)
 
-        with flight_scope("backward"):
-            _, normal, scale = tape.pop()
-            normal = load(normal)
-            back = learn("answer", normal, grad)
-            free(grad)
-            g = normalize(normal, load(scale), back)
-            for layer in reversed(range(self.shape.layers)):
-                with flight_scope(f"bwd.layer.{layer}"):
-                    normal, scale, _, read, normal2, scale2, _ = tape.pop()
-                    normal2 = load(normal2)
-                    active = self.linear(normal2, f"{layer}.widen", activation=RELU)
-                    back = learn(f"{layer}.narrow", active, g)
-                    wide = ttnn.multiply(
-                        back,
-                        active,
-                        dtype=BFP8,
-                        input_tensor_b_activations=[IS_POSITIVE],
-                    )
-                    free(back, active)
-                    back = learn(f"{layer}.widen", normal2, wide)
-                    free(wide)
-                    g = normalize(normal2, load(scale2), back, g)
+        for layer in reversed(layers):
+            with flight_scope(f"bwd.layer.{layer}"):
+                normal, scale, _, read, normal2, scale2, _ = tape.pop()
+                normal2 = load(normal2)
+                active = self.linear(normal2, f"{layer}.widen", activation=RELU)
+                back = learn(f"{layer}.narrow", active, g)
+                wide = ttnn.multiply(
+                    back,
+                    active,
+                    dtype=BFP8,
+                    input_tensor_b_activations=[IS_POSITIVE],
+                )
+                free(back, active)
+                back = learn(f"{layer}.widen", normal2, wide)
+                free(wide)
+                g = normalize(normal2, load(scale2), back, g)
 
-                    read = load(read)
-                    back = learn(f"{layer}.join", read, g)
-                    free(read)
-                    normal = load(normal)
-                    qkv = self.linear(normal, f"{layer}.attend")
-                    mixed = attn_bwd(qkv, back, heads=heads, out_dtype=BFP8)
-                    free(qkv, back)
-                    back = learn(f"{layer}.attend", normal, mixed)
-                    free(mixed)
-                    g = normalize(normal, load(scale), back, g)
-            tiles = load_inputs()
-            grads["embed"] = self.outer(tiles, g)
-            free(tiles)
-            by_board = ttnn.reshape(
-                ttnn.to_memory_config(g, DRAM), (rows // TOKENS, 1, TOKENS, width)
-            )
-            free(g)
-            grads["place"] = ttnn.sum(
-                by_board, dim=0, keepdim=True, compute_kernel_config=SUM
-            )
-        return grads
+                read = load(read)
+                back = learn(f"{layer}.join", read, g)
+                free(read)
+                normal = load(normal)
+                qkv = self.linear(normal, f"{layer}.attend")
+                mixed = attn_bwd(qkv, back, heads=heads, out_dtype=BFP8)
+                free(qkv, back)
+                back = learn(f"{layer}.attend", normal, mixed)
+                free(mixed)
+                g = normalize(normal, load(scale), back, g)
+        return g
 
     def reduce_and_norm(
         self, *halves: dict[str, ttnn.Tensor]
@@ -599,17 +766,19 @@ class ShuaiModel:
         norm_sq: ttnn.Tensor | None = None
         with flight_scope("reduce_and_norm"):
             for group in self.layout.groups:
-                stacks = []
-                for grads in halves:
-                    parts = [grads[name] for name in group.names]
-                    stacks.append(
-                        parts[0]
-                        if len(parts) == 1
-                        else ttnn.concat(parts, dim=2, memory_config=DRAM)
-                    )
-                stacked = stacks[0]
-                for other in stacks[1:]:
-                    stacked = ttnn.add(stacked, other)
+                parts = []
+                for name in group.names:
+                    # The imagined part of a batch alone reaches the dynamics.
+                    shares = [grads[name] for grads in halves if name in grads]
+                    total = shares[0]
+                    for other in shares[1:]:
+                        total = ttnn.add(total, other)
+                    parts.append(total)
+                stacked = (
+                    parts[0]
+                    if len(parts) == 1
+                    else ttnn.concat(parts, dim=2, memory_config=DRAM)
+                )
                 if self.chips > 1:
                     both = self.gather(stacked, dim=0)
                     reduced = ttnn.sum(

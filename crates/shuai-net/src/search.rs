@@ -3264,6 +3264,7 @@ mod tests {
             layers: 1,
             heads: 2,
             hidden: 64,
+            dynamics: 0,
         };
         Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(seed)))
     }

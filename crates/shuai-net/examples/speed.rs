@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         layers: 6,
         heads: 8,
         hidden: 768,
+        dynamics: 0,
     };
     let network = Network::random(shape, &mut fastrand::Rng::with_seed(0));
     let inputs = vec![0.5; TOKENS * INPUTS];

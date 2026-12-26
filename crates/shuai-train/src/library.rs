@@ -83,6 +83,57 @@ fn check(replay: Replay) -> Option<Record> {
     })
 }
 
+/// A recorded game that a table plays again.
+pub struct Script {
+    record: Arc<Record>,
+    next: usize,
+}
+
+impl Script {
+    pub fn pick(library: &[Arc<Record>], rng: &mut Rng) -> Self {
+        Self {
+            record: Arc::clone(&library[rng.usize(..library.len())]),
+            next: 0,
+        }
+    }
+
+    pub fn setup(&self) -> &Setup {
+        &self.record.replay.setup
+    }
+
+    pub fn turns(&self) -> u32 {
+        self.record.turns
+    }
+
+    pub fn winner(&self) -> usize {
+        self.record.winner
+    }
+
+    /// Returns what both players do on this turn. A half of two is the same as a full move.
+    pub fn moves(&mut self, game: &Game) -> [Option<Attack>; 2] {
+        let mut chosen = [None; 2];
+        let moves = &self.record.replay.moves;
+        while let Some(step) = moves.get(self.next)
+            && step.turn <= game.turn()
+        {
+            if step.turn == game.turn() && step.player < 2 {
+                chosen[step.player] = Some(Attack {
+                    start: step.start,
+                    end: step.end,
+                    half: step.half && game.army(step.start) > 2,
+                });
+            }
+            self.next += 1;
+        }
+        chosen
+    }
+
+    /// Whether a wait on this turn is a choice. Later, people also wait to think or give up.
+    pub fn waits(game: &Game) -> bool {
+        game.turn() <= STARTED
+    }
+}
+
 /// What a recorded player did in one position.
 pub struct Example {
     pub actions: Vec<u16>,

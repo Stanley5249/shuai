@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use memmap2::MmapMut;
-use shuai_net::{INPUTS, OUTPUTS, Shape, TOKENS};
+use shuai_net::{FORESIGHT, INPUTS, OUTPUTS, Shape, TOKENS};
 
 use crate::bf16::Bf16;
 use crate::sparse::{HALF_WORDS, Place, Sheet};
@@ -25,6 +25,32 @@ pub const HALF: usize = BOARDS / HALVES;
 pub const HALVES: usize = 2;
 /// The chips that share the boards of a half. Each keeps the observations it computed.
 pub const CHIPS: usize = 2;
+
+/// Words for the moves of one board and tick.
+pub const MOVE_WORDS: usize = 32;
+
+/// The ticks that some boards of each batch imagine.
+#[derive(Debug, Clone, Copy)]
+pub struct Dreams {
+    pub steps: usize,
+    pub boards: usize,
+}
+
+impl Dreams {
+    /// The numbers of all outputs of a batch.
+    fn numbers(self) -> usize {
+        self.boards * TOKENS * (FORESIGHT + self.steps * (OUTPUTS + FORESIGHT))
+    }
+}
+
+/// Room for the first decisions of the dreams of all batches, and the moves that they follow.
+pub struct DreamPlan<'a> {
+    pub steps: usize,
+    pub boards: usize,
+    /// `[batches, chips, steps, boards / chips, MOVE_WORDS]`
+    pub moves: &'a mut [u32],
+    pub order: &'a mut [u32],
+}
 
 /// The accelerator, behind a Python process that shares memory with this one.
 ///
@@ -75,12 +101,16 @@ struct Parts {
     inputs: Range<usize>,
     outputs: Range<usize>,
     slopes: Range<usize>,
+    dream_moves: Range<usize>,
+    dream_order: Range<usize>,
+    dream_outputs: Range<usize>,
+    dream_slopes: Range<usize>,
 }
 
 impl Device {
     /// Starts the worker with `python`, a command line that has TTNN.
     pub fn start(python: &str, shape: Shape, weights: &[f32]) -> Result<Self, Box<dyn Error>> {
-        Self::start_with(python, shape, weights, None)
+        Self::start_with(python, shape, weights, None, None)
     }
 
     fn start_with(
@@ -88,7 +118,11 @@ impl Device {
         shape: Shape,
         weights: &[f32],
         ticks: Option<usize>,
+        dreams: Option<Dreams>,
     ) -> Result<Self, Box<dyn Error>> {
+        if (shape.dynamics > 0) != dreams.is_some() && ticks.is_some() {
+            eprintln!("the dynamics of the network do not learn in this run");
+        }
         let use_legacy = std::env::var("SHUAI_WORKER").as_deref() == Ok("legacy");
         let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
         let native_optimizer = !use_legacy && !cpu_optimizer;
@@ -106,12 +140,22 @@ impl Device {
             end += bytes;
             start..end
         };
+        let Dreams { steps, boards } = dreams.unwrap_or(Dreams {
+            steps: 0,
+            boards: 0,
+        });
+        let dream_ticks = ticks.unwrap_or(0);
+        let dream_numbers = dreams.map_or(0, Dreams::numbers);
         let parts = Parts {
             weights: part(4 * shape.size()),
             gradient: part(4 * shape.size()),
             inputs: part(2 * BOARDS * BOARD_INPUTS),
             outputs: part(2 * BOARDS * BOARD_OUTPUTS),
             slopes: part(2 * BOARDS * BOARD_OUTPUTS),
+            dream_moves: part(4 * dream_ticks * steps * boards * MOVE_WORDS),
+            dream_order: part(4 * dream_ticks * boards),
+            dream_outputs: part(2 * dream_numbers),
+            dream_slopes: part(2 * dream_numbers),
         };
         let path = PathBuf::from(format!("/dev/shm/shuai-train-{}", std::process::id()));
         let mut map = share(&path, end)?;
@@ -165,7 +209,13 @@ impl Device {
                 [BOARDS, shape.width, shape.layers, shape.heads, shape.hidden]
                     .map(|size| size.to_string()),
             )
+            .args((!use_legacy).then(|| shape.dynamics.to_string()))
             .args(ticks.map(|ticks| ticks.to_string()))
+            .args(
+                dreams
+                    .iter()
+                    .flat_map(|one| [one.steps, one.boards].map(|size| size.to_string())),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -378,7 +428,7 @@ impl Device {
 ///
 /// `play`, `learn` and `backward` return before the card is done. The host may only touch the
 /// inputs of a half once the card has answered them, and the slopes of a half before `backward`.
-pub struct Stream(Device);
+pub struct Stream(Device, Option<Dreams>);
 
 impl Stream {
     /// Starts a worker with room for `ticks` ticks and the one after them.
@@ -387,6 +437,7 @@ impl Stream {
         shape: Shape,
         weights: &[f32],
         ticks: usize,
+        dreams: Option<Dreams>,
     ) -> Result<Self, Box<dyn Error>> {
         if ["SHUAI_WORKER", "SHUAI_CPU_OPTIMIZER"]
             .iter()
@@ -398,9 +449,9 @@ impl Stream {
         if ticks * BOARDS > shape.size() {
             return Err("the network is too small for the order of a round".into());
         }
-        let device = Device::start_with(python, shape, weights, Some(ticks))?;
+        let device = Device::start_with(python, shape, weights, Some(ticks), dreams)?;
         never_block(device.replies.get_ref())?;
-        Ok(Self(device))
+        Ok(Self(device, dreams))
     }
 
     /// Returns the device for weights, checkpoints and tracing.
@@ -454,6 +505,37 @@ impl Stream {
     pub fn set_order(&mut self, order: &[u32]) {
         let range = self.0.parts.gradient.clone();
         numbers_mut(&mut self.0.map[range])[..order.len()].copy_from_slice(order);
+    }
+
+    /// Returns room to plan the dreams of a round, before the first [`Self::learn`].
+    pub fn dream_plan(&mut self) -> Option<DreamPlan<'_>> {
+        let Dreams { steps, boards } = self.1?;
+        let parts = &self.0.parts;
+        let (start, middle) = (parts.dream_moves.start, parts.dream_order.start);
+        let (moves, order) = self.0.map[start..parts.dream_order.end].split_at_mut(middle - start);
+        Some(DreamPlan {
+            steps,
+            boards,
+            moves: numbers_mut(moves),
+            order: numbers_mut(order),
+        })
+    }
+
+    /// Returns the first decisions of the dreams of a batch, their outputs after [`Self::wait`],
+    /// and room for their slopes. The worker takes them as a third half.
+    pub fn dream(&mut self, batch: usize) -> Option<(&[u32], Batch<'_>)> {
+        let Dreams { boards, .. } = self.1?;
+        let parts = &self.0.parts;
+        let (first, rest) = self.0.map[parts.dream_order.start..parts.dream_slopes.end]
+            .split_at_mut(parts.dream_order.len());
+        let (outputs, slopes) = rest.split_at_mut(parts.dream_outputs.len());
+        Some((
+            &numbers(first)[batch * boards..][..boards],
+            Batch {
+                outputs: numbers(outputs),
+                slopes: numbers_mut(slopes),
+            },
+        ))
     }
 
     /// Starts to answer both halves of a batch of the order.

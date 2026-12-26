@@ -23,6 +23,7 @@ mod bf16;
 mod compare;
 mod curriculum;
 mod device;
+mod dream;
 mod imitation;
 mod library;
 mod loss;
@@ -49,6 +50,7 @@ const BASELINE_SHAPE: Shape = Shape {
     layers: 6,
     heads: 8,
     hidden: 768,
+    dynamics: 0,
 };
 
 fn configured_shape() -> Result<Shape, Box<dyn Error>> {
@@ -62,30 +64,40 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
             layers: 4,
             heads: 6,
             hidden: 576,
+            dynamics: 0,
         },
         "small" => Shape {
             width: 128,
             layers: 6,
             heads: 4,
             hidden: 384,
+            dynamics: 0,
         },
         "tiny" => Shape {
             width: 128,
             layers: 4,
             heads: 4,
             hidden: 384,
+            dynamics: 0,
         },
         custom => {
             let nums: Result<Vec<usize>, _> = custom.split(',').map(str::parse).collect();
             let nums = nums?;
-            let [width, layers, heads, hidden] = nums.as_slice() else {
-                return Err("SHUAI_SHAPE must be baseline|medium|small|tiny or W,L,H,D".into());
+            let (&[width, layers, heads, hidden], &[dynamics]) = (match nums.split_at_checked(4) {
+                Some((base, [])) => (base, &[0][..]),
+                Some(parts) => parts,
+                None => (&[][..], &[][..]),
+            }) else {
+                return Err(
+                    "SHUAI_SHAPE must be baseline|medium|small|tiny or W,L,H,D[,dynamics]".into(),
+                );
             };
             Shape {
-                width: *width,
-                layers: *layers,
-                heads: *heads,
-                hidden: *hidden,
+                width,
+                layers,
+                heads,
+                hidden,
+                dynamics,
             }
         }
     };
@@ -158,6 +170,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             let first = match rest.first() {
                 Some(path) => load(path)?,
                 None => Network::random(configured_shape()?, &mut rng),
+            };
+            let first = match std::env::var("SHUAI_DYNAMICS") {
+                Ok(layers) if first.shape().dynamics == 0 => {
+                    first.with_dynamics(layers.parse()?, &mut rng)
+                }
+                _ => first,
             };
             ppo::train(&python, &first, Path::new(output), rounds.parse()?, rng)
         }

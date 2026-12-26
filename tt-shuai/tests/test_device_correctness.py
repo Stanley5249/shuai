@@ -18,6 +18,7 @@ from tt_shuai.reference import (
     OptimizerConfig,
     ReferenceOptimizer,
     forward_backward_reference,
+    imagine_reference,
 )
 from tt_shuai.shape import (
     DEFAULT_SHAPE,
@@ -29,6 +30,7 @@ from tt_shuai.shape import (
     random_weights,
     unflatten_weights,
 )
+from tt_shuai.stream import DreamMemory
 
 pytestmark = pytest.mark.device
 
@@ -324,4 +326,47 @@ def test_matrix_statistics_match_fp32_state(mesh: ttnn.MeshDevice):
             assert row["update_ratio"] is None
         energy += row["gradient_l2"] ** 2
     assert energy**0.5 == pytest.approx(norm, rel=0.002)
+    model.release()
+
+
+def test_imagined_steps_match_the_reference(mesh: ttnn.MeshDevice):
+    """Checks the unrolled dynamics against autograd, with weights that several steps share."""
+    shape = Shape(width=128, layers=2, heads=4, hidden=384, dynamics=1)
+    boards, steps = 256, 3
+    init = random_weights(shape, seed=5)
+    gen = torch.Generator().manual_seed(6)
+    inputs = torch.rand(boards, TOKENS, INPUTS, generator=gen)
+    inputs = (inputs * (inputs > 0.7)).bfloat16()
+    moves = [
+        (torch.rand(boards, TOKENS, INPUTS, generator=gen) > 0.99).bfloat16()
+        for _ in range(steps)
+    ]
+    slopes = [
+        (torch.randn(boards, TOKENS, columns, generator=gen) / boards).bfloat16()
+        for columns in DreamMemory.columns(steps)
+    ]
+
+    def send(tensor: torch.Tensor) -> ttnn.Tensor:
+        rows = tensor.reshape(2, 1, boards // 2 * TOKENS, -1)
+        return upload(mesh, rows, layout=ttnn.ROW_MAJOR_LAYOUT, shard=0)
+
+    model = ShuaiModel(mesh, shape, with_optimizer=False)
+    model.load_weights(init)
+    x, acts, g = send(inputs), list(map(send, moves)), list(map(send, slopes))
+    tape: list[object] = []
+    outs = model.imagine(model.tiles(x), lambda k: model.tiles(acts[k]), steps, tape)
+    grads = model.imagine_backward(
+        tape, g, lambda: model.tiles(x), lambda k: model.tiles(acts[k])
+    )
+    assert not tape
+    ref_outs, ref_grads = imagine_reference(shape, init, inputs, moves, slopes)
+    for place, (out, ref) in enumerate(zip(outs, ref_outs, strict=True)):
+        got = torch.cat([part.float() for part in gather_host(out)]).reshape(ref.shape)
+        error = (got - ref).norm() / ref.norm()
+        assert error < 0.05, f"output {place} differs by {error:.4f}"
+    assert grads.keys() == ref_grads.keys()
+    for name, ref in ref_grads.items():
+        got = sum(part.float() for part in gather_host(grads[name])).reshape(ref.shape)
+        error = (got - ref).norm() / ref.norm()
+        assert error < 0.15, f"gradient of {name} differs by {error:.4f}"
     model.release()

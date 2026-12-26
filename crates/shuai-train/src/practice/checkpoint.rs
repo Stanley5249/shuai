@@ -320,6 +320,7 @@ mod tests {
         layers: 6,
         heads: 8,
         hidden: 768,
+        dynamics: 0,
     };
 
     #[test]

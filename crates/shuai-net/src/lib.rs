@@ -9,6 +9,7 @@
 mod answer;
 mod belief;
 mod bot;
+mod foresight;
 mod frame;
 mod network;
 mod observer;
@@ -20,6 +21,7 @@ mod tactics;
 pub use answer::{Answer, PASS};
 pub use belief::Belief;
 pub use bot::{Shuai, Thoughts};
+pub use foresight::{Foresight, HORIZONS, Moves, RESOURCES, resources};
 pub use frame::Frame;
 pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::Observer;
@@ -49,3 +51,5 @@ pub const GLOBALS: usize = 44;
 pub const INPUTS: usize = CELLS * CHANNELS + GLOBALS;
 /// The numbers of a token after the last layer. [`Answer`] names them.
 pub const OUTPUTS: usize = 96;
+/// The numbers of a token that only learning and imagination read. [`Foresight`] names them.
+pub const FORESIGHT: usize = 128;

@@ -1964,6 +1964,7 @@ mod tests {
                 layers: 2,
                 heads: 2,
                 hidden: 192,
+                dynamics: 0,
             },
             // depth == 16 general AVX2 path
             Shape {
@@ -1971,6 +1972,7 @@ mod tests {
                 layers: 2,
                 heads: 3,
                 hidden: 96,
+                dynamics: 0,
             },
             // non-multiple-of-16 fallback path
             Shape {
@@ -1978,6 +1980,7 @@ mod tests {
                 layers: 1,
                 heads: 3,
                 hidden: 48,
+                dynamics: 0,
             },
         ];
 

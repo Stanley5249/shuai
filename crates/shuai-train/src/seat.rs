@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use fastrand::Rng;
-use shuai_net::{CELLS, Frame, Observer, PASS, TOKENS};
+use shuai_net::{CELLS, Foresight, Frame, Observer, PASS, TOKENS};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
@@ -137,6 +137,27 @@ impl Seat {
             land,
             enemy_army_patch: patch_army,
         }
+    }
+}
+
+impl Seat {
+    /// Returns the slot and scaled army of each owned tile.
+    pub fn board(&self, game: &Game) -> Vec<(u16, f32)> {
+        (self.valid_slots.iter().enumerate())
+            .filter_map(|(tile, &slot)| {
+                let is_mine = game.owner(tile)? == self.player;
+                // An owned tile without an army still has an owner.
+                let army = Foresight::scale_army(game.army(tile), is_mine);
+                Some((
+                    slot,
+                    if is_mine {
+                        army.max(0.01)
+                    } else {
+                        army.min(-0.01)
+                    },
+                ))
+            })
+            .collect()
     }
 }
 

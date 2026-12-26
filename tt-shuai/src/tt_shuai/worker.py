@@ -23,7 +23,7 @@ import ttnn
 from tt_shuai.mesh import BF16, DRAM, MeshContext, allocate, first, flight_span, mapper
 from tt_shuai.model import ShuaiModel
 from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
-from tt_shuai.stream import Stream
+from tt_shuai.stream import MOVE_WORDS, DreamMemory, Stream
 
 if TYPE_CHECKING:
     from tt_shuai.diagnostics import Sample
@@ -347,6 +347,7 @@ def _serve_stream(
     ticks: int,
     weights: torch.Tensor,
     order: torch.Tensor,
+    dream: DreamMemory | None,
     **shared: torch.Tensor,
 ) -> None:
     samples = (
@@ -358,6 +359,7 @@ def _serve_stream(
         ticks,
         order=order.view(torch.int32).numpy().view(np.uint32),
         samples=samples,
+        dream=dream,
         **shared,
     )
     model.load_weights(weights, reset_optimizer=True)
@@ -391,9 +393,10 @@ def _serve_stream(
 def main() -> None:
     path_str, boards_str, *sizes = sys.argv[1:]
     boards = int(boards_str)
-    # A sixth size asks for a PPO stream with rounds of that many ticks.
-    shape = Shape(*map(int, sizes[:4]))
-    ticks = int(sizes[4]) if len(sizes) > 4 else 0
+    # A sixth size asks for a PPO stream with rounds of that many ticks. Two more give the ticks
+    # to imagine and the boards of each batch that do.
+    shape = Shape(*map(int, sizes[:5]))
+    ticks, steps, dreamers = (*map(int, sizes[5:]), 0, 0, 0)[:3]
     size = shape.size()
     rows = boards * TOKENS
 
@@ -412,6 +415,17 @@ def main() -> None:
     inputs = part(torch.bfloat16, rows, INPUTS)
     outputs = part(torch.bfloat16, rows, OUTPUTS)
     slopes = part(torch.bfloat16, rows, OUTPUTS)
+    dream = None
+    if dreamers:
+        numbers = dreamers * TOKENS * sum(DreamMemory.columns(steps))
+        dream = DreamMemory(
+            steps,
+            dreamers,
+            moves=part(torch.int32, ticks, 2, steps * dreamers // 2 * MOVE_WORDS),
+            order=part(torch.int32, ticks * dreamers).numpy().view(np.uint32),
+            outputs=part(torch.bfloat16, numbers),
+            slopes=part(torch.bfloat16, numbers),
+        )
     assert offset == mem.size
 
     chips = 2 if boards >= 2 and boards % 2 == 0 else 1
@@ -427,6 +441,7 @@ def main() -> None:
                 ticks,
                 weights,
                 gradient,
+                dream,
                 inputs=inputs,
                 outputs=outputs,
                 slopes=slopes,
