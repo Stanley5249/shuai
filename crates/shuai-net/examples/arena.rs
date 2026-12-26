@@ -1043,6 +1043,88 @@ unsafe fn gemm_packed_avx2_panels(
                 row += 6;
             }
 
+            // Specialized 4x16 tail (handles 64 % 6 == 4 in ONE pass over B instead of 4).
+            if row + 4 <= rows {
+                let mut c00;
+                let mut c01;
+                let mut c10;
+                let mut c11;
+                let mut c20;
+                let mut c21;
+                let mut c30;
+                let mut c31;
+                if accumulate {
+                    unsafe {
+                        c00 = _mm256_loadu_ps(c_ptr.add(row * n_total + col));
+                        c01 = _mm256_loadu_ps(c_ptr.add(row * n_total + col + 8));
+                        c10 = _mm256_loadu_ps(c_ptr.add((row + 1) * n_total + col));
+                        c11 = _mm256_loadu_ps(c_ptr.add((row + 1) * n_total + col + 8));
+                        c20 = _mm256_loadu_ps(c_ptr.add((row + 2) * n_total + col));
+                        c21 = _mm256_loadu_ps(c_ptr.add((row + 2) * n_total + col + 8));
+                        c30 = _mm256_loadu_ps(c_ptr.add((row + 3) * n_total + col));
+                        c31 = _mm256_loadu_ps(c_ptr.add((row + 3) * n_total + col + 8));
+                    }
+                } else {
+                    c00 = zero;
+                    c01 = zero;
+                    c10 = zero;
+                    c11 = zero;
+                    c20 = zero;
+                    c21 = zero;
+                    c30 = zero;
+                    c31 = zero;
+                }
+                let a0 = unsafe { a_ptr.add(row * k_total + k0) };
+                let a1 = unsafe { a_ptr.add((row + 1) * k_total + k0) };
+                let a2 = unsafe { a_ptr.add((row + 2) * k_total + k0) };
+                let a3 = unsafe { a_ptr.add((row + 3) * k_total + k0) };
+                let mut bp = bp_panel;
+                for dk in 0..k_len {
+                    unsafe {
+                        let b0 = _mm256_load_ps(bp);
+                        let b1 = _mm256_load_ps(bp.add(8));
+                        bp = bp.add(16);
+
+                        let av0 = _mm256_broadcast_ss(&*a0.add(dk));
+                        c00 = _mm256_fmadd_ps(av0, b0, c00);
+                        c01 = _mm256_fmadd_ps(av0, b1, c01);
+
+                        let av1 = _mm256_broadcast_ss(&*a1.add(dk));
+                        c10 = _mm256_fmadd_ps(av1, b0, c10);
+                        c11 = _mm256_fmadd_ps(av1, b1, c11);
+
+                        let av2 = _mm256_broadcast_ss(&*a2.add(dk));
+                        c20 = _mm256_fmadd_ps(av2, b0, c20);
+                        c21 = _mm256_fmadd_ps(av2, b1, c21);
+
+                        let av3 = _mm256_broadcast_ss(&*a3.add(dk));
+                        c30 = _mm256_fmadd_ps(av3, b0, c30);
+                        c31 = _mm256_fmadd_ps(av3, b1, c31);
+                    }
+                }
+                if apply_relu {
+                    c00 = _mm256_max_ps(c00, zero);
+                    c01 = _mm256_max_ps(c01, zero);
+                    c10 = _mm256_max_ps(c10, zero);
+                    c11 = _mm256_max_ps(c11, zero);
+                    c20 = _mm256_max_ps(c20, zero);
+                    c21 = _mm256_max_ps(c21, zero);
+                    c30 = _mm256_max_ps(c30, zero);
+                    c31 = _mm256_max_ps(c31, zero);
+                }
+                unsafe {
+                    _mm256_storeu_ps(c_ptr.add(row * n_total + col), c00);
+                    _mm256_storeu_ps(c_ptr.add(row * n_total + col + 8), c01);
+                    _mm256_storeu_ps(c_ptr.add((row + 1) * n_total + col), c10);
+                    _mm256_storeu_ps(c_ptr.add((row + 1) * n_total + col + 8), c11);
+                    _mm256_storeu_ps(c_ptr.add((row + 2) * n_total + col), c20);
+                    _mm256_storeu_ps(c_ptr.add((row + 2) * n_total + col + 8), c21);
+                    _mm256_storeu_ps(c_ptr.add((row + 3) * n_total + col), c30);
+                    _mm256_storeu_ps(c_ptr.add((row + 3) * n_total + col + 8), c31);
+                }
+                row += 4;
+            }
+
             while row < rows {
                 let mut c00 = if accumulate {
                     unsafe { _mm256_loadu_ps(c_ptr.add(row * n_total + col)) }

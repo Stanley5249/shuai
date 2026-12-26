@@ -11,6 +11,10 @@ fmt: _fmt-rust _fmt-oxfmt _fmt-just
 [parallel]
 check: (_fmt-rust "--check") (_fmt-oxfmt "--check") (_fmt-just "--check") lint lint-web lint-styles typecheck-web typecheck-server
 
+# Check Rust formatting and clippy only (fast loop when web files did not change).
+[parallel]
+check-rust: (_fmt-rust "--check") lint
+
 # Lint every Rust target.
 lint:
     cargo clippy --quiet --workspace --all-targets -- -D warnings
@@ -41,6 +45,10 @@ test: test-targets test-docs test-web
 # Run workspace target tests, such as `just test-targets --stress-count 10`.
 test-targets *args:
     cargo nextest run --workspace --all-targets {{ args }}
+
+# Run fast bot, search, and training unit tests (skipping slow opening/Socket.IO suites).
+test-bot *args:
+    cargo nextest run -p shuai-net -p shuai-train {{ args }}
 
 # Run workspace doctests.
 test-docs:
@@ -80,6 +88,14 @@ dev: _dev-server _dev-web
 # Compare two Shuai checkpoints, such as `just arena networks/a.safetensors networks/b.safetensors 200`.
 arena *args:
     cargo run --quiet --release -p shuai-net --example arena -- {{ args }}
+
+# Compare two Shuai checkpoints on a single Wormhole chip with concurrent batching.
+tt-arena *args:
+    cargo run --quiet --release -p shuai --example tt_arena -- {{ args }}
+
+# Replay and audit all Parquet recordings in one or two `SHUAI_RECORD` directories.
+replay-audit *args:
+    cargo run --quiet --release -p shuai-train --example replay_audit -- {{ args }}
 
 # Report who won the recorded games of a bot, such as `just results replays shuai`.
 results *args:
