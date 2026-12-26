@@ -26,6 +26,9 @@ MOVE_WORDS = 32
 MOVE_ENTRIES = 4
 
 HALVES = 2
+# One of so many boards of each half also gets an answer from the rival. Each core gathers an equal
+# run of boards, so a chip needs a multiple of 64. `device.rs` agrees.
+RIVAL_STRIDE = 4
 WORK, MOVE = 0, 1
 type Numbers = npt.NDArray[np.uint32]
 
@@ -71,6 +74,7 @@ class Stream:
         order: Numbers,
         samples: bool,
         dream: DreamMemory | None = None,
+        rival: tuple[ShuaiModel, torch.Tensor] | None = None,
     ) -> None:
         self.mesh = mesh
         self.dream = dream
@@ -149,6 +153,27 @@ class Stream:
         self.reading: list[Any] = [None] * (HALVES + 1)
         if dream is not None:
             self._open_dream(dream)
+        self.rival = None
+        if rival is not None:
+            self.rival, memory = rival
+            count = self.share // RIVAL_STRIDE
+            self.rival_index = [
+                allocate(
+                    (1, 1, 1, FIELDS * count),
+                    ttnn.uint32,
+                    mesh,
+                    layout=ttnn.ROW_MAJOR_LAYOUT,
+                )
+                for _ in range(HALVES)
+            ]
+            self.host_rival = [
+                ttnn.from_torch(
+                    half.view(self.chips, 1, count * TOKENS, -1),
+                    layout=ttnn.ROW_MAJOR_LAYOUT,
+                    mesh_mapper=mapper(mesh, shard=0),
+                )
+                for half in memory.chunk(HALVES)
+            ]
         self._capture(samples=samples)
 
     def _open_dream(self, dream: DreamMemory) -> None:
@@ -276,8 +301,19 @@ class Stream:
             model.apply(stacked, norm_sq)
             return stacked, norm_sq
 
+        def oppose(half: int) -> ttnn.Tensor:
+            assert self.rival is not None
+            boards = gather_boards(self.slots[0][0], self.rival_index[half])
+            out = self.rival.answer(boards)
+            return ttnn.untilize(out, use_multicore=True, memory_config=DRAM)
+
         # Every program has to exist before the first trace.
         warm = [answer(0), learn(0)]
+        if self.rival is not None:
+            for half in range(HALVES):
+                self._send_rival(half, half * (self.boards // HALVES))
+            ttnn.synchronize_device(self.mesh)
+            warm.append(oppose(0))
         one = backward(0, warm[1][1])
         parts = [one, one]
         if dream is not None:
@@ -304,6 +340,9 @@ class Stream:
 
         halves = range(HALVES)
         self.answers = [capture(lambda h=h: answer(h)) for h in halves]
+        self.rivals = []
+        if self.rival is not None:
+            self.rivals = [capture(lambda h=h: oppose(h)) for h in halves]
         self.learns = [capture(lambda h=h: learn(h)) for h in halves]
         if dream is not None:
             self.learns.append(capture(imagine))
@@ -320,11 +359,11 @@ class Stream:
         self.host_norm_sq = ttnn.allocate_tensor_on_host(self.norm_sq.spec, self.mesh)
 
     def release(self) -> None:
-        for trace, _ in [*self.answers, *self.learns, *self.backwards]:
+        for trace, _ in [*self.answers, *self.rivals, *self.learns, *self.backwards]:
             ttnn.release_trace(self.mesh, trace)
         ttnn.release_trace(self.mesh, self.finish_trace)
         self.kept.clear()
-        del self.answers, self.learns, self.backwards, self.stacked, self.norm_sq
+        del self.answers, self.rivals, self.learns, self.backwards, self.stacked, self.norm_sq
 
     def _send_index(self, half: int, wanted: Numbers) -> None:
         """Sends where the wanted boards are. Each chip can only read its own."""
@@ -344,6 +383,13 @@ class Stream:
             ttnn.wait_for_event(MOVE, self.reading[half])
             self.reading[half] = None
         ttnn.copy_host_to_device_tensor(host, self.index[half], cq_id=MOVE)
+
+    def _send_rival(self, half: int, base: int) -> None:
+        wanted = base + np.arange(RIVAL_STRIDE - 1, self.boards // HALVES, RIVAL_STRIDE)
+        table = torch.from_numpy(self.where[wanted].reshape(self.chips, 1, 1, -1))
+        ttnn.copy_host_to_device_tensor(
+            self._words(table), self.rival_index[half], cq_id=MOVE
+        )
 
     def _send_dream(self, wanted: Numbers, batch: int) -> None:
         """Sends where the first boards of a dream are, and the moves that follow."""
@@ -390,9 +436,17 @@ class Stream:
             [self.addresses[slot][chunk], first, words], axis=1
         )
         self._send_index(half, np.arange(base, base + size, dtype=np.uint32))
+        if self.rivals:
+            self._send_rival(half, base)
         self._after(MOVE, WORK)
         trace, out = self.answers[half]
         ttnn.execute_trace(self.mesh, trace, cq_id=WORK, blocking=False)
+        if self.rivals:
+            trace, rival_out = self.rivals[half]
+            ttnn.execute_trace(self.mesh, trace, cq_id=WORK, blocking=False)
+            ttnn.copy_device_to_host_tensor(
+                rival_out, self.host_rival[half], blocking=False, cq_id=WORK
+            )
         # A read on the other queue would hold back the inputs of the other half.
         return self._read(half, out, WORK)
 

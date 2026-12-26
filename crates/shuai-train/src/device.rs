@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use memmap2::MmapMut;
-use shuai_net::{FORESIGHT, INPUTS, OUTPUTS, Shape, TOKENS};
+use shuai_net::{Answer, CELLS, FORESIGHT, INPUTS, OUTPUTS, Shape, TOKENS};
 
 use crate::bf16::Bf16;
 use crate::sparse::{HALF_WORDS, Place, Sheet};
@@ -51,6 +51,9 @@ pub struct DreamPlan<'a> {
     pub moves: &'a mut [u32],
     pub order: &'a mut [u32],
 }
+
+/// One of so many boards of each half also gets an answer from the rival. `stream.py` agrees.
+pub const RIVAL_STRIDE: usize = 4;
 
 /// The accelerator, behind a Python process that shares memory with this one.
 ///
@@ -105,12 +108,13 @@ struct Parts {
     dream_order: Range<usize>,
     dream_outputs: Range<usize>,
     dream_slopes: Range<usize>,
+    rival_outputs: Range<usize>,
 }
 
 impl Device {
     /// Starts the worker with `python`, a command line that has TTNN.
     pub fn start(python: &str, shape: Shape, weights: &[f32]) -> Result<Self, Box<dyn Error>> {
-        Self::start_with(python, shape, weights, None, None)
+        Self::start_with(python, shape, weights, None, None, false)
     }
 
     fn start_with(
@@ -119,9 +123,10 @@ impl Device {
         weights: &[f32],
         ticks: Option<usize>,
         dreams: Option<Dreams>,
+        has_rival: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        if (shape.dynamics > 0) != dreams.is_some() && ticks.is_some() {
-            eprintln!("the dynamics of the network do not learn in this run");
+        if ticks.is_some() && (shape.dynamics > 0) != dreams.is_some() {
+            return Err("a network with dynamics learns from dreams, and only that one".into());
         }
         let use_legacy = std::env::var("SHUAI_WORKER").as_deref() == Ok("legacy");
         let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
@@ -156,6 +161,11 @@ impl Device {
             dream_order: part(4 * dream_ticks * boards),
             dream_outputs: part(2 * dream_numbers),
             dream_slopes: part(2 * dream_numbers),
+            rival_outputs: part(if has_rival {
+                2 * BOARDS / RIVAL_STRIDE * BOARD_OUTPUTS
+            } else {
+                0
+            }),
         };
         let path = PathBuf::from(format!("/dev/shm/shuai-train-{}", std::process::id()));
         let mut map = share(&path, end)?;
@@ -214,8 +224,14 @@ impl Device {
             .args(
                 dreams
                     .iter()
+                    .copied()
+                    .chain((has_rival && dreams.is_none()).then_some(Dreams {
+                        steps: 0,
+                        boards: 0,
+                    }))
                     .flat_map(|one| [one.steps, one.boards].map(|size| size.to_string())),
             )
+            .args(has_rival.then_some("1"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -438,6 +454,7 @@ impl Stream {
         weights: &[f32],
         ticks: usize,
         dreams: Option<Dreams>,
+        has_rival: bool,
     ) -> Result<Self, Box<dyn Error>> {
         if ["SHUAI_WORKER", "SHUAI_CPU_OPTIMIZER"]
             .iter()
@@ -449,7 +466,7 @@ impl Stream {
         if ticks * BOARDS > shape.size() {
             return Err("the network is too small for the order of a round".into());
         }
-        let device = Device::start_with(python, shape, weights, Some(ticks), dreams)?;
+        let device = Device::start_with(python, shape, weights, Some(ticks), dreams, has_rival)?;
         never_block(device.replies.get_ref())?;
         Ok(Self(device, dreams))
     }
@@ -457,6 +474,38 @@ impl Stream {
     /// Returns the device for weights, checkpoints and tracing.
     pub fn device(&mut self) -> &mut Device {
         &mut self.0
+    }
+
+    /// Lets a network with other weights choose the moves of the last seat of every second table.
+    pub fn load_rival(&mut self, weights: &[f32]) -> Result<(), Box<dyn Error>> {
+        let range = self.0.parts.weights.clone();
+        write(&mut self.0.map[range], weights);
+        self.0.run("load_rival")
+    }
+
+    /// Replaces the moves of the rival's boards by its own, after [`Self::wait`]. What the critic
+    /// thinks of them stays.
+    pub fn take_rival(&mut self, half: usize) {
+        let parts = &self.0.parts;
+        let (start, middle) = (parts.outputs.start, parts.rival_outputs.start);
+        let (outputs, rival) =
+            self.0.map[start..parts.rival_outputs.end].split_at_mut(middle - start);
+        let outputs: &mut [Bf16] = numbers_mut(outputs);
+        let boards = outputs[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS]
+            .chunks_mut(BOARD_OUTPUTS)
+            .skip(RIVAL_STRIDE - 1)
+            .step_by(RIVAL_STRIDE);
+        let answers = HALF / RIVAL_STRIDE * BOARD_OUTPUTS;
+        let rival: &[Bf16] = &numbers(rival)[half * answers..][..answers];
+        let pass = Answer::pass_outputs()
+            .next()
+            .expect("each token has a share");
+        for (board, rival) in boards.zip(rival.chunks(BOARD_OUTPUTS)) {
+            for (token, rival) in board.chunks_mut(OUTPUTS).zip(rival.chunks(OUTPUTS)) {
+                token[..8 * CELLS].copy_from_slice(&rival[..8 * CELLS]);
+                token[pass] = rival[pass];
+            }
+        }
     }
 
     /// Returns the outputs of a half after [`Self::wait`], and room for its next boards.

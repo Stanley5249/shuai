@@ -27,7 +27,9 @@ use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
 use crate::curriculum::{Tier, build_game};
-use crate::device::{BOARD_OUTPUTS, BOARDS, Batch, CHIPS, Dreams, HALF, HALVES, Stream, chip_of};
+use crate::device::{
+    BOARD_OUTPUTS, BOARDS, Batch, CHIPS, Dreams, HALF, HALVES, RIVAL_STRIDE, Stream, chip_of,
+};
 use crate::dream;
 use crate::library::{self, Record, Script};
 use crate::loss::{Economy, Lesson, Truth, sigmoid, softmax_in_place};
@@ -105,6 +107,9 @@ struct Settings {
     /// The share of games that repeat a game of people from `SHUAI_HUMANS`.
     #[serde(default)]
     humans: f32,
+    /// The share of every second table's games in which an earlier snapshot plays one seat.
+    #[serde(default)]
+    league: f32,
     /// The weight of predicting the economy, which only shapes what the trunk knows.
     #[serde(default)]
     economy: f32,
@@ -160,6 +165,7 @@ impl Default for Settings {
             imitate: 0.0,
             imitated: a_quarter(),
             humans: 0.0,
+            league: 0.0,
             economy: 0.0,
             dreams: 0,
             dream_steps: 5,
@@ -366,13 +372,19 @@ struct Table {
     growth: [[f32; 2]; GROWTH.len()],
     /// The seats that the hand-written strategy plays in this game.
     strategies: [Option<Strategy>; 2],
+    /// Whether the rival answers for the last seat at this table, and whether it plays this game.
+    has_rival: bool,
+    meets_rival: bool,
 }
 
 impl Table {
-    fn new(planners: &Planners, settings: Settings, mut rng: Rng) -> Self {
+    fn new(planners: &Planners, settings: Settings, has_rival: bool, mut rng: Rng) -> Self {
         let now = planners.next(settings, &mut rng);
+        let meets_rival = has_rival && now.script.is_none() && rng.f32() < settings.league;
         Self {
-            strategies: now.strategies(settings, &mut rng),
+            strategies: now.strategies(settings, meets_rival, &mut rng),
+            has_rival,
+            meets_rival,
             potential: now.potential(),
             growth: Default::default(),
             now,
@@ -389,15 +401,23 @@ impl Table {
         self.now = planners.next(settings, &mut self.rng);
         self.potential = self.now.potential();
         self.growth = Default::default();
-        self.strategies = self.now.strategies(settings, &mut self.rng);
+        self.meets_rival =
+            self.has_rival && self.now.script.is_none() && self.rng.f32() < settings.league;
+        self.strategies = (self.now).strategies(settings, self.meets_rival, &mut self.rng);
     }
 }
 
 impl Start {
-    fn strategies(&self, settings: Settings, rng: &mut Rng) -> [Option<Strategy>; 2] {
-        match self.script {
-            Some(_) => [None, None],
-            None => pick_strategies(settings, rng),
+    fn strategies(
+        &self,
+        settings: Settings,
+        meets_rival: bool,
+        rng: &mut Rng,
+    ) -> [Option<Strategy>; 2] {
+        if self.script.is_some() || meets_rival {
+            [None, None]
+        } else {
+            pick_strategies(settings, rng)
         }
     }
 }
@@ -585,6 +605,8 @@ struct Tally {
 struct Rollout {
     growth: [[f32; 2]; GROWTH.len()],
     tally: [Tally; 3],
+    /// Games against earlier snapshots, and how many of them the policy won.
+    league: [usize; 2],
     games: Vec<GameRecord>,
     recording: bool,
     timing: Option<PlayTiming>,
@@ -826,6 +848,7 @@ pub fn train(
         first.weights(),
         settings.ticks,
         settings.dreams(),
+        settings.league > 0.0,
     )?;
     if let Some(path) = &resume {
         let saved: Progress = serde_json::from_slice(&fs::read(schedule_path(path))?)?;
@@ -865,10 +888,17 @@ pub fn train(
     };
     let planners = Planners::start(library, begin, settings.small_maps, &mut rng);
     let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
-    let mut tables: Vec<Table> = (rngs.into_par_iter())
-        .map(|rng| Table::new(&planners, settings, rng))
+    let mut tables: Vec<Table> = (rngs.into_par_iter().enumerate())
+        .map(|(index, rng)| {
+            let has_rival = (2 * index + 2).is_multiple_of(RIVAL_STRIDE);
+            Table::new(&planners, settings, has_rival, rng)
+        })
         .collect();
     let mut team = Team::on(&cores);
+    let mut league = League::open(snapshots.as_deref(), state.round, first)?;
+    if settings.league > 0.0 {
+        stream.load_rival(league.pick(&mut rng))?;
+    }
     play(
         &mut stream,
         &mut team,
@@ -884,6 +914,9 @@ pub fn train(
     while state.round < last_round {
         let progress = state.round as f32 / state.rounds as f32;
         planners.set_progress(progress);
+        if settings.league > 0.0 && state.round.is_multiple_of(League::ROUNDS) {
+            stream.load_rival(league.pick(&mut rng))?;
+        }
         state.round += 1;
         let clock = Instant::now();
         let _span = recorder.as_ref().map(|writer| {
@@ -1080,6 +1113,7 @@ pub fn train(
             "tactical": games(Tier::Tactical),
             "medium": games(Tier::Medium),
             "full": games(Tier::Full),
+            "league": {"rival_round": league.now, "games": rollout.league[0], "won": rollout.league[1]},
         });
         println!("{line}");
         if let Some(writer) = &recorder {
@@ -1106,6 +1140,9 @@ pub fn train(
             }
             let average = stream.device().export_average()?.to_vec();
             save(output, shape, &average)?;
+            if state.round.is_multiple_of(5 * SAVE) {
+                league.past.push((state.round, average.clone()));
+            }
             if let Some(folder) = &snapshots
                 && (state.round.is_multiple_of(5 * SAVE) || state.round == last_round)
             {
@@ -1127,6 +1164,40 @@ pub fn train(
 
 fn schedule_path(checkpoint: &Path) -> PathBuf {
     checkpoint.with_extension("schedule.json")
+}
+
+/// The snapshots of a run that its policy keeps playing, so that it does not forget how to beat
+/// what it beat before.
+struct League {
+    past: Vec<(usize, Vec<f32>)>,
+    /// The round of the snapshot that plays.
+    now: usize,
+}
+
+impl League {
+    /// Rounds that a snapshot plays before another one takes its seats.
+    const ROUNDS: usize = 10;
+
+    fn open(folder: Option<&Path>, round: usize, first: &Network) -> Result<Self, Box<dyn Error>> {
+        let mut past = vec![(0, first.weights().to_vec())];
+        for number in (5 * SAVE..=round).step_by(5 * SAVE) {
+            if let Some(folder) = folder
+                && let Ok(file) = fs::read(folder.join(format!("round-{number:05}.safetensors")))
+            {
+                past.push((number, Network::decode(&file)?.weights().to_vec()));
+            }
+        }
+        Ok(Self { past, now: 0 })
+    }
+
+    /// Takes any snapshot or a late one with equal chance.
+    fn pick(&mut self, rng: &mut Rng) -> &[f32] {
+        let count = self.past.len();
+        let least = if rng.bool() { 0 } else { count * 3 / 4 };
+        let (round, weights) = &self.past[rng.usize(least..count)];
+        self.now = *round;
+        weights
+    }
 }
 
 type Played = (Vec<Vec<Decision>>, Vec<([f32; 2], Economy)>);
@@ -1171,6 +1242,9 @@ fn play(
         for (half, tables) in halves.iter_mut().enumerate() {
             let start = Instant::now();
             stream.wait()?;
+            if settings.league > 0.0 {
+                stream.take_rival(half);
+            }
             let answered = Instant::now();
             let (outputs, sheet) = stream.turn(half);
             let outputs = outputs.as_chunks::<{ 2 * BOARD_OUTPUTS }>().0;
@@ -1228,6 +1302,10 @@ impl Rollout {
             sum[0] += add[0];
             sum[1] += add[1];
         }
+        if let Some(is_won) = finish.beat_past {
+            self.league[0] += 1;
+            self.league[1] += usize::from(is_won);
+        }
         let one = &mut self.tally[finish.tier as usize];
         if let Some(is_won) = finish.beat_rival {
             one.rival[0] += 1;
@@ -1246,6 +1324,8 @@ struct Finish {
     growth: [[f32; 2]; GROWTH.len()],
     /// Whether the policy beat the rival, if it played one.
     beat_rival: Option<bool>,
+    /// Whether the policy beat an earlier snapshot, if it played one.
+    beat_past: Option<bool>,
     record: Option<Box<GameRecord>>,
     tier: Tier,
     is_decided: bool,
@@ -1327,6 +1407,9 @@ fn play_table(
                 choice = place;
                 source = Source::Teacher;
             }
+        }
+        if table.meets_rival && player == 1 {
+            source = Source::Rival;
         }
         if let Some(log) = &mut now.log {
             log.choose(now.game.turn(), player, chosen[player], actions.len());
@@ -1410,6 +1493,7 @@ fn play_table(
             [Some(_), None] => Some(winner == Some(1)),
             _ => None,
         },
+        beat_past: table.meets_rival.then_some(winner == Some(0)),
         record: now
             .log
             .take()

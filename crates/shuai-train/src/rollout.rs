@@ -511,7 +511,14 @@ impl Searcher {
     pub fn start(python: &str, network: &Network) -> Result<Self, Box<dyn Error>> {
         let cores = Cores::split(SPARE_CORES);
         cores.leave_team();
-        let mut stream = Stream::start(python, network.shape(), network.weights(), SLOTS, None)?;
+        let mut stream = Stream::start(
+            python,
+            network.shape(),
+            network.weights(),
+            SLOTS,
+            None,
+            false,
+        )?;
         stream.device().init_optimizer(network.weights(), 0.998)?;
         Ok(Self {
             card: Card {

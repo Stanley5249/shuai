@@ -31,6 +31,8 @@ def gather_boards(chunk: ttnn.Tensor, index: ttnn.Tensor) -> ttnn.Tensor:
     width = INPUTS // TILE
     where = all_cores(mesh)
     share = per_core(mesh, boards)
+    if boards % len(share):
+        raise ValueError(f"{boards} boards do not spread evenly over {len(share)} cores")
     out = allocate(
         (1, 1, boards * TOKENS, INPUTS),
         BF16,

@@ -23,7 +23,7 @@ import ttnn
 from tt_shuai.mesh import BF16, DRAM, MeshContext, allocate, first, flight_span, mapper
 from tt_shuai.model import ShuaiModel
 from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
-from tt_shuai.stream import MOVE_WORDS, DreamMemory, Stream
+from tt_shuai.stream import MOVE_WORDS, RIVAL_STRIDE, DreamMemory, Stream
 
 if TYPE_CHECKING:
     from tt_shuai.diagnostics import Sample
@@ -348,6 +348,7 @@ def _serve_stream(
     weights: torch.Tensor,
     order: torch.Tensor,
     dream: DreamMemory | None,
+    rival: tuple[ShuaiModel, torch.Tensor] | None,
     **shared: torch.Tensor,
 ) -> None:
     samples = (
@@ -360,6 +361,7 @@ def _serve_stream(
         order=order.view(torch.int32).numpy().view(np.uint32),
         samples=samples,
         dream=dream,
+        rival=rival,
         **shared,
     )
     model.load_weights(weights, reset_optimizer=True)
@@ -375,7 +377,11 @@ def _serve_stream(
             parts, tag = parts[:-5], parts[-4:]
         if not parts:
             continue
-        if parts[0] not in busy:
+        if parts[0] == "load_rival" and rival is not None:
+            ttnn.synchronize_device(mesh)
+            rival[0].load_weights(weights)
+            _reply("done")
+        elif parts[0] not in busy:
             _reply(_state(model, weights, parts))
         elif tag:
             run_id, attempt, training_round, step = tag
@@ -388,15 +394,17 @@ def _serve_stream(
     ttnn.synchronize_device(mesh)
     stream.release()
     model.release()
+    if rival is not None:
+        rival[0].release()
 
 
 def main() -> None:
     path_str, boards_str, *sizes = sys.argv[1:]
     boards = int(boards_str)
     # A sixth size asks for a PPO stream with rounds of that many ticks. Two more give the ticks
-    # to imagine and the boards of each batch that do.
+    # to imagine and the boards of each batch that do, and the last one asks for a rival.
     shape = Shape(*map(int, sizes[:5]))
-    ticks, steps, dreamers = (*map(int, sizes[5:]), 0, 0, 0)[:3]
+    ticks, steps, dreamers, has_rival = (*map(int, sizes[5:]), 0, 0, 0, 0)[:4]
     size = shape.size()
     rows = boards * TOKENS
 
@@ -426,6 +434,9 @@ def main() -> None:
             outputs=part(torch.bfloat16, numbers),
             slopes=part(torch.bfloat16, numbers),
         )
+    rival_outputs = None
+    if has_rival:
+        rival_outputs = part(torch.bfloat16, rows // RIVAL_STRIDE, OUTPUTS)
     assert offset == mem.size
 
     chips = 2 if boards >= 2 and boards % 2 == 0 else 1
@@ -435,6 +446,10 @@ def main() -> None:
         model = ShuaiModel(mesh, shape, keep=0.995, with_optimizer=True)
         model.load_weights(weights, reset_optimizer=True)
         if ticks:
+            rival = None
+            if rival_outputs is not None:
+                rival = ShuaiModel(mesh, shape, with_optimizer=False), rival_outputs
+                rival[0].load_weights(weights)
             _serve_stream(
                 mesh,
                 model,
@@ -442,6 +457,7 @@ def main() -> None:
                 weights,
                 gradient,
                 dream,
+                rival,
                 inputs=inputs,
                 outputs=outputs,
                 slopes=slopes,
