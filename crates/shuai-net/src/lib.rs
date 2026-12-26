@@ -24,7 +24,8 @@ pub use search::{
     SEARCH_WEIGHTS, SearchConfig, SearchWeights, SelfPlayCandidate, propose_selfplay_candidates,
     rank_candidates, static_board_eval,
 };
-use tactics::{OpeningPlan, OpeningStep, is_safe_move, tactical_move};
+pub use tactics::{OpeningPlan, OpeningStep};
+use tactics::{is_safe_move, tactical_move};
 
 /// The default fast-path board side in tiles (24x24 -> 8x8 = 64 tokens).
 /// Larger maps scale dynamically by `PATCH` without fixed padding.

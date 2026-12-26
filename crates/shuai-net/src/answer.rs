@@ -9,6 +9,7 @@ const LAND: usize = GENERAL + CELLS;
 const PASSING: usize = LAND + CELLS;
 const WINNING: usize = PASSING + 1;
 const ENEMY_ARMY: usize = WINNING + 1;
+const VALUE: usize = ENEMY_ARMY + 1;
 
 /// What the network says about one position.
 #[derive(Debug, Clone, Copy)]
@@ -57,6 +58,12 @@ impl<'a> Answer<'a> {
     #[must_use]
     pub fn win(self) -> f32 {
         self.mean(WINNING)
+    }
+
+    /// Returns the shaped return that training expects. Older weights never learned it.
+    #[must_use]
+    pub fn value(self) -> f32 {
+        self.mean(VALUE)
     }
 
     /// Returns the logit of the opponent's general being in a slot.
@@ -118,5 +125,10 @@ impl<'a> Answer<'a> {
     /// Iterates over the outputs whose mean is the logit of winning on the `24x24` fast path.
     pub fn win_outputs() -> impl Iterator<Item = usize> {
         (0..TOKENS).map(|token| token * OUTPUTS + WINNING)
+    }
+
+    /// Iterates over the outputs whose mean is the expected return on the `24x24` fast path.
+    pub fn value_outputs() -> impl Iterator<Item = usize> {
+        (0..TOKENS).map(|token| token * OUTPUTS + VALUE)
     }
 }

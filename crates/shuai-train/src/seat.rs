@@ -86,6 +86,7 @@ impl Seat {
         }
         Truth {
             general: frame.slot(home),
+            is_known: self.observer.enemy_home().is_some(),
             valid_slots,
             land,
             enemy_army_patch: patch_army,

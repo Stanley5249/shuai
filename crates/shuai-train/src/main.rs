@@ -4,6 +4,7 @@
 //! shuai-train export-replay <game.json> <output.gior>
 //! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
 //! shuai-train self-play <seed> <output> <rounds>
+//! shuai-train ppo <seed> <output> <rounds> [first weights]
 //! shuai-train practice <weights> <output> [minutes]
 //! shuai-train compare <first weights> <second weights>
 //! ```
@@ -24,6 +25,7 @@ mod imitation;
 mod library;
 mod loss;
 mod optimizer;
+mod ppo;
 mod practice;
 mod profile;
 mod seat;
@@ -146,6 +148,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                 rng,
             )
         }
+        ["ppo", seed, output, rounds, rest @ ..] => {
+            let mut rng = Rng::with_seed(seed.parse()?);
+            let first = match rest.first() {
+                Some(path) => load(path)?,
+                None => Network::random(configured_shape()?, &mut rng),
+            };
+            ppo::train(&python, &first, Path::new(output), rounds.parse()?, rng)
+        }
         ["practice", first, output, rest @ ..] => practice::practice(
             &python,
             &load(first)?,
@@ -160,7 +170,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             seed.parse()?,
             generations.parse()?,
         ),
-        _ => Err("use export-replay, imitate, self-play, practice, compare or tune-search".into()),
+        _ => Err(
+            "use export-replay, imitate, self-play, ppo, practice, compare or tune-search".into(),
+        ),
     }
 }
 

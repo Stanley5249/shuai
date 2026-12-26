@@ -1225,7 +1225,7 @@ fn grade(samples: &[Option<Sample>], Batch { outputs, slopes }: Batch<'_>) -> Ba
             }
 
             let win_error = lesson.learn_win(sample.target_win, WIN_WEIGHT);
-            let general = lesson.learn_truth(&sample.truth);
+            let general = lesson.learn_truth(&sample.truth, 1.0);
             lesson.finish(share, slopes);
             let best = (0..chances.len()).max_by(|&a, &b| chances[a].total_cmp(&chances[b]));
             BatchMetrics {
@@ -1255,7 +1255,7 @@ mod metrics_tests {
 
     #[test]
     fn only_unseen_generals_contribute_to_hidden_loss() {
-        let sample = |general_hidden| {
+        let sample = |general_hidden: bool| {
             Some(Sample {
                 actions: vec![0, u16::try_from(PASS).unwrap()],
                 choice: 0,
@@ -1265,6 +1265,7 @@ mod metrics_tests {
                 target_win: 0.9,
                 truth: Truth {
                     general: 0,
+                    is_known: !general_hidden,
                     valid_slots: vec![0, 1],
                     land: vec![0],
                     enemy_army_patch: [0.; shuai_net::TOKENS],

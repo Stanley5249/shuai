@@ -33,7 +33,7 @@ pub struct Device {
     flight: Option<Flight>,
 }
 
-#[derive(serde::Deserialize, parquet_derive::ParquetRecordWriter)]
+#[derive(serde::Serialize, serde::Deserialize, parquet_derive::ParquetRecordWriter)]
 pub struct MatrixGradient {
     #[serde(skip)]
     pub round_id: usize,

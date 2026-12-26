@@ -1,0 +1,902 @@
+//! Trains with proximal policy optimization (PPO) on games between copies of one policy.
+//!
+//! Each tick needs a single forward pass for every seat. Rewards read the simulator's true
+//! scores, but the policy only reads its own observations. Full maps start where the planned
+//! opening ends, because the bot plays the same opening.
+
+use std::error::Error;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::time::Instant;
+
+use fastrand::Rng;
+use rayon::prelude::*;
+use rayon::{ThreadPool, ThreadPoolBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use shuai_net::{Answer, Network, OpeningPlan, OpeningStep, PASS};
+use shuai_sim::prelude::*;
+
+use crate::bf16::Bf16;
+use crate::curriculum::{Tier, build_game};
+use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
+use crate::loss::{Lesson, Truth, logits, sigmoid, softmax};
+use crate::practice::tick_with_moves;
+use crate::save;
+use crate::seat::Seat;
+
+const TABLES: usize = BOARDS / 2;
+const AVERAGE_KEEP: f32 = 0.998;
+const WARMUP_STEPS: f32 = 200.0;
+const SAVE: usize = 10;
+/// Threads that plan the openings of the next games while the others play.
+const PLANNERS: usize = 5;
+
+/// What one run may change. `SHUAI_PPO="gamma=0.999,epochs=2"` overrides the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Settings {
+    /// Ticks that all games play between two learning rounds.
+    ticks: usize,
+    /// How often a round learns from each decision.
+    epochs: usize,
+    gamma: f32,
+    /// How far the advantage looks past the critic's estimate.
+    lambda: f32,
+    /// The largest change of a move's probability that still earns a gradient.
+    clip: f32,
+    entropy: f32,
+    /// The critic's weight. Its gradient shares the trunk, so a large one harms the policy.
+    value: f32,
+    win: f32,
+    /// The weight of predicting what the fog hides.
+    truth: f32,
+    /// How much a lead in land, army and cities counts next to a win.
+    shaping: f32,
+    rate: f32,
+    grad_clip: f32,
+    /// Multiplies the logits of the moves, which makes a flat first policy more decisive.
+    sharpness: f32,
+    /// Scales the share of small maps. A first policy that already wins full maps needs few.
+    small_maps: f32,
+    /// Ticks that the games play before the first round, so that they reach different stages.
+    burn_in: usize,
+    /// Rounds in which only the critic learns, because a random critic misleads the policy.
+    /// The policy stays close to the one that played.
+    critic_rounds: usize,
+    /// Ends a short test after this round but keeps the schedule of the whole run.
+    last_round: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            ticks: 64,
+            epochs: 1,
+            gamma: 0.999,
+            lambda: 0.95,
+            clip: 0.2,
+            entropy: 0.003,
+            value: 5.0,
+            win: 5.0,
+            truth: 0.05,
+            shaping: 1.0,
+            rate: 3e-5,
+            grad_clip: 0.5,
+            sharpness: 1.0,
+            small_maps: 1.0,
+            burn_in: 600,
+            critic_rounds: 10,
+            last_round: usize::MAX,
+        }
+    }
+}
+
+impl Settings {
+    fn from_env() -> Result<Self, Box<dyn Error>> {
+        let mut settings = serde_json::to_value(Self::default())?;
+        if let Ok(text) = std::env::var("SHUAI_PPO") {
+            for item in text.split(',').filter(|item| !item.is_empty()) {
+                let (key, number) = item.split_once('=').ok_or("SHUAI_PPO needs key=number")?;
+                let known = settings
+                    .get_mut(key)
+                    .ok_or_else(|| format!("unknown PPO setting {key}"))?;
+                *known = serde_json::from_str(number)?;
+            }
+        }
+        let settings: Self = serde_json::from_value(settings)?;
+        if settings.ticks == 0 || settings.epochs == 0 {
+            return Err("PPO needs at least one tick and one epoch".into());
+        }
+        Ok(settings)
+    }
+}
+
+/// A game at the first decision that the network has to make.
+struct Start {
+    tier: Tier,
+    game: Game,
+    homes: [usize; 2],
+    cities: Vec<usize>,
+    seats: [Seat; 2],
+    limit: u32,
+}
+
+impl Start {
+    fn new(seed: u64, progress: f32, small_maps: f32) -> Self {
+        let mut rng = Rng::with_seed(seed);
+        let tier = pick_tier(progress, small_maps, &mut rng);
+        let (setup, _, mut game, homes, limit) = build_game(tier, &mut rng);
+        let mut seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
+        if tier == Tier::Full {
+            // Some games leave the plan early, because contact can interrupt it in play too.
+            let end = if rng.f32() < 0.85 {
+                u32::MAX
+            } else {
+                rng.u32(0..50)
+            };
+            play_opening(&mut game, &mut seats, end);
+        }
+        Self {
+            tier,
+            cities: setup.cities.iter().map(|city| city.tile).collect(),
+            game,
+            homes,
+            seats,
+            limit,
+        }
+    }
+
+    /// Measures the lead of player 0 in land, army and cities.
+    fn potential(&self) -> f32 {
+        let mut land = [1.0_f32; 2];
+        let mut army = [1.0_f32; 2];
+        for score in self.game.scores() {
+            land[score.player] += score.land as f32;
+            army[score.player] += score.army as f32;
+        }
+        let mut cities = [1.0_f32; 2];
+        for &city in &self.cities {
+            if let Some(owner) = self.game.owner(city) {
+                cities[owner] += 1.0;
+            }
+        }
+        let lead = |[mine, theirs]: [f32; 2]| ((mine / theirs).log10()).clamp(-1.0, 1.0);
+        0.3 * lead(land) + 0.3 * lead(army) + 0.4 * lead(cities)
+    }
+}
+
+/// Starts with small maps, where random moves already meet and capture generals.
+fn pick_tier(progress: f32, small_maps: f32, rng: &mut Rng) -> Tier {
+    let (tactical, medium) = if progress < 0.05 {
+        (0.40, 0.35)
+    } else if progress < 0.15 {
+        (0.20, 0.30)
+    } else {
+        (0.05, 0.10)
+    };
+    let (tactical, medium) = (small_maps * tactical, small_maps * medium);
+    let roll = rng.f32();
+    if roll < tactical {
+        Tier::Tactical
+    } else if roll < tactical + medium {
+        Tier::Medium
+    } else {
+        Tier::Full
+    }
+}
+
+fn play_opening(game: &mut Game, seats: &mut [Seat; 2], end: u32) {
+    let mut plans = [0, 1].map(|player| OpeningPlan::start(&game.view(player, false)));
+    while game.turn() < end {
+        let mut moves = [None; 2];
+        for (player, plan) in plans.iter_mut().enumerate() {
+            let Some(plan) = plan else { return };
+            match plan.step(&game.view(player, false)) {
+                OpeningStep::Move(attack) => moves[player] = Some(attack),
+                OpeningStep::Wait => {}
+                OpeningStep::Done => return,
+            }
+        }
+        let executed = tick_with_moves(game, moves);
+        for (seat, attack) in seats.iter_mut().zip(executed) {
+            seat.observer.moved(attack);
+            seat.update(game);
+        }
+    }
+}
+
+struct Table {
+    now: Start,
+    next: Receiver<Start>,
+    rng: Rng,
+    potential: f32,
+}
+
+impl Table {
+    fn new(planners: &ThreadPool, progress: f32, small_maps: f32, mut rng: Rng) -> Self {
+        let first = order(planners, rng.u64(..), progress, small_maps);
+        let next = order(planners, rng.u64(..), progress, small_maps);
+        let now = first.recv().expect("the planners outlive the tables");
+        Self {
+            potential: now.potential(),
+            now,
+            next,
+            rng,
+        }
+    }
+
+    fn restart(&mut self, planners: &ThreadPool, progress: f32, small_maps: f32) {
+        self.now = self.next.recv().expect("the planners outlive the tables");
+        self.next = order(planners, self.rng.u64(..), progress, small_maps);
+        self.potential = self.now.potential();
+    }
+}
+
+fn order(planners: &ThreadPool, seed: u64, progress: f32, small_maps: f32) -> Receiver<Start> {
+    let (sender, receiver) = sync_channel(1);
+    planners.spawn_fifo(move || {
+        // The receiver is gone once training ends.
+        let _ = sender.send(Start::new(seed, progress, small_maps));
+    });
+    receiver
+}
+
+/// One decision, with what the critic thought of it.
+struct Decision {
+    actions: Vec<u16>,
+    choice: usize,
+    /// The chance of each action when it was played.
+    chances: Vec<f32>,
+    truth: Truth,
+    value: f32,
+    win: f32,
+    /// The shaped reward of the tick and the reward of its result.
+    rewards: [f32; 2],
+    is_last: bool,
+    advantage: f32,
+    value_target: f32,
+    win_target: f32,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Tally {
+    decided: usize,
+    open: usize,
+    ticks: u64,
+}
+
+/// Averages over the decisions of a round.
+#[derive(Default, Clone, Copy)]
+struct Score {
+    boards: f32,
+    policy_loss: f32,
+    kl: f32,
+    clipped: f32,
+    entropy: f32,
+    /// The entropy of picking any legal action with equal chance.
+    uniform_entropy: f32,
+    value_error: f32,
+    win_error: f32,
+    hidden: f32,
+    hidden_nll: f32,
+}
+
+impl Score {
+    fn plus(self, other: Self) -> Self {
+        Self {
+            boards: self.boards + other.boards,
+            policy_loss: self.policy_loss + other.policy_loss,
+            kl: self.kl + other.kl,
+            clipped: self.clipped + other.clipped,
+            entropy: self.entropy + other.entropy,
+            uniform_entropy: self.uniform_entropy + other.uniform_entropy,
+            value_error: self.value_error + other.value_error,
+            win_error: self.win_error + other.win_error,
+            hidden: self.hidden + other.hidden,
+            hidden_nll: self.hidden_nll + other.hidden_nll,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Progress {
+    seed: u64,
+    rounds: usize,
+    round: usize,
+    updates: usize,
+    shape: [usize; 4],
+    settings: Settings,
+}
+
+/// Trains from `first` for a fixed number of rounds.
+///
+/// `SHUAI_CHECKPOINT` stores the optimizer. A run that resumes from it with `SHUAI_RESUME`
+/// keeps its schedule but starts new games. `SHUAI_RECORD` receives `metrics.jsonl`.
+#[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
+pub fn train(
+    python: &str,
+    first: &Network,
+    output: &Path,
+    rounds: NonZeroUsize,
+    mut rng: Rng,
+) -> Result<(), Box<dyn Error>> {
+    let settings = Settings::from_env()?;
+    let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let (checkpoint, resume) = (path("SHUAI_CHECKPOINT"), path("SHUAI_RESUME"));
+    let (snapshots, record) = (path("SHUAI_SNAPSHOTS"), path("SHUAI_RECORD"));
+    for folder in [&snapshots, &record].into_iter().flatten() {
+        fs::create_dir_all(folder)?;
+    }
+    let gradient_interval =
+        std::env::var("SHUAI_GRADIENT_INTERVAL").map_or(Ok(64_usize), |value| value.parse())?;
+    let shape = first.shape();
+    let mut state = Progress {
+        seed: rng.get_seed(),
+        rounds: rounds.get(),
+        round: 0,
+        updates: 0,
+        shape: [shape.width, shape.layers, shape.heads, shape.hidden],
+        settings,
+    };
+    let mut device = Device::start(python, shape, first.weights())?;
+    if !device.uses_native_optimizer() {
+        return Err("PPO needs the TT optimizer".into());
+    }
+    if let Some(path) = &resume {
+        let saved: Progress = serde_json::from_slice(&fs::read(schedule_path(path))?)?;
+        if saved.shape != state.shape || saved.rounds != state.rounds || saved.seed != state.seed {
+            return Err("resume with the original seed, shape and total rounds".into());
+        }
+        state = Progress { settings, ..saved };
+        state.updates = device.load_checkpoint(path)?;
+        rng = Rng::with_seed(state.seed ^ state.round as u64);
+    } else {
+        device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
+    }
+    log(record.as_deref(), &json!({"run": &state}))?;
+
+    let planners = Arc::new(ThreadPoolBuilder::new().num_threads(PLANNERS).build()?);
+    let begin = state.round as f32 / state.rounds as f32;
+    let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
+    let mut tables: Vec<Table> = (rngs.into_par_iter())
+        .map(|rng| Table::new(&planners, begin, settings.small_maps, rng))
+        .collect();
+    let mut idle = vec![Bf16::default(); BOARDS * BOARD_INPUTS];
+    for _ in 0..settings.burn_in {
+        let mut unused = [Tally::default(); 3];
+        play_tick(
+            &mut device,
+            &mut tables,
+            &planners,
+            begin,
+            settings,
+            &mut idle,
+            &mut unused,
+        )?;
+    }
+    drop(idle);
+    let mut store = vec![Bf16::default(); settings.ticks * BOARDS * BOARD_INPUTS];
+    let started = Instant::now();
+    let last_round = state.rounds.min(settings.last_round);
+    while state.round < last_round {
+        let progress = state.round as f32 / state.rounds as f32;
+        state.round += 1;
+        let clock = Instant::now();
+        let mut tally = [Tally::default(); 3];
+        let mut decisions = Vec::with_capacity(settings.ticks);
+        for inputs in store.as_chunks_mut::<{ BOARDS * BOARD_INPUTS }>().0 {
+            decisions.push(play_tick(
+                &mut device,
+                &mut tables,
+                &planners,
+                progress,
+                settings,
+                inputs,
+                &mut tally,
+            )?);
+        }
+        let teaches_policy = state.round > settings.critic_rounds;
+        let last = estimate(&mut device, &mut tables)?;
+        judge(&mut decisions, &last, settings);
+        let played = clock.elapsed().as_secs_f32();
+
+        let decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
+        let (mean, deviation) = spread(&decisions);
+        let mut order: Vec<usize> = (0..decisions.len()).collect();
+        let mut total = Score::default();
+        let mut norms = 0.0;
+        let mut first_kl = None;
+        let before = state.updates;
+        for _ in 0..settings.epochs {
+            rng.shuffle(&mut order);
+            for batch in order.as_chunks::<BOARDS>().0 {
+                (device.inputs().par_chunks_exact_mut(BOARD_INPUTS))
+                    .zip(batch)
+                    .for_each(|(inputs, &index)| {
+                        inputs.copy_from_slice(&store[index * BOARD_INPUTS..][..BOARD_INPUTS]);
+                    });
+                let part = grade(
+                    &decisions,
+                    batch,
+                    device.learn()?,
+                    settings,
+                    teaches_policy,
+                    mean,
+                    deviation,
+                );
+                total = total.plus(part);
+                first_kl.get_or_insert(part.kl / part.boards);
+                state.updates += 1;
+                let warmup = (state.updates as f32 / WARMUP_STEPS).min(1.0);
+                let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * progress).cos());
+                let sample = record.is_some()
+                    && gradient_interval != 0
+                    && state.updates.is_multiple_of(gradient_interval);
+                let (norm, rows) = device.train_step(
+                    settings.rate * warmup * fall,
+                    settings.grad_clip,
+                    AVERAGE_KEEP,
+                    sample,
+                )?;
+                if !norm.is_finite() {
+                    return Err(format!("gradient norm {norm} in round {}", state.round).into());
+                }
+                norms += norm;
+                if sample {
+                    let line =
+                        json!({"round": state.round, "step": state.updates, "gradients": rows});
+                    log(record.as_deref(), &line)?;
+                }
+            }
+        }
+
+        let updates = (state.updates - before) as f32;
+        let mean_of = |sum: f32| sum / total.boards.max(1.0);
+        let games = |tier: Tier| {
+            let one = tally[tier as usize];
+            let ticks = one.ticks.checked_div(one.decided as u64).unwrap_or(0);
+            json!({"decided": one.decided, "open": one.open, "ticks": ticks})
+        };
+        let line = json!({
+            "round": state.round,
+            "seconds": started.elapsed().as_secs_f32(),
+            "played_s": played,
+            "learned_s": clock.elapsed().as_secs_f32() - played,
+            "updates": updates,
+            "step": state.updates,
+            "policy_loss": mean_of(total.policy_loss),
+            "kl": mean_of(total.kl),
+            "first_kl": first_kl,
+            "clipped": mean_of(total.clipped),
+            "entropy": mean_of(total.entropy),
+            "uniform_entropy": mean_of(total.uniform_entropy),
+            "value_mse": mean_of(total.value_error),
+            "win_mse": mean_of(total.win_error),
+            "hidden_nll": total.hidden_nll / total.hidden.max(1.0),
+            "advantage_deviation": deviation,
+            "value_explained": explained(&decisions),
+            "gradient_norm": norms / updates.max(1.0),
+            "tactical": games(Tier::Tactical),
+            "medium": games(Tier::Medium),
+            "full": games(Tier::Full),
+        });
+        println!("{line}");
+        log(record.as_deref(), &line)?;
+
+        if state.round.is_multiple_of(SAVE) || state.round == last_round {
+            let average = device.export_average()?.to_vec();
+            save(output, shape, &average)?;
+            if let Some(folder) = &snapshots
+                && (state.round.is_multiple_of(5 * SAVE) || state.round == last_round)
+            {
+                let path = folder.join(format!("round-{:05}.safetensors", state.round));
+                save(&path, shape, &average)?;
+            }
+            if let Some(path) = &checkpoint {
+                device.save_checkpoint(path)?;
+                fs::write(schedule_path(path), serde_json::to_vec(&state)?)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn schedule_path(checkpoint: &Path) -> PathBuf {
+    checkpoint.with_extension("schedule.json")
+}
+
+fn log(folder: Option<&Path>, line: &Value) -> Result<(), Box<dyn Error>> {
+    if let Some(folder) = folder {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(folder.join("metrics.jsonl"))?;
+        writeln!(file, "{line}")?;
+    }
+    Ok(())
+}
+
+/// Plays one tick of all games and returns the decision of each seat.
+fn play_tick(
+    device: &mut Device,
+    tables: &mut [Table],
+    planners: &ThreadPool,
+    progress: f32,
+    settings: Settings,
+    inputs: &mut [Bf16],
+    tally: &mut [Tally; 3],
+) -> Result<Vec<Decision>, Box<dyn Error>> {
+    (tables.par_iter_mut())
+        .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
+        .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
+        .for_each(|((table, shared), kept)| {
+            for (player, seat) in table.now.seats.iter().enumerate() {
+                let range = player * BOARD_INPUTS..(player + 1) * BOARD_INPUTS;
+                seat.encode(&mut kept[range]);
+            }
+            shared.copy_from_slice(kept);
+        });
+    let outputs = device.answer()?;
+    let played: Vec<([Decision; 2], Option<Finish>)> = (tables.par_iter_mut())
+        .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
+        .map(|(table, outputs)| play_table(table, outputs, planners, progress, settings))
+        .collect();
+    let mut decisions = Vec::with_capacity(BOARDS);
+    for (pair, finish) in played {
+        decisions.extend(pair);
+        if let Some(finish) = finish {
+            let one = &mut tally[finish.tier as usize];
+            if finish.is_decided {
+                one.decided += 1;
+                one.ticks += u64::from(finish.ticks);
+            } else {
+                one.open += 1;
+            }
+        }
+    }
+    Ok(decisions)
+}
+
+struct Finish {
+    tier: Tier,
+    is_decided: bool,
+    ticks: u32,
+}
+
+fn play_table(
+    table: &mut Table,
+    outputs: &[Bf16],
+    planners: &ThreadPool,
+    progress: f32,
+    settings: Settings,
+) -> ([Decision; 2], Option<Finish>) {
+    let now = &mut table.now;
+    let mut chosen = [None; 2];
+    let mut decisions = [0, 1].map(|player| {
+        let seat = &now.seats[player];
+        let numbers: Vec<f32> = (outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS].iter())
+            .map(|&number| number.into())
+            .collect();
+        let answer = Answer::new(&numbers);
+        let actions = seat.actions();
+        let chances = move_chances(answer, &actions, settings);
+        let mut rest = table.rng.f32();
+        let choice = chances
+            .iter()
+            .position(|&chance| {
+                rest -= chance;
+                rest < 0.0
+            })
+            .unwrap_or(actions.len() - 1);
+        chosen[player] = seat.observer.frame().attack(actions[choice].into());
+        Decision {
+            chances,
+            choice,
+            truth: seat.truth(&now.game, now.homes[1 - player]),
+            value: answer.value(),
+            win: 2.0 * sigmoid(answer.win()) - 1.0,
+            rewards: [0.0; 2],
+            is_last: false,
+            advantage: 0.0,
+            value_target: 0.0,
+            win_target: 0.0,
+            actions,
+        }
+    });
+    let executed = tick_with_moves(&mut now.game, chosen);
+    for (seat, attack) in now.seats.iter_mut().zip(executed) {
+        seat.observer.moved(attack);
+    }
+    let winner = now.game.winning_team().map(|team| usize::from(team - 1));
+    let ticks = now.game.turn();
+    let is_last = winner.is_some() || ticks >= now.limit;
+    let (mut shaped, mut result) = (0.0, 0.0);
+    if let Some(winner) = winner {
+        result = if winner == 0 { 1.0 } else { -1.0 };
+        shaped = result;
+    } else {
+        let potential = now.potential();
+        shaped += settings.shaping * (potential - table.potential);
+        table.potential = potential;
+    }
+    for (decision, sign) in decisions.iter_mut().zip([1.0, -1.0]) {
+        decision.rewards = [sign * shaped, sign * result];
+        decision.is_last = is_last;
+    }
+    let finish = is_last.then(|| Finish {
+        tier: now.tier,
+        is_decided: winner.is_some(),
+        ticks,
+    });
+    if is_last {
+        table.restart(planners, progress, settings.small_maps);
+    } else {
+        for seat in &mut now.seats {
+            seat.update(&now.game);
+        }
+    }
+    (decisions, finish)
+}
+
+fn move_chances(answer: Answer<'_>, actions: &[u16], settings: Settings) -> Vec<f32> {
+    let mut logits = logits(answer, actions);
+    for logit in &mut logits {
+        *logit *= settings.sharpness;
+    }
+    softmax(&logits)
+}
+
+/// Returns the critic's value and win estimates for the positions after a round.
+fn estimate(device: &mut Device, tables: &mut [Table]) -> Result<Vec<[f32; 2]>, Box<dyn Error>> {
+    (tables.par_iter_mut())
+        .zip(device.inputs().par_chunks_exact_mut(2 * BOARD_INPUTS))
+        .for_each(|(table, inputs)| {
+            for (seat, inputs) in
+                (table.now.seats.iter()).zip(inputs.as_chunks_mut::<BOARD_INPUTS>().0)
+            {
+                seat.encode(inputs);
+            }
+        });
+    let outputs = device.answer()?;
+    Ok((outputs.par_chunks_exact(BOARD_OUTPUTS))
+        .map(|outputs| {
+            let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
+            let answer = Answer::new(&numbers);
+            [answer.value(), 2.0 * sigmoid(answer.win()) - 1.0]
+        })
+        .collect())
+}
+
+/// Fills in the advantages and targets with generalized advantage estimation.
+fn judge(rounds: &mut [Vec<Decision>], last: &[[f32; 2]], settings: Settings) {
+    let mut next = last.to_vec();
+    let mut advantages = vec![[0.0_f32; 2]; last.len()];
+    for decisions in rounds.iter_mut().rev() {
+        for ((decision, next), advantages) in
+            decisions.iter_mut().zip(&mut next).zip(&mut advantages)
+        {
+            let now = [decision.value, decision.win];
+            for kind in 0..2 {
+                let keep = if decision.is_last {
+                    0.0
+                } else {
+                    settings.gamma
+                };
+                let surprise = decision.rewards[kind] + keep * next[kind] - now[kind];
+                advantages[kind] = surprise + keep * settings.lambda * advantages[kind];
+            }
+            decision.advantage = advantages[0];
+            decision.value_target = advantages[0] + now[0];
+            decision.win_target = ((advantages[1] + now[1] + 1.0) / 2.0).clamp(0.0, 1.0);
+            *next = now;
+        }
+    }
+}
+
+fn spread(decisions: &[Decision]) -> (f32, f32) {
+    let count = decisions.len().max(1) as f32;
+    let mean = decisions.iter().map(|one| one.advantage).sum::<f32>() / count;
+    let square = (decisions.iter())
+        .map(|one| (one.advantage - mean).powi(2))
+        .sum::<f32>();
+    (mean, (square / count).sqrt().max(1e-6))
+}
+
+/// Returns the share of the variance of the returns that the critic predicted.
+fn explained(decisions: &[Decision]) -> f32 {
+    let count = decisions.len().max(1) as f32;
+    let mean = decisions.iter().map(|one| one.value_target).sum::<f32>() / count;
+    let (missed, spread) = (decisions.iter()).fold((0.0, 0.0), |(missed, spread), one| {
+        (
+            missed + (one.value_target - one.value).powi(2),
+            spread + (one.value_target - mean).powi(2),
+        )
+    });
+    1.0 - missed / f32::max(spread, 1e-9)
+}
+
+fn grade(
+    decisions: &[Decision],
+    batch: &[usize],
+    Batch { outputs, slopes }: Batch<'_>,
+    settings: Settings,
+    teaches_policy: bool,
+    mean: f32,
+    deviation: f32,
+) -> Score {
+    let share = 1.0 / BOARDS as f32;
+    (batch.par_iter())
+        .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
+        .zip(slopes.par_chunks_exact_mut(BOARD_OUTPUTS))
+        .map(|((&index, outputs), slopes)| {
+            let decision = &decisions[index];
+            let mut lesson = Lesson::new(outputs);
+            let chances = move_chances(lesson.answer(), &decision.actions, settings);
+            let logs: Vec<f32> = chances.iter().map(|chance| chance.max(1e-9).ln()).collect();
+            let entropy = -(chances.iter().zip(&logs))
+                .map(|(chance, log)| chance * log)
+                .sum::<f32>();
+            let advantage = (decision.advantage - mean) / deviation;
+            let change = logs[decision.choice] - decision.chances[decision.choice].max(1e-9).ln();
+            let ratio = change.clamp(-10.0, 10.0).exp();
+            let cut = ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip);
+            let is_clipped = cut * advantage < ratio * advantage;
+            let pull = if is_clipped { 0.0 } else { advantage * ratio };
+            let mut kl = 0.0;
+            for (number, (&action, (&chance, &log))) in
+                (decision.actions.iter().zip(chances.iter().zip(&logs))).enumerate()
+            {
+                let before = decision.chances[number];
+                kl += before * (before.max(1e-9).ln() - log);
+                let is_choice = f32::from(u8::from(number == decision.choice));
+                let slope = if teaches_policy {
+                    pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
+                } else {
+                    chance - before
+                };
+                lesson.push_action(action.into(), settings.sharpness * slope);
+            }
+            let value_error = lesson.learn_value(decision.value_target, settings.value);
+            let win_error = lesson.learn_win(decision.win_target, settings.win);
+            let found = lesson.learn_truth(&decision.truth, settings.truth);
+            lesson.finish(share, slopes);
+            let is_hidden = f32::from(u8::from(!decision.truth.is_known));
+            Score {
+                boards: 1.0,
+                policy_loss: -(ratio * advantage).min(cut * advantage),
+                kl,
+                clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
+                entropy,
+                uniform_entropy: (chances.len() as f32).ln(),
+                value_error,
+                win_error,
+                hidden: is_hidden,
+                hidden_nll: -is_hidden * found.max(1e-9).ln(),
+            }
+        })
+        .reduce(Score::default, Score::plus)
+}
+
+const _: () = assert!(PASS <= u16::MAX as usize);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decision(value: f32, reward: f32, is_last: bool) -> Decision {
+        Decision {
+            actions: vec![0, u16::try_from(PASS).unwrap()],
+            choice: 0,
+            chances: vec![0.5; 2],
+            truth: Truth {
+                general: 0,
+                is_known: false,
+                valid_slots: vec![0, 1],
+                land: vec![],
+                enemy_army_patch: [0.0; shuai_net::TOKENS],
+            },
+            value,
+            win: value,
+            rewards: [reward; 2],
+            is_last,
+            advantage: 0.0,
+            value_target: 0.0,
+            win_target: 0.0,
+        }
+    }
+
+    #[test]
+    fn advantages_stop_at_the_end_of_a_game() {
+        let settings = Settings {
+            gamma: 0.5,
+            lambda: 0.5,
+            ..Settings::default()
+        };
+        let mut rounds = [
+            vec![decision(0.2, 0.0, false)],
+            vec![decision(0.4, 1.0, true)],
+            vec![decision(-0.5, 0.0, false)],
+        ];
+        judge(&mut rounds, &[[0.8, 0.8]], settings);
+        let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-6, "{a} {b}");
+        close(rounds[2][0].advantage, 0.5 * 0.8 + 0.5);
+        close(rounds[1][0].advantage, 0.6);
+        close(rounds[0][0].advantage, 0.5 * 0.4 - 0.2 + 0.25 * 0.6);
+        close(rounds[1][0].value_target, 1.0);
+        close(rounds[1][0].win_target, 1.0);
+    }
+
+    #[test]
+    fn a_good_move_gains_probability_until_the_clip() {
+        let settings = Settings {
+            entropy: 0.0,
+            ..Settings::default()
+        };
+        let mut good = decision(0.0, 0.0, false);
+        good.advantage = 1.0;
+        let action = Answer::action_output(0);
+        let slope_at = |logit: f32| {
+            let mut outputs = vec![Bf16::default(); BOARD_OUTPUTS];
+            outputs[action] = logit.into();
+            let mut slopes = vec![Bf16::default(); BOARD_OUTPUTS];
+            let batch = Batch {
+                outputs: &outputs,
+                slopes: &mut slopes,
+            };
+            grade(
+                std::slice::from_ref(&good),
+                &[0],
+                batch,
+                settings,
+                true,
+                0.0,
+                1.0,
+            );
+            f32::from(slopes[action])
+        };
+        assert!(slope_at(0.0) < 0.0);
+        assert_eq!(slope_at(1.0), 0.0);
+    }
+
+    #[test]
+    fn critic_rounds_pull_the_policy_back_to_the_moves_it_played() {
+        let mut played = decision(0.0, 0.0, false);
+        played.advantage = 5.0;
+        let action = Answer::action_output(0);
+        let slope_at = |logit: f32| {
+            let mut outputs = vec![Bf16::default(); BOARD_OUTPUTS];
+            outputs[action] = logit.into();
+            let mut slopes = vec![Bf16::default(); BOARD_OUTPUTS];
+            let batch = Batch {
+                outputs: &outputs,
+                slopes: &mut slopes,
+            };
+            let one = std::slice::from_ref(&played);
+            let score = grade(one, &[0], batch, Settings::default(), false, 0.0, 1.0);
+            (f32::from(slopes[action]), score.kl)
+        };
+        assert_eq!(slope_at(0.0), (0.0, 0.0));
+        assert!(slope_at(1.0).0 > 0.0 && slope_at(1.0).1 > 0.0);
+        assert!(slope_at(-1.0).0 < 0.0);
+    }
+
+    #[test]
+    fn full_games_start_after_the_opening_with_matching_observers() {
+        let start = (0..40)
+            .map(|seed| Start::new(seed, 1.0, 1.0))
+            .find(|start| start.tier == Tier::Full && start.game.turn() == 50)
+            .expect("most games play the whole opening");
+        for seat in &start.seats {
+            let land = (0..start.game.grid().size())
+                .filter(|&tile| start.game.owner(tile) == Some(seat.player))
+                .count();
+            assert!(land > 15, "{land}");
+            assert!(seat.actions().len() > 1);
+        }
+        assert!(start.potential().abs() < 0.3);
+    }
+}

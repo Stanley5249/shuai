@@ -207,7 +207,7 @@ fn grade(examples: &[Option<Example>], Batch { outputs, slopes }: Batch<'_>) -> 
                 lesson.push_action(action.into(), weight * slope);
             }
             let win_error = lesson.learn_win(f32::from(u8::from(example.won)), WIN_WEIGHT);
-            let general = lesson.learn_truth(&example.truth);
+            let general = lesson.learn_truth(&example.truth, 1.0);
             lesson.finish(share, slopes);
             let best = (0..chances.len()).max_by(|&a, &b| chances[a].total_cmp(&chances[b]));
             Score {

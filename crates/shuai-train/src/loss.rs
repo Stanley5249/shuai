@@ -14,6 +14,8 @@ const SLOTS: usize = TOKENS * CELLS;
 pub struct Truth {
     /// The slot of the opponent's general.
     pub general: usize,
+    /// Whether the player has seen that general.
+    pub is_known: bool,
     /// All valid on-board tile slots (excludes off-board `24x24` padding slots).
     pub valid_slots: Vec<u16>,
     /// The slots that the opponent owns.
@@ -61,10 +63,19 @@ impl Lesson {
         error * error
     }
 
+    /// Learns the expected return and returns the squared error of the old answer.
+    pub fn learn_value(&mut self, target: f32, weight: f32) -> f32 {
+        let error = self.answer().value() - target;
+        for output in Answer::value_outputs() {
+            self.slopes[output] += weight * error * Answer::SHARE;
+        }
+        error * error
+    }
+
     /// Learns what the fog hid (general, enemy land, and per-patch enemy army) over valid
-    /// on-board slots only, avoiding wasted gradient on off-board `24x24` padding.
+    /// on-board slots only, scaled by `weight`, avoiding wasted gradient on off-board `24x24` padding.
     /// Returns the chance that the old answer gave to the general's slot.
-    pub fn learn_truth(&mut self, truth: &Truth) -> f32 {
+    pub fn learn_truth(&mut self, truth: &Truth, weight: f32) -> f32 {
         let mut gen_logits = vec![f32::NEG_INFINITY; SLOTS];
         for &slot in &truth.valid_slots {
             let idx = usize::from(slot);
@@ -74,9 +85,9 @@ impl Lesson {
         for &slot in &truth.valid_slots {
             let idx = usize::from(slot);
             let slope = chances[idx] - f32::from(u8::from(idx == truth.general));
-            self.slopes[Answer::general_output(idx)] = GENERAL_WEIGHT * slope;
+            self.slopes[Answer::general_output(idx)] = weight * GENERAL_WEIGHT * slope;
         }
-        let share = LAND_WEIGHT / 64.0;
+        let share = weight * LAND_WEIGHT / 64.0;
         for &slot in &truth.valid_slots {
             let idx = usize::from(slot);
             self.slopes[Answer::land_output(idx)] = share * sigmoid(self.answer().enemy_land(idx));
@@ -85,7 +96,7 @@ impl Lesson {
             let idx = usize::from(slot);
             self.slopes[Answer::land_output(idx)] -= share;
         }
-        let army_share = ARMY_PATCH_WEIGHT / 64.0;
+        let army_share = weight * ARMY_PATCH_WEIGHT / 64.0;
         for (token, &target) in truth.enemy_army_patch.iter().enumerate() {
             let pred = self.answer().enemy_army_patch(token);
             self.slopes[Answer::enemy_army_output(token)] = army_share * (pred - target);

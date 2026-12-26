@@ -33,6 +33,23 @@ Each round advances 512 games by 128 ticks. Search guides move selection. The cu
 
 Full training maps use seeds above the 32-bit range. Only the trainer may use hidden state for labels. Keep decisions limited to the player's view and memory.
 
+### Train with PPO
+
+`ppo` replaces search targets with proximal policy optimization on games between copies of one policy. Each decision needs one forward pass, so a round of 65,536 decisions takes about five seconds. The rewards read true land, army and cities from the simulator. The policy reads only its own observations. Full maps start where the planned opening ends, so judge the weights with `planned:`.
+
+```sh
+SHUAI_RECORD="$out" SHUAI_SNAPSHOTS="$out/snaps" SHUAI_CHECKPOINT="$out/state.safetensors" \
+    just train ppo 731 "$out/model.safetensors" 300
+```
+
+A path after the round count continues from those weights. `SHUAI_PPO="rate=1e-4,entropy=0.001"` overrides the settings that `metrics.jsonl` lists on its first line. Read these fields before trusting a run.
+
+- `value_explained` is the share of the return's variance that the critic predicts. Near zero, the critic misleads the policy.
+- `entropy` close to `uniform_entropy` means random play.
+- `kl` compares the policy before and after a round over all legal moves.
+
+A resumed run keeps the schedule and starts new games, so it does not repeat the uninterrupted run.
+
 ### Inspect self-play
 
 Use a fresh directory per run outside the repository. Recording is optional. Keep the same directory and total round count when you resume.
