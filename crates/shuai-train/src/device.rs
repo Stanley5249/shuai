@@ -33,6 +33,19 @@ pub struct Device {
     flight: Option<Flight>,
 }
 
+#[derive(serde::Deserialize, parquet_derive::ParquetRecordWriter)]
+pub struct MatrixGradient {
+    #[serde(skip)]
+    pub round_id: usize,
+    #[serde(skip)]
+    pub optimizer_step: usize,
+    matrix: String,
+    gradient_l2: f32,
+    max_abs: f32,
+    zero_ratio: f32,
+    update_ratio: Option<f32>,
+}
+
 struct Flight {
     run_id: String,
     attempt_id: usize,
@@ -226,11 +239,31 @@ impl Device {
     ///
     /// Returns the pre-clip gradient L2 norm without transferring gradients or weights over `PCIe`.
     pub fn step(&mut self, rate: f32, max_norm: f32, keep: f32) -> Result<f32, Box<dyn Error>> {
-        let reply = self.run_reply(&format!("step {rate:.8e} {max_norm:.8e} {keep:.8e}"))?;
+        Ok(self.train_step(rate, max_norm, keep, false)?.0)
+    }
+
+    pub fn train_step(
+        &mut self,
+        rate: f32,
+        max_norm: f32,
+        keep: f32,
+        sample: bool,
+    ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
+        let suffix = if sample { " stats" } else { "" };
+        let reply = self.run_reply(&format!(
+            "step {rate:.8e} {max_norm:.8e} {keep:.8e}{suffix}"
+        ))?;
         let norm_str = reply
             .strip_prefix("done ")
             .ok_or("worker did not return gradient norm")?;
-        Ok(norm_str.trim().parse::<f32>()?)
+        if sample {
+            let (norm, rows) = norm_str
+                .split_once(' ')
+                .ok_or("missing gradient statistics")?;
+            Ok((norm.parse()?, serde_json::from_str(rows)?))
+        } else {
+            Ok((norm_str.parse()?, Vec::new()))
+        }
     }
 
     /// Switches active device BF16 weights to the FP32 EMA average with zero `PCIe` transfer.

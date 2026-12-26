@@ -507,6 +507,8 @@ pub fn practice(
         sp_candidates,
         native_opt,
     );
+    let gradient_interval =
+        std::env::var("SHUAI_GRADIENT_INTERVAL").map_or(Ok(64_usize), |value| value.parse())?;
     let search_weights = first.search_weights().cloned();
     for round in start_round.. {
         let done = match budget {
@@ -586,7 +588,15 @@ pub fn practice(
                     device.load(&optimizer.weights)?;
                     norm
                 } else {
-                    device.step(rate, hyperparams.grad_clip, AVERAGE_KEEP)?
+                    let sample = recorder.is_some()
+                        && gradient_interval != 0
+                        && opt_steps.is_multiple_of(gradient_interval);
+                    let (norm, rows) =
+                        device.train_step(rate, hyperparams.grad_clip, AVERAGE_KEEP, sample)?;
+                    if sample && let Some(writer) = &mut recorder {
+                        writer.record_gradients(round, opt_steps, rows);
+                    }
+                    norm
                 };
                 let step_ns = RoundProfile::elapsed_ns(step_t0);
                 profile.record_batch(
@@ -634,7 +644,7 @@ pub fn practice(
             sum.win_error / denom,
             100.0 * sum.general / denom,
         );
-        if let Some(writer) = &recorder {
+        if let Some(writer) = &mut recorder {
             let started = Instant::now();
             let learned = round_start.elapsed().as_secs_f32() - played;
             if let Err(error) =

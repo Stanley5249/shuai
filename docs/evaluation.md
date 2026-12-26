@@ -88,7 +88,19 @@ The trainer publishes each complete directory under `rounds/` by rename. `run.js
 
 ### Diagnose a training update
 
-Run [diagnostics.sql](../crates/shuai-train/diagnostics.sql) after loading the views. The query counts measured updates and leaves missing fields null for older recordings. For gradients by matrix, use the [fixed CPU benchmark](experiments/2026-12-26-belief.md).
+Run [diagnostics.sql](../crates/shuai-train/diagnostics.sql) after loading the views. The query counts measured updates and leaves missing fields null for older recordings. Use the [fixed CPU benchmark](experiments/2026-12-26-belief.md) to isolate the general loss.
+
+With `SHUAI_RECORD`, the TT optimizer samples every 64th update across restarts. Set `SHUAI_GRADIENT_INTERVAL=1` for a short probe or `0` to disable it. After loading the views, query runs that contain `gradients.parquet`.
+
+```sql
+SELECT run, matrix, count(*) AS samples, median(gradient_l2) AS typical_l2,
+       max(max_abs) AS peak, avg(zero_ratio) AS zeros,
+       median(update_ratio) AS relative_update
+FROM records('gradients')
+GROUP BY ALL ORDER BY run, relative_update;
+```
+
+Join samples to `updates` on `(run, round_id, optimizer_step)`. The TT reduces each matrix after summing across chips, before clipping. The gradient includes all losses. `zero_ratio` counts exact zeros in the reduced gradient. `update_ratio` is the L2 norm of the actual FP32 AdamW change divided by the previous weight norm. A zero denominator gives null. The host reads scalar reductions and computes square roots and ratios.
 
 | Metric | Meaning |
 | --- | --- |

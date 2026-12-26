@@ -9,6 +9,7 @@ from safetensors.torch import save_file
 import torch
 import ttnn
 
+from tt_shuai.diagnostics import Sample, matrix_statistics
 from tt_shuai.mesh import (
     BF16,
     BFP8,
@@ -440,6 +441,7 @@ class ShuaiModel:
         rate: float,
         max_norm: float,
         keep: float | None = None,
+        samples: list[Sample] | None = None,
     ) -> float:
         """Reads 1-scalar `norm_sq`, clips, and runs fused on-device AdamW + EMA + BF16 refresh."""
         assert self.p is not None
@@ -452,6 +454,7 @@ class ShuaiModel:
         if not math.isfinite(norm):
             return norm
 
+        before = ttnn.clone(self.p) if samples is not None else None
         cut = min(1.0, max_norm / max(norm, 1e-12))
         self.steps += 1
         eff_keep = self.keep if keep is None else keep
@@ -471,6 +474,11 @@ class ShuaiModel:
                 keep=eff_keep,
                 export_avg=False,
             )
+        if samples is not None and before is not None:
+            with flight_scope("matrix_statistics"):
+                samples.extend(
+                    matrix_statistics(self.layout, stacked_grads, before, self.p, SUM)
+                )
         self._using_average = False
         return norm
 

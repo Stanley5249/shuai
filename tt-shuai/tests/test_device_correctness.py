@@ -222,3 +222,45 @@ def test_full_model_forward_backward_multistep_and_resume(
 
     model2.release()
     model.release()
+
+
+def test_matrix_statistics_match_fp32_state(mesh: ttnn.MeshDevice):
+    shape = DEFAULT_SHAPE
+    model = ShuaiModel(mesh, shape, keep=0.995)
+    initial = random_weights(shape, seed=41)
+    initial[: INPUTS * shape.width] = 0
+    model.load_weights(initial, reset_optimizer=True)
+    gen = torch.Generator().manual_seed(45)
+    gradients = {}
+    for name, rows, columns in shape.matrices():
+        grad = torch.randn((1, 1, rows, columns), generator=gen).bfloat16()
+        grad[:, :, ::3, ::2] = 0
+        if name == "place":
+            grad.zero_()
+        gradients[name] = upload(mesh, grad, dtype=BF16)
+    stacked, norm_sq = model.reduce_and_norm(gradients)
+    samples = []
+    norm = model.optimizer_step(
+        stacked, norm_sq, rate=0.001, max_norm=0.5, samples=samples
+    )
+    updated = model.read_weights()
+    assert len(samples) == len(shape.matrices())
+    energy = 0.0
+    for row in samples:
+        name = row["matrix"]
+        start, end = shape.spans()[name]
+        old = initial[start:end]
+        grad = first(gradients[name]).float() * 2
+        assert row["gradient_l2"] == pytest.approx(grad.norm().item(), rel=0.002)
+        assert row["max_abs"] == grad.abs().max().item()
+        assert row["zero_ratio"] == pytest.approx(
+            (grad == 0).float().mean().item(), abs=1e-6
+        )
+        if old.norm().item():
+            ratio = (updated[start:end] - old).norm() / old.norm()
+            assert row["update_ratio"] == pytest.approx(ratio.item(), rel=0.002)
+        else:
+            assert row["update_ratio"] is None
+        energy += row["gradient_l2"] ** 2
+    assert energy**0.5 == pytest.approx(norm, rel=0.002)
+    model.release()

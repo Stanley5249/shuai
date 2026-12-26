@@ -273,6 +273,7 @@ pub(super) struct Recorder {
     pub(super) attempt_id: usize,
     root: PathBuf,
     _lock: File,
+    gradients: Vec<crate::device::MatrixGradient>,
 }
 
 impl Recorder {
@@ -371,13 +372,27 @@ impl Recorder {
         Ok(Self {
             root,
             _lock: lock,
+            gradients: Vec::new(),
             run_id,
             attempt_id,
         })
     }
 
+    pub(super) fn record_gradients(
+        &mut self,
+        round: usize,
+        step: usize,
+        rows: Vec<crate::device::MatrixGradient>,
+    ) {
+        self.gradients.extend(rows.into_iter().map(|mut row| {
+            row.round_id = round;
+            row.optimizer_step = step;
+            row
+        }));
+    }
+
     pub(super) fn publish(
-        &self,
+        &mut self,
         round_id: usize,
         played_s: f32,
         learned_s: f32,
@@ -413,6 +428,8 @@ impl Recorder {
         write(&dir.join("players.parquet"), &players)?;
         write(&dir.join("decisions.parquet"), &decisions)?;
         write(&dir.join("updates.parquet"), updates)?;
+        write(&dir.join("gradients.parquet"), &self.gradients)?;
+        self.gradients.clear();
         write(
             &dir.join("rounds.parquet"),
             &[RoundSummary {
@@ -452,7 +469,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_owned();
         let config = json!({"seed": 731});
-        let writer = Recorder::open(root.clone(), 1, &config).unwrap();
+        let mut writer = Recorder::open(root.clone(), 1, &config).unwrap();
         assert!(Recorder::open(root.clone(), 2, &config).is_err());
         writer.publish(1, 1., 0., 0, &[], vec![]).unwrap();
         assert_eq!(rows(&root.join("rounds/000001/games.parquet")), 0);
@@ -462,7 +479,7 @@ mod tests {
         drop(writer);
         assert!(Recorder::open(root.clone(), 1, &config).is_err());
         assert!(Recorder::open(root.clone(), 2, &json!({})).is_err());
-        let writer = Recorder::open(root.clone(), 2, &config).unwrap();
+        let mut writer = Recorder::open(root.clone(), 2, &config).unwrap();
         assert_eq!(writer.run_id, run_id);
         assert_eq!(writer.attempt_id, 2);
         assert!(root.join("rounds/000001").exists());
@@ -476,7 +493,7 @@ mod tests {
     fn records_truncated_games_without_consuming_randomness() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_owned();
-        let writer = Recorder::open(root.clone(), 1, &json!({})).unwrap();
+        let mut writer = Recorder::open(root.clone(), 1, &json!({})).unwrap();
         let mut table = Table::from_seed(Tier::Tactical, 32);
         while table.game.turn() < table.turn_limit {
             for player in 0..2 {
@@ -530,6 +547,11 @@ mod tests {
         assert_eq!(update.hidden_nll_sum.to_bits(), 1.25_f32.to_bits());
         assert_eq!(update.policy_grad_rms.to_bits(), 2_f32.to_bits());
         assert_eq!(update.policy_logit_span.to_bits(), 3_f32.to_bits());
+        let gradients = serde_json::from_value(json!([{
+            "matrix":"embed","gradient_l2":0.125,"max_abs":0.01,"zero_ratio":0.5,"update_ratio":null
+        }]))
+        .unwrap();
+        writer.record_gradients(1, 64, gradients);
         writer
             .publish(1, 0.5, 0.2, 0, &[update], vec![finished])
             .unwrap();
@@ -541,6 +563,7 @@ mod tests {
             ("exits", 0),
             ("players", 2),
             ("updates", 1),
+            ("gradients", 1),
             ("decisions", 400),
         ] {
             assert_eq!(rows(&dir.join(format!("{name}.parquet"))), count);

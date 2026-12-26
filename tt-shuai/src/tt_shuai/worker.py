@@ -6,11 +6,12 @@ zero weights or gradients across PCIe.
 """
 
 import dataclasses
+import json
 import os
 from pathlib import Path
 import sys
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -19,6 +20,9 @@ import ttnn
 from tt_shuai.mesh import BF16, MeshContext, allocate, first, flight_span, mapper
 from tt_shuai.model import ShuaiModel
 from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
+
+if TYPE_CHECKING:
+    from tt_shuai.diagnostics import Sample
 
 
 def _reply(message: str) -> None:
@@ -198,19 +202,24 @@ class _WorkerState:
         te = time.perf_counter_ns() if self.profile.enabled else 0
         ttnn.execute_trace(self.mesh, self.backward_trace, cq_id=0, blocking=False)
         to = time.perf_counter_ns() if self.profile.enabled else 0
+        samples: list[Sample] | None = [] if parts[4:] == ["stats"] else None
         norm = self.model.optimizer_step(
             self.stacked_grads,
             self.norm_sq,
             rate=rate,
             max_norm=max_norm,
             keep=keep,
+            samples=samples,
         )
         if self.profile.enabled:
             t_end = time.perf_counter_ns()
             self.profile.add("step.enqueue", to - te)
             self.profile.add("step.exec_and_opt", t_end - to)
             self.profile.add("step.total", t_end - t0)
-        return f"done {norm:.8g}"
+        reply = f"done {norm:.8g}"
+        if samples is not None:
+            reply += " " + json.dumps(samples, allow_nan=False, separators=(",", ":"))
+        return reply
 
     def dispatch(self, parts: list[str]) -> str:
         cmd = parts[0]
@@ -343,7 +352,17 @@ def main() -> None:
         tape_holder.clear()
         tape_holder.extend(_t0)
         _s0, _n0 = run_backward_reduce()
-        model.optimizer_step(_s0, _n0, rate=1e-4, max_norm=0.5, keep=0.995)
+        model.optimizer_step(
+            _s0,
+            _n0,
+            rate=1e-4,
+            max_norm=0.5,
+            keep=0.995,
+            samples=[]
+            if "SHUAI_RECORD" in os.environ
+            and os.getenv("SHUAI_GRADIENT_INTERVAL") != "0"
+            else None,
+        )
         model.use_average()
         model.use_weights()
         ttnn.synchronize_device(mesh)
