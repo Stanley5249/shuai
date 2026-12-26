@@ -33,7 +33,7 @@ const TABLES: usize = BOARDS / 2;
 /// The turns that all games play between two learning rounds.
 const TURNS: usize = 128;
 /// Training batches taken from completed decisive self-play episodes each round.
-const BATCHES_PER_ROUND: usize = 32;
+const BATCHES_PER_ROUND: usize = 64;
 /// Maximum completed decisive episodes kept in the rolling self-play buffer.
 const BUFFER_CAPACITY: usize = 4096;
 /// Concurrent episode readers for fast decorrelated batch generation.
@@ -50,7 +50,7 @@ const PRIOR_SPAN: f32 = 2.0;
 const GAMMA: f32 = 0.998;
 /// Peak learning rate for Gumbel-Zero search-guided self-play.
 const PEAK_RATE: f32 = 4e-4;
-const WARMUP_STEPS: f32 = 32.0;
+const WARMUP_STEPS: f32 = 64.0;
 /// Soft entropy floor: applies gentle repulsion only when policy entropy drops below this target.
 const ENTROPY_FLOOR: f32 = 2.3;
 const ENTROPY_FLOOR_STRENGTH: f32 = 0.03;
