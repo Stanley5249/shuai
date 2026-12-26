@@ -14,6 +14,8 @@ const SLOTS: usize = TOKENS * CELLS;
 pub struct Truth {
     /// The slot of the opponent's general.
     pub general: usize,
+    /// All valid on-board tile slots (excludes off-board `24x24` padding slots).
+    pub valid_slots: Vec<u16>,
     /// The slots that the opponent owns.
     pub land: Vec<u16>,
     /// Scaled log total enemy army (`ln(1 + army) / 8.0`) per `3x3` token patch.
@@ -59,22 +61,29 @@ impl Lesson {
         error * error
     }
 
-    /// Learns what the fog hid (general, enemy land, and per-patch enemy army).
+    /// Learns what the fog hid (general, enemy land, and per-patch enemy army) over valid
+    /// on-board slots only, avoiding wasted gradient on off-board `24x24` padding.
     /// Returns the chance that the old answer gave to the general's slot.
     pub fn learn_truth(&mut self, truth: &Truth) -> f32 {
-        let logits: Vec<f32> = (0..SLOTS).map(|slot| self.answer().general(slot)).collect();
-        let chances = softmax(&logits);
-        for (slot, chance) in chances.iter().enumerate() {
-            let slope = chance - f32::from(u8::from(slot == truth.general));
-            self.slopes[Answer::general_output(slot)] = GENERAL_WEIGHT * slope;
+        let mut gen_logits = vec![f32::NEG_INFINITY; SLOTS];
+        for &slot in &truth.valid_slots {
+            let idx = usize::from(slot);
+            gen_logits[idx] = self.answer().general(idx);
+        }
+        let chances = softmax(&gen_logits);
+        for &slot in &truth.valid_slots {
+            let idx = usize::from(slot);
+            let slope = chances[idx] - f32::from(u8::from(idx == truth.general));
+            self.slopes[Answer::general_output(idx)] = GENERAL_WEIGHT * slope;
         }
         let share = LAND_WEIGHT / 64.0;
-        for slot in 0..SLOTS {
-            self.slopes[Answer::land_output(slot)] =
-                share * sigmoid(self.answer().enemy_land(slot));
+        for &slot in &truth.valid_slots {
+            let idx = usize::from(slot);
+            self.slopes[Answer::land_output(idx)] = share * sigmoid(self.answer().enemy_land(idx));
         }
         for &slot in &truth.land {
-            self.slopes[Answer::land_output(slot.into())] -= share;
+            let idx = usize::from(slot);
+            self.slopes[Answer::land_output(idx)] -= share;
         }
         let army_share = ARMY_PATCH_WEIGHT / 64.0;
         for (token, &target) in truth.enemy_army_patch.iter().enumerate() {
@@ -97,11 +106,16 @@ pub fn sigmoid(logit: f32) -> f32 {
 }
 
 pub fn softmax(logits: &[f32]) -> Vec<f32> {
-    let most = logits.iter().copied().fold(f32::MIN, f32::max);
+    let most = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    if !most.is_finite() {
+        return vec![0.0; logits.len()];
+    }
     let mut chances: Vec<f32> = logits.iter().map(|logit| (logit - most).exp()).collect();
     let sum: f32 = chances.iter().sum();
-    for chance in &mut chances {
-        *chance /= sum;
+    if sum > 0.0 {
+        for chance in &mut chances {
+            *chance /= sum;
+        }
     }
     chances
 }

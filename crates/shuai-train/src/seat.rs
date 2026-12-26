@@ -66,11 +66,14 @@ impl Seat {
     pub fn truth(&self, game: &Game, home: usize) -> Truth {
         let frame = self.observer.frame();
         let enemy = 1 - self.player;
+        let size = game.grid().size();
+        let mut valid_slots = Vec::with_capacity(size);
         let mut land = Vec::new();
         let mut patch_army = [0.0_f32; TOKENS];
-        for tile in 0..game.grid().size() {
+        for tile in 0..size {
+            let slot = frame.slot(tile);
+            valid_slots.push(u16::try_from(slot).expect("slots are few"));
             if game.owner(tile) == Some(enemy) {
-                let slot = frame.slot(tile);
                 land.push(u16::try_from(slot).expect("slots are few"));
                 let token = slot / CELLS;
                 if token < TOKENS {
@@ -83,6 +86,7 @@ impl Seat {
         }
         Truth {
             general: frame.slot(home),
+            valid_slots,
             land,
             enemy_army_patch: patch_army,
         }

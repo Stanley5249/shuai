@@ -228,14 +228,12 @@ impl EpisodeReader {
             if self.step >= self.episode.moves[0].len() || self.game.winning_team().is_some() {
                 break;
             }
-            for player in 0..2 {
-                let attack = self.episode.moves[player][self.step];
-                if player == self.seat.player {
-                    self.seat.observer.moved(attack);
-                }
-                push(&mut self.game, player, attack);
-            }
-            self.game.tick();
+            let moves = [
+                self.episode.moves[0][self.step],
+                self.episode.moves[1][self.step],
+            ];
+            let executed = tick_with_moves(&mut self.game, moves);
+            self.seat.observer.moved(executed[self.seat.player]);
             self.step += 1;
             if self.game.winning_team().is_none() {
                 self.seat.update(&self.game);
@@ -287,6 +285,27 @@ fn start_reader(episode: &Episode, rng: &mut Rng) -> (Game, Seat, usize) {
     replay_to(episode, game, seat, offset)
 }
 
+/// Pushes both players' moves, ticks the simulator, and returns each player's actually executed
+/// attack (filtering out simultaneous-capture drops so `Observer::moved` stays faithful).
+pub(super) fn tick_with_moves(game: &mut Game, chosen: [Option<Attack>; 2]) -> [Option<Attack>; 2] {
+    let before = game.moves().len();
+    for (player, attack) in chosen.into_iter().enumerate() {
+        push(game, player, attack);
+    }
+    game.tick();
+    let mut executed = [None; 2];
+    for step in &game.moves()[before..] {
+        if step.player < 2 {
+            executed[step.player] = Some(Attack {
+                start: step.start,
+                end: step.end,
+                half: step.half,
+            });
+        }
+    }
+    executed
+}
+
 fn replay_to(
     episode: &Episode,
     mut game: Game,
@@ -296,14 +315,9 @@ fn replay_to(
     let player = seat.player;
     let mut step = 0;
     while step < offset && game.winning_team().is_none() {
-        for (side, moves) in episode.moves.iter().enumerate() {
-            let attack = moves[step];
-            if side == player {
-                seat.observer.moved(attack);
-            }
-            push(&mut game, side, attack);
-        }
-        game.tick();
+        let moves = [episode.moves[0][step], episode.moves[1][step]];
+        let executed = tick_with_moves(&mut game, moves);
+        seat.observer.moved(executed[player]);
         step += 1;
         if game.winning_team().is_none() {
             seat.update(&game);
@@ -782,11 +796,10 @@ fn play_turn(
                 table.policies[player].push(target);
             }
             let tick_t0 = profiling.then(Instant::now);
-            for (player, attack) in chosen.into_iter().enumerate() {
+            let executed = tick_with_moves(&mut table.game, chosen);
+            for (player, attack) in executed.into_iter().enumerate() {
                 table.seats[player].observer.moved(attack);
-                push(&mut table.game, player, attack);
             }
-            table.game.tick();
             let winner = table.game.winning_team();
             if winner.is_none() && table.game.turn() < table.turn_limit {
                 for seat in &mut table.seats {

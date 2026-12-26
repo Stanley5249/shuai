@@ -13,7 +13,8 @@ use shuai_net::Shape;
 use shuai_sim::prelude::Attack;
 
 use super::{
-    Budget, Device, Episode, EpisodeReader, PolicyTarget, Table, Tier, build_game, push, replay_to,
+    Budget, Device, Episode, EpisodeReader, PolicyTarget, Table, Tier, build_game, replay_to,
+    tick_with_moves,
 };
 
 type Moves = [Vec<Option<Attack>>; 2];
@@ -169,12 +170,10 @@ impl State {
                 return Err("unequal live move or policy counts".into());
             }
             for (&first, &second) in saved.moves[0].iter().zip(&saved.moves[1]) {
+                let executed = tick_with_moves(&mut t.game, [first, second]);
                 for (player, seat) in t.seats.iter_mut().enumerate() {
-                    let action = [first, second][player];
-                    seat.observer.moved(action);
-                    push(&mut t.game, player, action);
+                    seat.observer.moved(executed[player]);
                 }
-                t.game.tick();
                 if t.game.winning_team().is_some() || t.game.turn() >= t.turn_limit {
                     return Err("checkpoint contains a finished live game".into());
                 }
@@ -361,21 +360,22 @@ mod tests {
     fn replay_restores_observations_and_readers_even_after_eviction() {
         let mut table = Table::from_seed(Tier::Tactical, 731);
         for _ in 0..8 {
+            let mut chosen = [None; 2];
             for (player, seat) in table.seats.iter_mut().enumerate() {
                 let action = seat
                     .observer
                     .actions()
                     .next()
                     .and_then(|i| seat.observer.frame().attack(i));
+                chosen[player] = action;
                 table.moves[player].push(action);
                 table.policies[player].push(PolicyTarget {
                     entries: vec![(action, 127)],
                 });
-                seat.observer.moved(action);
-                push(&mut table.game, player, action);
             }
-            table.game.tick();
-            for seat in &mut table.seats {
+            let executed = tick_with_moves(&mut table.game, chosen);
+            for (player, seat) in table.seats.iter_mut().enumerate() {
+                seat.observer.moved(executed[player]);
                 seat.update(&table.game);
             }
         }
