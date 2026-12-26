@@ -26,6 +26,16 @@ BATCH = 8
 EXP_FACTOR = 1.4426950216293335
 
 
+def heads_at_once(qkv: ttnn.Tensor) -> int:
+    """Returns how many heads each step of the kernels takes.
+
+    Twice the rows of a PPO half in L1 leave room for only half as many.
+    """
+    grid = qkv.device().compute_with_storage_grid_size()
+    rows = int(qkv.shape[-2]) // TILE // (grid.x * grid.y)
+    return BATCH // 2 if qkv.is_sharded() and rows > 8 else BATCH
+
+
 def attn_fwd(
     qkv: ttnn.Tensor,
     *,
@@ -47,16 +57,17 @@ def attn_fwd(
     )
     where = all_cores(mesh)
     runtime = per_core(mesh, boards * heads)
+    batch = heads_at_once(qkv)
 
     cb_sizes: dict[int, tuple[Any, int]] = {
-        0: (qkv.dtype, 4 * BATCH),  # Q (double buffered)
-        1: (qkv.dtype, 4 * BATCH),  # K
-        2: (qkv.dtype, 4 * BATCH),  # V
+        0: (qkv.dtype, 4 * batch),  # Q (double buffered)
+        1: (qkv.dtype, 4 * batch),  # K
+        2: (qkv.dtype, 4 * batch),  # V
         3: (BF16, 1),  # ones
-        4: (BF16, 4 * BATCH),  # E
-        5: (BF16, 2 * BATCH),  # 1 / Z
-        6: (BF16, 2 * BATCH),  # E @ V
-        16: (out_dtype, 4 * BATCH),  # O
+        4: (BF16, 4 * batch),  # E
+        5: (BF16, 2 * batch),  # 1 / Z
+        6: (BF16, 2 * batch),  # E @ V
+        16: (out_dtype, 4 * batch),  # O
     }
 
     program = ttnn.ProgramDescriptor(
@@ -81,7 +92,7 @@ def attn_fwd(
                 "attn_fwd_compute.cpp",
                 where,
                 compute(ttnn.MathFidelity.HiFi2, fp32=True, approx=False),
-                [bits(scale * EXP_FACTOR), BATCH],
+                [bits(scale * EXP_FACTOR), batch],
                 runtime=runtime,
             ),
         ],
@@ -115,25 +126,26 @@ def attn_bwd(
     )
     where = all_cores(mesh)
     runtime = per_core(mesh, boards * heads)
+    batch = heads_at_once(qkv)
 
     cb_sizes: dict[int, tuple[Any, int]] = {
-        0: (qkv.dtype, 4 * BATCH),  # Q
-        1: (qkv.dtype, 4 * BATCH),  # K
-        2: (qkv.dtype, 4 * BATCH),  # V
-        3: (d_out.dtype, 4 * BATCH),  # dO
+        0: (qkv.dtype, 4 * batch),  # Q
+        1: (qkv.dtype, 4 * batch),  # K
+        2: (qkv.dtype, 4 * batch),  # V
+        3: (d_out.dtype, 4 * batch),  # dO
         4: (BF16, 3),  # one, minus one and the scale
-        5: (BF16, 4 * BATCH),  # E
-        6: (BF16, 2 * BATCH),  # 1 / Z
-        7: (BF16, 4 * BATCH),  # P
-        8: (BF16, 4 * BATCH),  # P^T or dS^T
-        9: (BF16, 2 * BATCH),  # dO * scale
-        10: (BF16, 4 * BATCH),  # dP
-        11: (FP32, 2 * BATCH),  # dP * P
-        12: (BF16, 2 * BATCH),  # its negative row sums
-        13: (BF16, 4 * BATCH),  # dS
-        16: (out_dtype, 4 * BATCH),  # dV
-        17: (out_dtype, 4 * BATCH),  # dQ
-        18: (out_dtype, 4 * BATCH),  # dK
+        5: (BF16, 4 * batch),  # E
+        6: (BF16, 2 * batch),  # 1 / Z
+        7: (BF16, 4 * batch),  # P
+        8: (BF16, 4 * batch),  # P^T or dS^T
+        9: (BF16, 2 * batch),  # dO * scale
+        10: (BF16, 4 * batch),  # dP
+        11: (FP32, 2 * batch),  # dP * P
+        12: (BF16, 2 * batch),  # its negative row sums
+        13: (BF16, 4 * batch),  # dS
+        16: (out_dtype, 4 * batch),  # dV
+        17: (out_dtype, 4 * batch),  # dQ
+        18: (out_dtype, 4 * batch),  # dK
     }
 
     program = ttnn.ProgramDescriptor(
@@ -158,7 +170,7 @@ def attn_bwd(
                 "attn_bwd_compute.cpp",
                 where,
                 compute(ttnn.MathFidelity.HiFi2, fp32=True, approx=False),
-                [bits(scale * EXP_FACTOR), BATCH],
+                [bits(scale * EXP_FACTOR), batch],
                 runtime=runtime,
             ),
         ],
