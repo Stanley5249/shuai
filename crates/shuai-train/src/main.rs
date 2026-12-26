@@ -29,6 +29,7 @@ mod ppo;
 mod practice;
 mod profile;
 mod seat;
+mod sparse;
 mod tune_search;
 
 use std::error::Error;

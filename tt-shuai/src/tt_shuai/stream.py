@@ -16,7 +16,8 @@ from tt_shuai.diagnostics import Sample
 from tt_shuai.mesh import BF16, DRAM, allocate, mapper
 from tt_shuai.model import ShuaiModel
 from tt_shuai.ops.gather import gather_boards
-from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS
+from tt_shuai.shape import OUTPUTS, TOKENS
+from tt_shuai.sparse import CHUNK, CHUNK_PAGES, CHUNKS, FIELDS, PAGE
 
 HALVES = 2
 WORK, MOVE = 0, 1
@@ -27,7 +28,8 @@ class Stream:
     """Traces and buffers for rounds of `ticks` ticks.
 
     Board `b` of a tick is in half `b // 512`, and in each half the first 256 boards are on
-    chip 0. `order` holds `tick * boards + b` for every place of every batch.
+    chip 0. `inputs` holds sparse boards as `[halves, chunks, chips, words]`, and then the fields
+    of each board. `order` holds `tick * boards + b` for every place of every batch.
     """
 
     def __init__(
@@ -45,7 +47,7 @@ class Stream:
         self.mesh = mesh
         self.model = model
         self.chips = int(mesh.get_num_devices())
-        self.boards = inputs.shape[0] // TOKENS
+        self.boards = outputs.shape[0] // TOKENS
         self.share = self.boards // HALVES // self.chips
         self.order = order
         rows = self.share * TOKENS
@@ -66,14 +68,39 @@ class Stream:
                 (1, 1, rows, columns), BF16, mesh, layout=ttnn.ROW_MAJOR_LAYOUT
             )
 
-        self.host_inputs = host(inputs)
+        words = HALVES * CHUNKS * self.chips * CHUNK
+        flat = inputs.view(torch.int32).flatten()
+        self.fields = flat[words:].numpy().view(np.uint32)[: self.boards * FIELDS]
+        self.fields = self.fields.reshape(HALVES, -1, FIELDS)
+        self.host_chunks = [
+            [
+                ttnn.from_torch(
+                    chunk.reshape(self.chips, 1, CHUNK_PAGES, PAGE),
+                    layout=ttnn.ROW_MAJOR_LAYOUT,
+                    mesh_mapper=mapper(mesh, shard=0),
+                )
+                for chunk in half.chunk(CHUNKS)
+            ]
+            for half in flat[:words].chunk(HALVES)
+        ]
         self.host_outputs = host(outputs)
         self.host_slopes = host(slopes)
-        self.slots = [device(INPUTS) for _ in range(HALVES * (ticks + 1))]
+        self.slots = [
+            [
+                allocate(
+                    (1, 1, CHUNK_PAGES, PAGE),
+                    ttnn.int32,
+                    mesh,
+                    layout=ttnn.ROW_MAJOR_LAYOUT,
+                )
+                for _ in range(CHUNKS)
+            ]
+            for _ in range(HALVES * (ticks + 1))
+        ]
         self.slopes = [device(OUTPUTS) for _ in range(HALVES)]
         self.index = [
             allocate(
-                (1, 1, 1, 2 * self.share),
+                (1, 1, 1, FIELDS * self.share),
                 ttnn.uint32,
                 mesh,
                 layout=ttnn.ROW_MAJOR_LAYOUT,
@@ -81,14 +108,18 @@ class Stream:
             for _ in range(HALVES)
         ]
         self.addresses = np.array(
-            [slot.buffer_address() for slot in self.slots], dtype=np.uint32
+            [[chunk.buffer_address() for chunk in slot] for slot in self.slots],
+            dtype=np.uint32,
         )
+        # The address, first word and length of every board on the card.
+        self.where = np.zeros(((ticks + 1) * self.boards, FIELDS), dtype=np.uint32)
+        self.where[:, 0] = self.addresses[0, 0]
         self.pending: list[Any] = [None] * HALVES
         self.kept: list[Any] = []
         self._capture(samples=samples)
 
     def _inputs(self, half: int) -> ttnn.Tensor:
-        return gather_boards(self.slots[0], self.index[half])
+        return gather_boards(self.slots[0][0], self.index[half])
 
     def _capture(self, *, samples: bool) -> None:
         model = self.model
@@ -158,14 +189,11 @@ class Stream:
 
     def _send_index(self, half: int, wanted: Numbers) -> None:
         """Sends where the wanted boards are. Each chip can only read its own."""
-        spot = wanted % self.boards
-        slot = wanted // self.boards * HALVES + spot // (self.boards // HALVES)
-        chip = spot // self.share % self.chips
+        chip = wanted % self.boards // self.share % self.chips
         if (chip != np.arange(len(wanted)) // self.share).any():
             raise ValueError("a batch asks a chip for a board that the other one holds")
-        pairs = np.stack([self.addresses[slot], spot % self.share], axis=1)
         table = torch.from_numpy(
-            pairs.astype(np.uint32).reshape(self.chips, 1, 1, 2 * self.share)
+            self.where[wanted].reshape(self.chips, 1, 1, FIELDS * self.share)
         )
         host = ttnn.from_torch(
             table,
@@ -183,14 +211,19 @@ class Stream:
         ttnn.execute_trace(self.mesh, trace, cq_id=WORK, blocking=False)
         self.pending[half] = out, ttnn.record_event(self.mesh, WORK)
 
-    def play(self, tick: int, half: int) -> None:
+    def play(self, tick: int, half: int, chunks: int) -> None:
         """Keeps the inputs of a half as `tick` and starts to answer them."""
         slot = tick * HALVES + half
-        ttnn.copy_host_to_device_tensor(
-            self.host_inputs[half], self.slots[slot], cq_id=MOVE
-        )
+        for source, target in zip(
+            self.host_chunks[half][:chunks], self.slots[slot], strict=False
+        ):
+            ttnn.copy_host_to_device_tensor(source, target, cq_id=MOVE)
         size = self.boards // HALVES
         base = tick * self.boards + half * size
+        chunk, first, words = self.fields[half].T
+        self.where[base : base + size] = np.stack(
+            [self.addresses[slot][chunk], first, words], axis=1
+        )
         self._send_index(half, np.arange(base, base + size, dtype=np.uint32))
         trace, out = self.answers[half]
         self._forward(half, trace, out)

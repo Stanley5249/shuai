@@ -3,6 +3,17 @@
 #[repr(transparent)]
 pub struct Bf16(u16);
 
+impl Bf16 {
+    pub const fn to_bits(self) -> u16 {
+        self.0
+    }
+
+    #[cfg(test)]
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+}
+
 impl From<f32> for Bf16 {
     fn from(number: f32) -> Self {
         let bits = number.to_bits();

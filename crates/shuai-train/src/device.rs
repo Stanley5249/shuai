@@ -9,6 +9,7 @@ use memmap2::MmapMut;
 use shuai_net::{INPUTS, OUTPUTS, Shape, TOKENS};
 
 use crate::bf16::Bf16;
+use crate::sparse::{HALF_WORDS, Place, SparseBoard, place};
 
 /// The boards that the device computes at once.
 pub const BOARDS: usize = 1024;
@@ -18,7 +19,9 @@ pub const BOARD_INPUTS: usize = TOKENS * INPUTS;
 pub const BOARD_OUTPUTS: usize = TOKENS * OUTPUTS;
 
 /// Half of the boards. A [`Stream`] computes one half while the host works on the other.
-pub const HALF: usize = BOARDS / 2;
+pub const HALF: usize = BOARDS / HALVES;
+/// A stream works on one half of the boards while the host works on the other.
+pub const HALVES: usize = 2;
 /// The chips that share the boards of a half. Each keeps the observations it computed.
 pub const CHIPS: usize = 2;
 
@@ -398,15 +401,10 @@ impl Stream {
         &mut self.0
     }
 
-    /// Returns the outputs of a half after [`Self::wait`], and room for its next inputs.
-    pub fn turn(&mut self, half: usize) -> (&[Bf16], &mut [Bf16]) {
-        let parts = &self.0.parts;
-        let (start, middle) = (parts.inputs.start, parts.outputs.start);
-        let (inputs, outputs) = self.0.map[start..parts.outputs.end].split_at_mut(middle - start);
-        (
-            &numbers(outputs)[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS],
-            &mut numbers_mut(inputs)[half * HALF * BOARD_INPUTS..][..HALF * BOARD_INPUTS],
-        )
+    /// Returns the outputs of a half after [`Self::wait`].
+    pub fn outputs(&self, half: usize) -> &[Bf16] {
+        let outputs = numbers(&self.0.map[self.0.parts.outputs.clone()]);
+        &outputs[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS]
     }
 
     /// Returns the outputs of a half after [`Self::wait`], and room for their slopes.
@@ -421,9 +419,22 @@ impl Stream {
         }
     }
 
-    /// Stores the inputs of a half as those of `tick` and starts to answer them.
-    pub fn play(&mut self, tick: usize, half: usize) -> Result<(), Box<dyn Error>> {
-        self.0.send(&format!("play {tick} {half}"))
+    /// Stores the boards of a half as those of `tick` and starts to answer them.
+    pub fn play(
+        &mut self,
+        tick: usize,
+        half: usize,
+        boards: &[&SparseBoard],
+    ) -> Result<(), Box<dyn Error>> {
+        let range = self.0.parts.inputs.clone();
+        let (words, rest) = numbers_mut(&mut self.0.map[range]).split_at_mut(HALVES * HALF_WORDS);
+        let (places, _) = rest.as_chunks_mut::<{ size_of::<Place>() / 4 }>();
+        let chunks = place(
+            boards,
+            &mut words[half * HALF_WORDS..][..HALF_WORDS],
+            &mut places[half * HALF..][..HALF],
+        );
+        self.0.send(&format!("play {tick} {half} {chunks}"))
     }
 
     /// Chooses the decisions of every batch, numbered `tick * BOARDS + board`.
@@ -494,6 +505,10 @@ fn share(path: &Path, size: usize) -> Result<MmapMut, Box<dyn Error>> {
     let map = unsafe { MmapMut::map_mut(&file) }?;
     Ok(map)
 }
+
+/// The chunks and places of a stream must fit where dense inputs would be.
+const _: () =
+    assert!(HALVES * HALF_WORDS * 4 + BOARDS * size_of::<Place>() <= 2 * BOARDS * BOARD_INPUTS);
 
 /// A number that any bytes of its size can hold.
 trait Plain: Copy {}

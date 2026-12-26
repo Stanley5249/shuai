@@ -1,10 +1,11 @@
-"""Picks boards from observations that stay on the card."""
+"""Picks boards from the sparse observations that stay on the card."""
 
 import ttnn
 
 from tt_shuai.mesh import BF16, allocate, row_shards
 from tt_shuai.ops.program import (
     READER,
+    WRITER,
     accessors,
     addresses,
     all_cores,
@@ -14,53 +15,82 @@ from tt_shuai.ops.program import (
     kernel,
     per_core,
 )
-from tt_shuai.shape import TILE, TOKENS
+from tt_shuai.shape import INPUTS, TILE, TOKENS
+from tt_shuai.sparse import ALIGN, FIELDS, HEADER, SHARED
 
 
-def gather_boards(slot: ttnn.Tensor, index: ttnn.Tensor) -> ttnn.Tensor:
-    """Tilizes the boards that `index` names into L1.
+def gather_boards(chunk: ttnn.Tensor, index: ttnn.Tensor) -> ttnn.Tensor:
+    """Fills in and tilizes the boards that `index` names, in L1.
 
-    `index` is one page of `(slot address, board)` pairs. Every slot has the layout of `slot`.
-    A trace can replay this op with new pairs, because the kernels read them from the page.
+    `index` is one page with the fields of each board, but with the address of the chunk. Every
+    chunk has the layout of `chunk`. A trace can replay this op with other boards, because the
+    kernels read them from the page.
     """
-    mesh = slot.device()
-    columns = int(slot.shape[-1])
-    boards = int(index.shape[-1]) // 2
-    width = columns // TILE
+    mesh = chunk.device()
+    boards = int(index.shape[-1]) // FIELDS
+    width = INPUTS // TILE
     where = all_cores(mesh)
     share = per_core(mesh, boards)
     out = allocate(
-        (1, 1, boards * TOKENS, columns),
+        (1, 1, boards * TOKENS, INPUTS),
         BF16,
         mesh,
-        memory_config=row_shards(mesh, boards * TOKENS, columns),
+        memory_config=row_shards(mesh, boards * TOKENS, INPUTS),
     )
-    index_bytes = 8 * boards
+    index_bytes = 4 * FIELDS * boards
+    board_tiles = TOKENS // TILE * width
+    # Two boards of rows, and room for lists that name every number.
+    list_bytes = 4 * (HEADER + TOKENS * INPUTS + ALIGN)
+    assert board_tiles * 2048 == 1 << 16
+
     program = ttnn.ProgramDescriptor(
         kernels=[
             kernel(
                 "gather_reader.cpp",
                 where,
                 READER,
-                [TOKENS, 2 * columns, width, index_bytes, *accessors(slot, index)],
+                [
+                    TOKENS,
+                    2 * INPUTS,
+                    board_tiles,
+                    index_bytes,
+                    HEADER,
+                    SHARED // 2,
+                    list_bytes,
+                    *accessors(chunk, index),
+                ],
                 common=addresses(index),
+                runtime=share,
+            ),
+            kernel(
+                "gather_filler.cpp",
+                where,
+                WRITER,
+                [HEADER, list_bytes],
                 runtime=share,
             ),
             kernel(
                 "gather_compute.cpp",
                 where,
                 compute(ttnn.MathFidelity.HiFi4, fp32=False),
-                [width],
-                runtime={
-                    core: [count * TOKENS // TILE] for core, (_, count) in share.items()
-                },
+                [width, HEADER, list_bytes],
+                runtime=share,
             ),
         ],
         semaphores=[],
         cbs=[
-            *buffers(where, {0: (BF16, 4 * width), 1: (BF16, 2)}),
+            *buffers(
+                where,
+                {
+                    0: (BF16, 2 * board_tiles),
+                    1: (BF16, -(-2 * list_bytes // 2048)),
+                    2: (BF16, -(-index_bytes // 2048)),
+                    3: (BF16, 1),
+                    4: (BF16, 4),
+                },
+            ),
             borrowed(16, out),
         ],
     )
-    ttnn.generic_op([slot, index, out], program)
+    ttnn.generic_op([chunk, index, out], program)
     return out

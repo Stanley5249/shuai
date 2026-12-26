@@ -24,15 +24,15 @@ use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
 use crate::curriculum::{Tier, build_game};
-use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, CHIPS, HALF, Stream, chip_of};
+use crate::device::{BOARD_OUTPUTS, BOARDS, Batch, CHIPS, HALF, HALVES, Stream, chip_of};
 use crate::loss::{Lesson, Truth, sigmoid, softmax_in_place};
 use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::practice::tick_with_moves;
 use crate::save;
 use crate::seat::Seat;
+use crate::sparse::SparseBoard;
 
 const TABLES: usize = BOARDS / 2;
-const HALVES: usize = BOARDS / HALF;
 const HALF_TABLES: usize = HALF / 2;
 const AVERAGE_KEEP: f32 = 0.998;
 const WARMUP_STEPS: f32 = 200.0;
@@ -237,6 +237,8 @@ struct Table {
     next: Receiver<Start>,
     rng: Rng,
     potential: f32,
+    /// What both seats see before their next moves.
+    boards: [SparseBoard; 2],
 }
 
 impl Table {
@@ -244,11 +246,20 @@ impl Table {
         let first = order(planners, rng.u64(..), progress, small_maps);
         let next = order(planners, rng.u64(..), progress, small_maps);
         let now = first.recv().expect("the planners outlive the tables");
-        Self {
+        let mut table = Self {
             potential: now.potential(),
             now,
             next,
             rng,
+            boards: Default::default(),
+        };
+        table.encode();
+        table
+    }
+
+    fn encode(&mut self) {
+        for (board, seat) in self.boards.iter_mut().zip(&self.now.seats) {
+            board.encode(&seat.observer);
         }
     }
 
@@ -550,9 +561,6 @@ pub fn train(
     let mut tables: Vec<Table> = (rngs.into_par_iter())
         .map(|rng| Table::new(&planners, begin, settings.small_maps, rng))
         .collect();
-    for half in 0..HALVES {
-        encode_half(&mut stream, &mut tables, half);
-    }
     play(
         &mut stream,
         &mut tables,
@@ -777,19 +785,8 @@ fn schedule_path(checkpoint: &Path) -> PathBuf {
     checkpoint.with_extension("schedule.json")
 }
 
-/// Writes what both seats of each table of a half read.
-fn encode_half(stream: &mut Stream, tables: &mut [Table], half: usize) {
-    let inputs = stream.turn(half).1;
-    (tables[half * HALF_TABLES..][..HALF_TABLES].par_iter_mut())
-        .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
-        .for_each(|(table, inputs)| encode_table(table, inputs));
-}
-
-fn encode_table(table: &Table, inputs: &mut [Bf16]) {
-    let (boards, _) = inputs.as_chunks_mut::<BOARD_INPUTS>();
-    for (seat, inputs) in table.now.seats.iter().zip(boards) {
-        seat.encode(inputs);
-    }
+fn boards_of(tables: &[Table]) -> Vec<&SparseBoard> {
+    tables.iter().flat_map(|table| &table.boards).collect()
 }
 
 type Played = (Vec<Vec<Decision>>, Vec<[f32; 2]>);
@@ -797,8 +794,7 @@ type Played = (Vec<Vec<Decision>>, Vec<[f32; 2]>);
 /// Plays `ticks` ticks of all games.
 ///
 /// Returns the decisions of each tick, and the critic's estimates for the positions after them.
-/// The inputs of the next position must be in the stream, and they are again afterwards. While
-/// the card answers one half of the games, the host moves the other half.
+/// While the card answers one half of the games, the host moves the other half.
 fn play(
     stream: &mut Stream,
     tables: &mut [Table],
@@ -816,8 +812,8 @@ fn play(
             tick % settings.ticks
         }
     };
-    for half in 0..HALVES {
-        stream.play(slot(0), half)?;
+    for (half, tables) in tables.as_chunks::<HALF_TABLES>().0.iter().enumerate() {
+        stream.play(slot(0), half, &boards_of(tables))?;
     }
     let mut rounds = Vec::with_capacity(ticks);
     for tick in 0..ticks {
@@ -827,11 +823,9 @@ fn play(
             let start = Instant::now();
             stream.wait(half)?;
             let answered = Instant::now();
-            let (outputs, inputs) = stream.turn(half);
             let played: Vec<([Decision; 2], Option<Finish>)> = (tables.par_iter_mut())
-                .zip(outputs.par_chunks_exact(2 * BOARD_OUTPUTS))
-                .zip(inputs.par_chunks_exact_mut(2 * BOARD_INPUTS))
-                .map(|((table, outputs), inputs)| {
+                .zip(stream.outputs(half).par_chunks_exact(2 * BOARD_OUTPUTS))
+                .map(|(table, outputs)| {
                     let played = play_table(
                         table,
                         outputs,
@@ -840,11 +834,11 @@ fn play(
                         settings,
                         rollout.recording,
                     );
-                    encode_table(table, inputs);
+                    table.encode();
                     played
                 })
                 .collect();
-            stream.play(slot(tick + 1), half)?;
+            stream.play(slot(tick + 1), half, &boards_of(tables))?;
             for (pair, finish) in played {
                 decisions.extend(pair);
                 if let Some(finish) = finish {
@@ -863,8 +857,7 @@ fn play(
         stream.wait(half)?;
         last.extend(
             stream
-                .turn(half)
-                .0
+                .outputs(half)
                 .as_chunks::<BOARD_OUTPUTS>()
                 .0
                 .iter()

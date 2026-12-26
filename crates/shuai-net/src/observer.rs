@@ -331,11 +331,6 @@ impl Observer {
     ///
     /// # Panics
     /// Panics if `frame.grid() != self.frame().grid()` or `inputs.len() != frame.tokens() * INPUTS`.
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::too_many_lines,
-        reason = "armies and turns fit f32; single pass over tiles avoids extra scratch reads"
-    )]
     pub fn encode_mapped<T: Copy>(
         &self,
         frame: &Frame,
@@ -343,6 +338,34 @@ impl Observer {
         zero: T,
         map: impl Fn(f32) -> T,
     ) {
+        assert_eq!(inputs.len(), frame.tokens() * INPUTS);
+        inputs.fill(zero);
+        let globals = self.encode_each(frame, &map, |index, value| inputs[index] = value);
+        let globals = globals.map(map);
+        for token in inputs.as_chunks_mut::<INPUTS>().0 {
+            token[CELLS * CHANNELS..].copy_from_slice(&globals);
+        }
+    }
+
+    /// Passes each number that a cell has to `put`, with its index in the inputs, and returns the
+    /// numbers that end every token.
+    ///
+    /// No index comes twice, and what does not come is zero. This lets sparse formats skip the
+    /// zeros, which are most of the inputs.
+    ///
+    /// # Panics
+    /// Panics if `frame.grid() != self.frame().grid()`.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::too_many_lines,
+        reason = "armies and turns fit f32; single pass over tiles avoids extra scratch reads"
+    )]
+    pub fn encode_each<T: Copy>(
+        &self,
+        frame: &Frame,
+        map: impl Fn(f32) -> T,
+        mut put: impl FnMut(usize, T),
+    ) -> [f32; GLOBALS] {
         #[derive(Default)]
         struct EncodeScratch {
             blocked: Vec<bool>,
@@ -358,9 +381,6 @@ impl Observer {
         }
 
         assert_eq!(frame.grid(), self.frame.grid());
-        let expected = frame.tokens() * INPUTS;
-        assert_eq!(inputs.len(), expected);
-        inputs.fill(zero);
         let size = self.armies.len();
         let grid = frame.grid();
         let min_gen_dist = if grid.width.min(grid.height) >= 15 {
@@ -378,6 +398,7 @@ impl Observer {
             .map_or((1.0, 1.0), |&(army, land)| {
                 ((army as f32).max(1.0), (land as f32).max(1.0))
             });
+        let zero = map(0.0);
         let one = map(1.0);
         let neg_one = map(-1.0);
         let half = map(0.5);
@@ -534,7 +555,7 @@ impl Observer {
 
             for tile in 0..size {
                 let start = frame.cell_offset(tile);
-                let cell = &mut inputs[start..start + CHANNELS];
+                let mut set = |channel: usize, value: T| put(start + channel, value);
                 let terrain = self.terrain[tile];
                 let is_visible = self.is_visible[tile];
                 let army_i = self.armies[tile];
@@ -543,68 +564,68 @@ impl Observer {
                 let enemy = self.is_enemy(tile);
 
                 // 0..12: Spatial & Terrain
-                cell[0] = one;
+                set(0, one);
                 if mine {
-                    cell[1] = one;
+                    set(1, one);
                 }
                 if enemy && is_visible {
-                    cell[2] = one;
+                    set(2, one);
                 }
                 if is_visible && terrain == Terrain::Empty {
-                    cell[3] = one;
+                    set(3, one);
                 }
                 if !is_visible {
-                    cell[4] = one;
+                    set(4, one);
                 }
                 if !self.is_seen[tile] {
-                    cell[5] = one;
+                    set(5, one);
                 }
                 if terrain == Terrain::Mountain {
-                    cell[6] = one;
+                    set(6, one);
                 }
                 if terrain == Terrain::FogObstacle {
-                    cell[7] = one;
+                    set(7, one);
                 }
                 if self.is_city[tile] {
-                    cell[8] = one;
+                    set(8, one);
                 }
                 if self.home == tile {
-                    cell[9] = one;
+                    set(9, one);
                 }
                 if self.enemy_home == Some(tile) {
-                    cell[10] = one;
+                    set(10, one);
                 }
                 if enemy && !is_visible {
-                    cell[11] = one;
+                    set(11, one);
                 }
 
                 // 12..23: Multi-scale unclamped army features (distinguishes > 2000 & > 10000)
                 if mine {
-                    cell[12] = map(logarithm_i32(army_i) / 10.0);
-                    cell[13] = map(army / (army + 50.0));
-                    cell[14] = map(army / (army + 1000.0));
-                    cell[15] = map((army / my_total_army).clamp(0.0, 1.0));
+                    set(12, map(logarithm_i32(army_i) / 10.0));
+                    set(13, map(army / (army + 50.0)));
+                    set(14, map(army / (army + 1000.0)));
+                    set(15, map((army / my_total_army).clamp(0.0, 1.0)));
                     if army_i > 1 {
-                        cell[16] = one;
+                        set(16, one);
                     }
                     if army_i > 2 {
-                        cell[17] = one;
+                        set(17, one);
                     }
                 } else if enemy && is_visible {
-                    cell[18] = map(logarithm_i32(army_i) / 10.0);
-                    cell[19] = map(army / (army + 1000.0));
-                    cell[20] = map((army / enemy_total_army).clamp(0.0, 1.0));
+                    set(18, map(logarithm_i32(army_i) / 10.0));
+                    set(19, map(army / (army + 1000.0)));
+                    set(20, map((army / enemy_total_army).clamp(0.0, 1.0)));
                 } else if enemy {
-                    cell[21] = map(logarithm_i32(army_i) / 10.0);
+                    set(21, map(logarithm_i32(army_i) / 10.0));
                 } else if army_i != 0 {
-                    cell[22] = map(logarithm_i32(army_i) / 6.0);
+                    set(22, map(logarithm_i32(army_i) / 6.0));
                 }
 
                 // 23..36: Memory, Fog Priors, Distances, History & Border Geometry
                 if self.is_seen[tile] {
                     let age = self.turn - self.seen_at[tile];
                     if age != 0 {
-                        cell[23] = map(logarithm_u32(age) / 7.0);
+                        set(23, map(logarithm_u32(age) / 7.0));
                     }
                 }
                 let may_hide = if let Some(eh) = self.enemy_home {
@@ -615,16 +636,16 @@ impl Observer {
                         && frame.distance(tile, self.home) >= min_gen_dist
                 };
                 if may_hide {
-                    cell[24] = one;
+                    set(24, one);
                 }
                 let prior = fog_gen_prior[tile];
                 if prior != 0.0 {
-                    cell[25] = map((prior * 20.0).min(1.0));
+                    set(25, map((prior * 20.0).min(1.0)));
                 }
                 if enemy && is_visible {
-                    cell[26] = one;
+                    set(26, one);
                 } else if enemy {
-                    cell[26] = map(0.85);
+                    set(26, map(0.85));
                 } else if terrain == Terrain::Fog {
                     let d_e = from_enemy[tile];
                     if d_e < FAR {
@@ -632,35 +653,35 @@ impl Observer {
                             .get(usize::from(d_e))
                             .copied()
                             .unwrap_or_else(|| (-f32::from(d_e) / enemy_radius).exp());
-                        cell[26] = map(v);
+                        set(26, map(v));
                     } else if frame.distance(tile, self.home) >= 6 {
-                        cell[26] = map(unseen_density);
+                        set(26, map(unseen_density));
                     } else {
-                        cell[26] = map(0.2 * unseen_density);
+                        set(26, map(0.2 * unseen_density));
                     }
                 }
                 if self.is_exposed[tile] {
-                    cell[27] = one;
+                    set(27, one);
                 }
-                cell[28] = near(from_home[tile]);
+                set(28, near(from_home[tile]));
                 if has_seen_enemy {
-                    cell[29] = near(from_enemy[tile]);
+                    set(29, near(from_enemy[tile]));
                 }
-                cell[30] = near(from_goal[tile]);
+                set(30, near(from_goal[tile]));
                 if self.moves[0].is_some_and(|step| step.start == tile) {
-                    cell[31] = one;
+                    set(31, one);
                 }
                 if is_end(self.moves[0], tile) {
-                    cell[32] = one;
+                    set(32, one);
                 }
                 if is_end(self.moves[1], tile) {
-                    cell[33] = one;
+                    set(33, one);
                 }
                 let change = self.changes[tile];
                 if change != 0 {
-                    cell[34] = map(logarithm_i32(change) / 8.0);
+                    set(34, map(logarithm_i32(change) / 8.0));
                 }
-                cell[35] = map(frame.border_norm(tile));
+                set(35, map(frame.border_norm(tile)));
 
                 // 36..52: Frame-aligned Directional Edges & Full/Half Action Outcomes (4 * 4)
                 let around = frame.around_raw(tile);
@@ -689,63 +710,72 @@ impl Observer {
                     // own tiles too instead of masking it behind the positive move-availability flag.
                     let threatened = next_enemy && next_vis && self.armies[next] - 1 > army_i;
                     if mine && army_i > 1 {
-                        cell[base] = if threatened {
-                            neg_one
-                        } else if next_mine {
-                            half
-                        } else {
-                            one
-                        };
+                        set(
+                            base,
+                            if threatened {
+                                neg_one
+                            } else if next_mine {
+                                half
+                            } else {
+                                one
+                            },
+                        );
                         // Full-move outcome (unclamped log-scale handles > 2000)
                         let full_move = army_i - 1;
-                        cell[base + 1] = if next_mine {
-                            map(logarithm_i32(full_move + self.armies[next]) / 10.0)
-                        } else {
-                            map(logarithm_i32(full_move - est_def) / 10.0)
-                        };
+                        set(
+                            base + 1,
+                            if next_mine {
+                                map(logarithm_i32(full_move + self.armies[next]) / 10.0)
+                            } else {
+                                map(logarithm_i32(full_move - est_def) / 10.0)
+                            },
+                        );
                         // Half-move outcome
                         if army_i > 2 {
                             let half_move = army_i / 2;
-                            cell[base + 2] = if next_mine {
-                                map(logarithm_i32(half_move + self.armies[next]) / 10.0)
-                            } else {
-                                map(logarithm_i32(half_move - est_def) / 10.0)
-                            };
+                            set(
+                                base + 2,
+                                if next_mine {
+                                    map(logarithm_i32(half_move + self.armies[next]) / 10.0)
+                                } else {
+                                    map(logarithm_i32(half_move - est_def) / 10.0)
+                                },
+                            );
                         }
                     } else if threatened {
-                        cell[base] = neg_one;
+                        set(base, neg_one);
                     } else {
-                        cell[base] = quarter;
+                        set(base, quarter);
                     }
 
                     // Target priority / home risk along this direction
-                    cell[base + 3] = if self.enemy_home == Some(next) {
-                        one
-                    } else if next_enemy && self.is_city[next] {
-                        map(0.8)
-                    } else if next_enemy && next_vis {
-                        map(0.55)
-                    } else if next_enemy {
-                        map(0.35)
-                    } else if self.is_city[next] && !next_mine {
-                        map(0.3)
-                    } else if !next_mine {
-                        map(0.15)
-                    } else if tile == self.home && home_under_pressure {
-                        map(-0.5)
-                    } else if next == self.home && home_under_pressure {
-                        map(0.6)
-                    } else {
-                        zero
-                    };
+                    set(
+                        base + 3,
+                        if self.enemy_home == Some(next) {
+                            one
+                        } else if next_enemy && self.is_city[next] {
+                            map(0.8)
+                        } else if next_enemy && next_vis {
+                            map(0.55)
+                        } else if next_enemy {
+                            map(0.35)
+                        } else if self.is_city[next] && !next_mine {
+                            map(0.3)
+                        } else if !next_mine {
+                            map(0.15)
+                        } else if tile == self.home && home_under_pressure {
+                            map(-0.5)
+                        } else if next == self.home && home_under_pressure {
+                            map(0.6)
+                        } else {
+                            zero
+                        },
+                    );
                 }
             }
         });
 
-        let globals = self.globals().map(map);
-        for token in inputs.as_chunks_mut::<INPUTS>().0 {
-            token[CELLS * CHANNELS..].copy_from_slice(&globals);
-        }
+        self.globals()
     }
 
     #[expect(

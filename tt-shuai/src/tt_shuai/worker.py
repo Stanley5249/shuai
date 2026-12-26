@@ -287,7 +287,7 @@ def _run_stream(stream: Stream, parts: list[str]) -> str | None:
     """Runs one command. Only `wait`, `update` and state commands get a reply."""
     cmd, *args = parts
     if cmd == "play":
-        stream.play(int(args[0]), int(args[1]))
+        stream.play(int(args[0]), int(args[1]), int(args[2]))
     elif cmd == "learn":
         stream.learn(int(args[0]), int(args[1]))
     elif cmd == "backward":
