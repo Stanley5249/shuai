@@ -32,14 +32,11 @@ def test_default_shape_counts():
 
 def test_safetensors_roundtrip_and_repo_checkpoint(tmp_path: Path):
     weights = random_weights(SMALL_SHAPE, seed=3)
-    search = torch.arange(24, dtype=torch.float32) * 0.25
     out = tmp_path / "model.safetensors"
-    save_safetensors(out, SMALL_SHAPE, weights, search)
-    loaded_shape, loaded_weights, loaded_search = load_safetensors(out)
+    save_safetensors(out, SMALL_SHAPE, weights)
+    loaded_shape, loaded_weights = load_safetensors(out)
     assert loaded_shape == SMALL_SHAPE
     assert torch.equal(loaded_weights, weights)
-    assert loaded_search is not None
-    assert torch.equal(loaded_search, search)
 
     # Verify compatibility with the real checkpoint if present and matching v2 format.
     repo_ckpt = Path(__file__).resolve().parents[2] / "networks" / "shuai.safetensors"
@@ -49,7 +46,7 @@ def test_safetensors_roundtrip_and_repo_checkpoint(tmp_path: Path):
         with safe_open(str(repo_ckpt), framework="pt", device="cpu") as handle:
             meta = handle.metadata() or {}
         if meta.get("inputs") == str(INPUTS):
-            shape, repo_weights, _ = load_safetensors(repo_ckpt)
+            shape, repo_weights = load_safetensors(repo_ckpt)
             assert shape == DEFAULT_SHAPE
             assert repo_weights.numel() == DEFAULT_SHAPE.size()
 

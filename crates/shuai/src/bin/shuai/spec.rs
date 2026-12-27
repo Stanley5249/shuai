@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
-use shuai_net::{SearchConfig, Style};
+use shuai_net::Style;
 use shuai_search::Settings;
 
 use crate::device::Device;
@@ -149,9 +149,10 @@ impl Spec {
         (base.with(&self.options)).map_err(|error| miette!("cannot read `{self}`: {error}"))
     }
 
-    pub fn style(&self) -> Result<(Style, SearchConfig)> {
+    /// Returns the style of the strategy, and how many views of the board to average.
+    pub fn style(&self) -> Result<(Style, usize)> {
         let mut style = Style::default();
-        let mut config = SearchConfig::default();
+        let mut views = 1;
         for option in self.options.split(',').filter(|option| !option.is_empty()) {
             let (key, value) = (option.split_once('='))
                 .ok_or_else(|| miette!("`{option}` should be key=value"))?;
@@ -168,8 +169,8 @@ impl Spec {
                 "strike" => style.strike = number()?,
                 "watch" => style.watch = number()?,
                 "views" => {
-                    let views = value.parse().into_diagnostic();
-                    config.views = views.wrap_err("`views` needs a whole number")?;
+                    let number = value.parse().into_diagnostic();
+                    views = number.wrap_err("`views` needs a whole number")?;
                 }
                 _ => {
                     return Err(miette!(
@@ -179,7 +180,7 @@ impl Spec {
                 }
             }
         }
-        Ok((style, config))
+        Ok((style, views))
     }
 }
 

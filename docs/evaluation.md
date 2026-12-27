@@ -76,14 +76,13 @@ cargo run --release -p shuai-train -- ppo 51 "$out/model.safetensors" 10000 "$fi
 
 Load [dream_history.sql](../scripts/dream_history.sql) to query these runs. `dreams` compares each depth with expecting no change, `economy` does so for each horizon and `league` counts wins against earlier snapshots. `first_kl` must stay near zero. A larger value means that the policy learns from moves that another network made.
 
-Two probes play new maps with a snapshot and write CSV tables outside the repository.
+A probe plays new maps with a snapshot and writes CSV tables outside the repository.
 
 ```sh
 cargo run --release --example foresee -- "$p" "$p" 24 7600000 "$out/foresee"
-cargo run --release --example verdict -- "$p" 16 7400000 16 20 8 "$out/verdict.csv" sims=64
 ```
 
-`foresee` measures how far the imagined positions drift and how well the economy fits games that nobody trained on. `verdict` plays each likely move forward with the exact rules and compares the result with what the network imagined. It judges one half of the playouts by the other, because the same luck would otherwise count twice. `habits` counts waiting, loops, captures and the largest army in replays.
+`foresee` measures how far the imagined positions drift and how well the economy fits games that nobody trained on. `habits` counts waiting, loops, captures and the largest army in replays.
 
 Both trainers publish the Parquet tables below. PPO also appends to `metrics.jsonl` for live readers. Each attempt starts with its settings. Use Parquet for rollback-aware analysis. Burn-in games that finish before round one are excluded. Games still in progress retain their opening and burn-in moves for replay. Sampled decisions begin at `warmup_ticks`.
 
@@ -202,7 +201,7 @@ unset SHUAI_CHECKPOINT
 
 The trainer replaces the checkpoint after round one, every ten rounds and at completion. A restart begins after the last saved round. Active games and player memories are rebuilt from their initial random states and moves. The same file holds the replay buffer, reader positions, random streams, schedule progress, FP32 weights, EMA, AdamW moments and update count.
 
-Use the same code, device configuration and dependencies. Map generation, action encoding and search must agree with the saved games. A resumed round must produce the same samples and parameter updates as the uninterrupted run. An export, an optimizer-only checkpoint or a completed schedule cannot resume a fixed-budget run. Timed `practice` restores only optimizer state and starts a new schedule. The legacy worker and CPU optimizer do not support checkpoints.
+Use the same code, device configuration and dependencies. Map generation, action encoding and search must agree with the saved games. A resumed round must produce the same samples and parameter updates as the uninterrupted run. An export, an optimizer-only checkpoint or a completed schedule cannot resume a fixed-budget run. Timed `practice` restores only optimizer state and starts a new schedule. The CPU optimizer does not support checkpoints.
 
 On an idle N300d, compare three continuous rounds with a new process that resumes after round one. The test compares every tensor and metadata field in the final training state and inference export.
 

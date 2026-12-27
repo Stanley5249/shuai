@@ -32,7 +32,6 @@ mod profile;
 mod rollout;
 mod seat;
 mod sparse;
-mod tune_search;
 
 use std::error::Error;
 use std::fs;
@@ -219,14 +218,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             address,
             shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
-        ["tune-search", first, output, seed, generations] => tune_search::tune(
-            first,
-            Path::new(output),
-            seed.parse()?,
-            generations.parse()?,
-        ),
         _ => Err(
-            "use export-replay, imitate, self-play, ppo, practice, compare or tune-search".into(),
+            "use export-replay, imitate, self-play, ppo, practice, compare, rollout, bank, trial or serve".into(),
         ),
     }
 }

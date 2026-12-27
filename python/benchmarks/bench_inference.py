@@ -41,7 +41,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.model is not None and args.model.exists():
-        shape, weights, _ = load_safetensors(args.model)
+        shape, weights = load_safetensors(args.model)
     else:
         shape = DEFAULT_SHAPE
         weights = random_weights(shape, seed=args.seed)

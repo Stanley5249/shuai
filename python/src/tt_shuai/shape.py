@@ -16,7 +16,6 @@ OUTPUTS = 96
 FORESIGHT = 128
 EPSILON = 1e-6
 TILE = 32
-SEARCH_WEIGHTS = 24
 
 
 @dataclasses.dataclass(frozen=True)
@@ -125,8 +124,8 @@ def flatten_weights(shape: Shape, matrices: Mapping[str, torch.Tensor]) -> torch
 
 def load_safetensors(
     path: str | Path,
-) -> tuple[Shape, torch.Tensor, torch.Tensor | None]:
-    """Loads a `shuai-net` safetensors file, returning `(shape, flat_weights, search_weights)`."""
+) -> tuple[Shape, torch.Tensor]:
+    """Loads a `shuai-net` safetensors file, returning `(shape, flat_weights)`."""
     with safe_open(str(path), framework="pt", device="cpu") as handle:
         meta = handle.metadata() or {}
         shape = Shape(
@@ -144,22 +143,13 @@ def load_safetensors(
                     f"tensor {name} has unexpected shape/dtype: {tensor.shape} {tensor.dtype}"
                 )
             parts.append(tensor.reshape(-1).contiguous())
-        search_weights: torch.Tensor | None = None
-        if "search.weights" in set(handle.keys()):
-            sw = handle.get_tensor("search.weights")
-            if sw.dtype != torch.float32 or tuple(sw.shape) != (SEARCH_WEIGHTS,):
-                raise ValueError(
-                    f"search.weights has unexpected shape/dtype: {sw.shape} {sw.dtype}"
-                )
-            search_weights = sw.clone()
-    return shape, torch.cat(parts), search_weights
+    return shape, torch.cat(parts)
 
 
 def save_safetensors(
     path: str | Path,
     shape: Shape,
     flat_weights: torch.Tensor,
-    search_weights: torch.Tensor | None = None,
 ) -> None:
     """Atomically writes a `shuai-net`-compatible safetensors file."""
     target = Path(path)
@@ -168,8 +158,6 @@ def save_safetensors(
         name: tensor.float().contiguous()
         for name, tensor in unflatten_weights(shape, flat_weights).items()
     }
-    if search_weights is not None:
-        matrices["search.weights"] = search_weights.float().contiguous()
     metadata = {
         "format": "v2",
         "inputs": str(INPUTS),

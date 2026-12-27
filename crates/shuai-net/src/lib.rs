@@ -12,7 +12,6 @@ mod bot;
 mod cpu;
 mod foresight;
 mod frame;
-mod mcts;
 mod network;
 mod observer;
 mod plan;
@@ -26,14 +25,10 @@ pub use bot::{Shuai, Thoughts};
 pub use cpu::{CpuEvaluator, ForkPool};
 pub use foresight::{Foresight, HORIZONS, Moves, RESOURCES, resources};
 pub use frame::Frame;
-pub use mcts::{Finding, Findings, LatentConfig, Replies, search as search_latent, search_views};
 pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::Observer;
 pub use plan::{Plan, plans};
-pub use search::{
-    SEARCH_WEIGHTS, SearchConfig, SearchWeights, SelfPlayCandidate, propose_selfplay_candidates,
-    rank_candidates, static_board_eval,
-};
+pub use search::{SelfPlayCandidate, propose_selfplay_candidates};
 pub use strategy::{Strategy, Style};
 use tactics::is_safe_move;
 pub use tactics::{OpeningPlan, OpeningStep, tactical_move};

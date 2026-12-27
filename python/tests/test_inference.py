@@ -40,7 +40,7 @@ def test_single_chip_inference_matches_cpu_reference_and_meets_tick_budget(
         with safe_open(str(repo_ckpt), framework="pt", device="cpu") as handle:
             meta = handle.metadata() or {}
         if meta.get("inputs") == str(INPUTS):
-            shape, weights, _ = load_safetensors(repo_ckpt)
+            shape, weights = load_safetensors(repo_ckpt)
 
     engine = InferenceEngine(mesh, shape, weights, max_batch=16)
     gen = torch.Generator().manual_seed(101)

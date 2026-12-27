@@ -61,8 +61,7 @@ pub const RIVAL_STRIDE: usize = 4;
 /// The accelerator, behind a Python process that shares memory with this one.
 ///
 /// By default it runs `tt_shuai.worker`, keeping FP32 master weights, EMA average, and `AdamW`
-/// moments on device so training steps avoid weight and gradient `PCIe` round-trips. Setting
-/// `SHUAI_WORKER=legacy` selects the original host-optimizer worker.
+/// moments on device so training steps avoid weight and gradient `PCIe` round-trips.
 pub struct Device {
     child: Child,
     commands: Option<ChildStdin>,
@@ -135,14 +134,16 @@ impl Device {
         if ticks.is_some() && (shape.dynamics > 0) != dreams.is_some() {
             return Err("a network with dynamics learns from dreams, and only that one".into());
         }
-        let use_legacy = std::env::var("SHUAI_WORKER").as_deref() == Ok("legacy");
         let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
-        let native_optimizer = !use_legacy && !cpu_optimizer;
+        let native_optimizer = !cpu_optimizer;
 
         if !native_optimizer {
             for key in ["SHUAI_CHECKPOINT", "SHUAI_RESUME"] {
                 if std::env::var_os(key).is_some() {
-                    return Err(format!("{key} requires the TT optimizer. Unset SHUAI_WORKER and SHUAI_CPU_OPTIMIZER.").into());
+                    return Err(format!(
+                        "{key} requires the TT optimizer. Unset SHUAI_CPU_OPTIMIZER."
+                    )
+                    .into());
                 }
             }
         }
@@ -187,39 +188,33 @@ impl Device {
         let program = words.next().ok_or("the Python command is empty")?;
         let mut command = Command::new(program);
         command.args(words);
-        if use_legacy {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("device/worker.py");
-            command.arg(script);
-        } else {
-            command.args(["-m", "tt_shuai.worker"]);
-            let tt_src = repo_root.join("python/src");
-            if tt_src.is_dir() {
-                let pythonpath = match std::env::var("PYTHONPATH") {
-                    Ok(existing) if !existing.is_empty() => {
-                        format!("{}:{existing}", tt_src.display())
-                    }
-                    _ => tt_src.display().to_string(),
-                };
-                command.env("PYTHONPATH", pythonpath);
-            }
-            if let Some(prefix) = Path::new(program).parent().and_then(Path::parent) {
-                let lib_dir = prefix.join("lib");
-                let ttnn_dir = prefix.join("lib/python3.12/site-packages/ttnn");
-                if lib_dir.is_dir() && std::env::var_os("LD_LIBRARY_PATH").is_none() {
-                    command.env("LD_LIBRARY_PATH", &lib_dir);
+        command.args(["-m", "tt_shuai.worker"]);
+        let tt_src = repo_root.join("python/src");
+        if tt_src.is_dir() {
+            let pythonpath = match std::env::var("PYTHONPATH") {
+                Ok(existing) if !existing.is_empty() => {
+                    format!("{}:{existing}", tt_src.display())
                 }
-                if ttnn_dir.is_dir() {
-                    if std::env::var_os("TT_METAL_HOME").is_none() {
-                        command.env("TT_METAL_HOME", &ttnn_dir);
-                    }
-                    if std::env::var_os("TT_METAL_RUNTIME_ROOT").is_none() {
-                        command.env("TT_METAL_RUNTIME_ROOT", &ttnn_dir);
-                    }
+                _ => tt_src.display().to_string(),
+            };
+            command.env("PYTHONPATH", pythonpath);
+        }
+        if let Some(prefix) = Path::new(program).parent().and_then(Path::parent) {
+            let lib_dir = prefix.join("lib");
+            let ttnn_dir = prefix.join("lib/python3.12/site-packages/ttnn");
+            if ttnn_dir.is_dir() {
+                // The environment of OpenVINO may have set another one.
+                command.env("LD_LIBRARY_PATH", &lib_dir);
+                if std::env::var_os("TT_METAL_HOME").is_none() {
+                    command.env("TT_METAL_HOME", &ttnn_dir);
+                }
+                if std::env::var_os("TT_METAL_RUNTIME_ROOT").is_none() {
+                    command.env("TT_METAL_RUNTIME_ROOT", &ttnn_dir);
                 }
             }
-            if std::env::var_os("TT_METAL_LOGS_PATH").is_none() {
-                command.env("TT_METAL_LOGS_PATH", "/tmp/tt-shuai/logs");
-            }
+        }
+        if std::env::var_os("TT_METAL_LOGS_PATH").is_none() {
+            command.env("TT_METAL_LOGS_PATH", "/tmp/tt-shuai/logs");
         }
         let mut child = command
             .arg(&path)
@@ -227,7 +222,7 @@ impl Device {
                 [BOARDS, shape.width, shape.layers, shape.heads, shape.hidden]
                     .map(|size| size.to_string()),
             )
-            .args((!use_legacy).then(|| shape.dynamics.to_string()))
+            .arg(shape.dynamics.to_string())
             .args(ticks.map(|ticks| ticks.to_string()))
             .args(
                 dreams
@@ -492,10 +487,7 @@ impl Stream {
         dreams: Option<Dreams>,
         has_rival: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        if ["SHUAI_WORKER", "SHUAI_CPU_OPTIMIZER"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some())
-        {
+        if std::env::var_os("SHUAI_CPU_OPTIMIZER").is_some() {
             return Err("PPO needs the TT optimizer".into());
         }
         // The order of a round uses the space of the gradient.

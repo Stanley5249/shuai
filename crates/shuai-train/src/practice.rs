@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 use fastrand::Rng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use shuai_net::{
-    Answer, Network, PASS, SearchWeights, SelfPlayCandidate, Thoughts, propose_selfplay_candidates,
-};
+use shuai_net::{Answer, Network, PASS, SelfPlayCandidate, Thoughts, propose_selfplay_candidates};
 use shuai_sim::opening::{Opening, ROUND};
 use shuai_sim::prelude::*;
 
@@ -489,7 +487,6 @@ pub fn practice(
     );
     let gradient_interval =
         std::env::var("SHUAI_GRADIENT_INTERVAL").map_or(Ok(64_usize), |value| value.parse())?;
-    let search_weights = first.search_weights().cloned();
     for round in start_round.. {
         let done = match budget {
             Budget::Rounds(rounds) => round as f32 / rounds.get() as f32,
@@ -520,7 +517,6 @@ pub fn practice(
                 progress,
                 sp_candidates,
                 hyperparams,
-                search_weights.as_ref(),
                 &mut buffer,
                 recorder.is_some(),
                 &mut finished,
@@ -743,7 +739,6 @@ fn play_turn(
     progress: f32,
     sp_candidates: usize,
     hyperparams: HyperParams,
-    _search_weights: Option<&SearchWeights>,
     buffer: &mut VecDeque<Arc<Episode>>,
     recording: bool,
     finished: &mut Vec<Finished>,

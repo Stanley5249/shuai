@@ -132,7 +132,7 @@ class InferenceEngine:
 def main() -> None:
     shm_path, max_batch_str, model_path = sys.argv[1:4]
     max_batch = int(max_batch_str)
-    shape, flat_weights, _ = load_safetensors(Path(model_path))
+    shape, flat_weights = load_safetensors(Path(model_path))
 
     mem = np.memmap(shm_path, dtype=np.uint8, mode="r+")
     in_bytes = max_batch * TOKENS * INPUTS * 4
@@ -169,7 +169,7 @@ def main() -> None:
             elif cmd == "load":
                 if len(parts) < 2:
                     raise ValueError("load requires model path")
-                extra_shape, extra_weights, _ = load_safetensors(Path(parts[1]))
+                extra_shape, extra_weights = load_safetensors(Path(parts[1]))
                 slot = len(engines)
                 # Release all active traces BEFORE allocating new model/input DRAM buffers;
                 # otherwise TTNN trace allocations overlap and corrupt slot >= 1 outputs.
