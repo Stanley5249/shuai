@@ -6,6 +6,7 @@
 //! better search.
 
 mod bank;
+mod particles;
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -23,6 +24,7 @@ use shuai_net::{
 };
 use shuai_sim::prelude::*;
 
+use self::particles::Particle;
 use crate::bf16::Bf16;
 use crate::device::{BOARD_OUTPUTS, HALF, HALVES, Stream};
 use crate::loss::sigmoid;
@@ -83,6 +85,9 @@ pub struct Settings {
     plans: f32,
     /// Whether to start from the true position, which bounds what a better belief can win.
     knows_all: bool,
+    /// Guesses of the hidden position to follow from tick to tick, or 0 to draw new ones for
+    /// each decision.
+    particles: usize,
     /// Whether every candidate also meets the same luck in the same world.
     shares_luck: bool,
     /// Milliseconds to spend on a decision. More phases follow while another one fits.
@@ -111,6 +116,7 @@ impl Default for Settings {
             growth: 0.0,
             plans: 0.3,
             knows_all: false,
+            particles: 0,
             shares_luck: false,
             budget: 0,
         }
@@ -459,6 +465,7 @@ pub struct Side {
     opening: Option<OpeningPlan>,
     /// What is left of the plan that the last move belongs to.
     plan: Option<Plan>,
+    particles: Vec<Particle>,
     rng: Rng,
     pub report: Report,
 }
@@ -480,6 +487,8 @@ pub struct Report {
     /// Guessed positions, and those with the right general.
     worlds: usize,
     homes_found: usize,
+    /// The sum of the shares of the opponent's army that the guesses put in the right area.
+    overlap: f32,
     /// Turns that a live game reached before it took the last move.
     late: usize,
 }
@@ -504,6 +513,7 @@ impl Side {
             }),
             opening,
             plan: None,
+            particles: Vec::new(),
             rng,
             report: Report::default(),
         }
@@ -584,6 +594,9 @@ impl Side {
         } else {
             Belief::new(&self.seat.observer, &numbers)
         };
+        if !self.particles.is_empty() {
+            return particles::worlds(&self.particles, &self.seat, count, &mut self.rng);
+        }
         let mut worlds = Vec::with_capacity(count);
         for _ in 0..count {
             let world = if let Some(belief) = &belief {
@@ -644,6 +657,24 @@ impl Side {
         }
         branches
     }
+}
+
+/// Returns the share of a player's army that two positions put in the same areas of 4 by 4 tiles.
+fn overlap(guess: &Game, truth: &Game, player: usize) -> f32 {
+    const AREA: usize = 4;
+    let areas = |game: &Game| {
+        let grid = game.grid();
+        let across = grid.width.div_ceil(AREA);
+        let mut areas = vec![0_i32; across * grid.height.div_ceil(AREA)];
+        for tile in (0..grid.size()).filter(|&tile| game.owner(tile) == Some(player)) {
+            let (row, column) = (tile / grid.width, tile % grid.width);
+            areas[row / AREA * across + column / AREA] += game.army(tile);
+        }
+        areas
+    };
+    let (guess, truth) = (areas(guess), areas(truth));
+    let common: i32 = guess.iter().zip(&truth).map(|(a, b)| a.min(b)).sum();
+    common as f32 / truth.iter().sum::<i32>().max(1) as f32
 }
 
 /// A turn to search, with the network's outputs and the moves to compare.
@@ -708,8 +739,18 @@ impl Searcher {
             .map(|turn| turn.side.quick_choice(&turn.view))
             .collect();
         let open: Vec<usize> = (0..turns.len()).filter(|&i| moves[i].is_none()).collect();
-        let seats: Vec<&Seat> = open.iter().map(|&i| &turns[i].side.seat).collect();
-        let answers = self.card.answer(&seats)?;
+        // The opponents of all particles are still where they chose their last move.
+        let mut seats: Vec<&Seat> = open.iter().map(|&i| &turns[i].side.seat).collect();
+        let followed: Vec<usize> = (0..turns.len())
+            .filter(|&i| !turns[i].side.particles.is_empty())
+            .collect();
+        for &index in &followed {
+            seats.push(&turns[index].side.seat);
+            seats.extend(turns[index].side.particles.iter().map(|one| &one.opponent));
+        }
+        let mut answers = self.card.answer(&seats)?;
+        let past = answers.split_off(open.len());
+        self.follow(turns, &followed, &past);
         let mut searches: Vec<(usize, Vec<Choice>)> = Vec::new();
         let asked: Vec<&mut Turn<'_>> = (turns.iter_mut().enumerate())
             .filter(|(i, _)| moves[*i].is_none())
@@ -784,6 +825,55 @@ impl Searcher {
             .collect())
     }
 
+    /// Moves all particles to the present turn. `answers` has those of each side that has
+    /// particles, followed by those of its particles.
+    fn follow(&mut self, turns: &mut [Turn<'_>], followed: &[usize], answers: &[Vec<Bf16>]) {
+        let mut jobs = Vec::new();
+        let mut rest = answers;
+        for (index, turn) in turns.iter_mut().enumerate() {
+            if !followed.contains(&index) {
+                continue;
+            }
+            let (own, others) = rest.split_at(1 + turn.side.particles.len());
+            rest = others;
+            // No position to follow agrees with a game that is over.
+            if turn.side.seat.observer.is_decided() {
+                turn.side.particles.clear();
+                continue;
+            }
+            let is_next = turn.side.particles[0].game.turn() + 1 == turn.view.turn;
+            let mut old = std::mem::take(&mut turn.side.particles);
+            // A live game can skip a tick. New guesses then start over.
+            if !is_next {
+                old.clear();
+            }
+            jobs.push((turn, own, old));
+        }
+        // Many small jobs share the threads better than one for each side.
+        let mut tasks = Vec::new();
+        for (index, (turn, own, old)) in jobs.iter_mut().enumerate() {
+            let last = turn.side.seat.observer.last_move();
+            for (particle, outputs) in old.drain(..).zip(&own[1..]) {
+                tasks.push((index, particle, outputs, last, turn.side.rng.fork()));
+            }
+        }
+        let views: Vec<&View> = jobs.iter().map(|(turn, ..)| &turn.view).collect();
+        let done = (self.card.team).map(tasks, |(index, mut one, outputs, last, mut rng)| {
+            one.follow(last, outputs, views[index], &mut rng)
+                .then_some((index, one))
+        });
+        for (index, particle) in done.into_iter().flatten() {
+            jobs[index].2.push(particle);
+        }
+        self.card.team.map(jobs, |(turn, own, old)| {
+            let side = &mut *turn.side;
+            if let Some(belief) = Belief::new(&side.seat.observer, &floats(&own[0])) {
+                let count = side.settings.particles;
+                side.particles = particles::renew(&old, count, &belief, &side.seat, &mut side.rng);
+            }
+        });
+    }
+
     /// Plays one phase of the games of each search.
     fn compare(
         &mut self,
@@ -817,6 +907,13 @@ impl Searcher {
             }
             let games = (settings.games / settings.phases).max(share);
             let each = games / choices.len();
+            if settings.particles > 0 && turn.side.particles.is_empty() {
+                let side = &mut *turn.side;
+                if let Some(belief) = Belief::new(&side.seat.observer, &floats(outputs)) {
+                    side.particles =
+                        particles::start(&belief, &side.seat, settings.particles, &mut side.rng);
+                }
+            }
             let worlds = turn.side.worlds(outputs, each, turn.truth);
             if let Some(truth) = turn.truth {
                 let enemy = 1 - turn.side.seat.player;
@@ -825,6 +922,9 @@ impl Searcher {
                 turn.side.report.homes_found += (worlds.iter())
                     .filter(|world| home(&world.game) == home(&truth.game))
                     .count();
+                turn.side.report.overlap += (worlds.iter())
+                    .map(|world| overlap(&world.game, &truth.game, enemy))
+                    .sum::<f32>();
             }
             // Every choice meets the same worlds, so that their luck cancels out.
             turn.side.branches(&worlds, choices)
@@ -1051,7 +1151,7 @@ pub fn measure(
                     "{}",
                     json!({"outcome": name, "map": one.map,
                     "player": one.sides[0].seat.player, "turns": one.truth.game.turn(),
-                    "score": score, "report": one.sides[0].report,
+                    "score": score, "report": one.sides[0].report, "other": one.sides[1].report,
                     "seconds": clock.elapsed().as_secs_f32(), "last_tick_s": seconds, "last_turns": count})
                 );
             }
