@@ -1,8 +1,12 @@
-# Openings as a CP-SAT model
+# shuai-cpsat
+
+Openings as a CP-SAT model.
 
 `shuai-cpsat` checks the opening planner in `shuai-sim` with a different method. It shares no code with the planner. The bot does not use it.
 
 [CP-SAT](https://developers.google.com/optimization/cp/cp_solver) is a solver. It takes variables and rules, and then either finds values that follow every rule or proves that there are none. Here the values describe an opening.
+
+The solver is behind the `solver` feature, so other builds skip it. It needs the [build tools for cpsat](https://github.com/Stanley5249/cpsat#installation). Its first build downloads OR-Tools and compiles a C++ bridge.
 
 ## Two questions
 
@@ -22,7 +26,7 @@ The rules leave out one thing. In the game, a move takes all armies but one, or 
 
 ## Results
 
-The tests ask both questions about a few maps. `cargo test --release -p shuai-cpsat --test planner -- --ignored --nocapture` asks them about 1,000 generated maps.
+The tests ask both questions about a few maps. `cargo test --release -p shuai-cpsat --features solver -- --ignored --nocapture` asks them about 1,000 generated maps.
 
 - The rules allow all 1,000 plans.
 - 893 plans capture 24 tiles, which is all that the armies of 50 turns are enough for.

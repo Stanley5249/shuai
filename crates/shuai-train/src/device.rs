@@ -192,7 +192,7 @@ impl Device {
             command.arg(script);
         } else {
             command.args(["-m", "tt_shuai.worker"]);
-            let tt_src = repo_root.join("tt-shuai/src");
+            let tt_src = repo_root.join("python/src");
             if tt_src.is_dir() {
                 let pythonpath = match std::env::var("PYTHONPATH") {
                     Ok(existing) if !existing.is_empty() => {
@@ -665,11 +665,11 @@ impl Drop for Device {
 }
 
 fn never_block(pipe: &ChildStdout) -> Result<(), Box<dyn Error>> {
-    // SAFETY: The descriptor is open, and the flags are plain numbers.
     #[expect(
         unsafe_code,
         reason = "the standard library cannot set this for a pipe"
     )]
+    // SAFETY: The descriptor is open, and the flags are plain numbers.
     let result = unsafe {
         let flags = libc::fcntl(pipe.as_raw_fd(), libc::F_GETFL);
         libc::fcntl(pipe.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK)

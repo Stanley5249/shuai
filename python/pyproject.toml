@@ -60,6 +60,8 @@ ignore = [
   "EM101",
   "EM102",
   "S101",
+  "S606", # nothing here runs with more rights than its caller
+  "S607",
   "E731",
   "RUF005",
 ]

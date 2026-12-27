@@ -250,9 +250,9 @@ impl Drop for Card {
     }
 }
 
-/// Returns the Python of `SHUAI_PYTHON` or of the environment in `tt-shuai`, ready for TTNN.
+/// Returns the Python of `SHUAI_PYTHON` or of the environment in `python/`, ready for TTNN.
 fn python() -> Result<Command> {
-    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tt-shuai");
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
     let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
         let bundled = project.join(".pixi/envs/default/bin/python");
         if bundled.is_file() {
@@ -298,11 +298,13 @@ fn share(path: &Path, size: usize) -> Result<MmapMut> {
         .open(path)
         .into_diagnostic()?;
     file.set_len(size as u64).into_diagnostic()?;
+    #[expect(unsafe_code, reason = "another process shares the memory")]
     // SAFETY: Only the worker maps this file too, and both sides take turns.
     unsafe { MmapMut::map_mut(&file) }.into_diagnostic()
 }
 
 fn floats(bytes: &mut [u8]) -> &mut [f32] {
+    #[expect(unsafe_code, reason = "the shared bytes hold numbers")]
     // SAFETY: Every pattern of four aligned bytes is a valid `f32`.
     let (before, values, after) = unsafe { bytes.align_to_mut() };
     assert!(before.is_empty() && after.is_empty());
