@@ -9,6 +9,7 @@
 //! shuai-train compare <first weights> <second weights>
 //! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent] [its weights]
 //! shuai-train bank <weights> <seed> <games> <output folder> <settings>
+//! shuai-train track <weights> <seed> <games> <last turn> <settings>...
 //! shuai-train serve <weights> <address> [settings]
 //! ```
 //!
@@ -210,6 +211,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             Path::new(folder),
             settings,
         ),
+        ["track", weights, seed, games, turn, settings @ ..] => {
+            let settings: Result<Vec<_>, _> = (settings.iter())
+                .map(|one| rollout::Settings::parse(one))
+                .collect();
+            rollout::track(
+                &python,
+                &load(weights)?,
+                seed.parse()?,
+                games.parse()?,
+                turn.parse()?,
+                &settings?,
+            )
+        }
         ["serve", weights, address, settings @ ..] => rollout::serve(
             &python,
             &load(weights)?,

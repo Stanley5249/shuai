@@ -7,6 +7,7 @@
 
 mod bank;
 mod particles;
+mod track;
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -88,6 +89,10 @@ pub struct Settings {
     /// Guesses of the hidden position to follow from tick to tick, or 0 to draw new ones for
     /// each decision.
     particles: usize,
+    /// The share of the particles that new guesses replace on each tick.
+    renewal: f32,
+    /// Whether changes in the network's guess of the general weigh the particles.
+    weighs_homes: bool,
     /// Whether every candidate also meets the same luck in the same world.
     shares_luck: bool,
     /// Milliseconds to spend on a decision. More phases follow while another one fits.
@@ -117,6 +122,8 @@ impl Default for Settings {
             plans: 0.3,
             knows_all: false,
             particles: 0,
+            renewal: 0.06,
+            weighs_homes: false,
             shares_luck: false,
             budget: 0,
         }
@@ -466,6 +473,8 @@ pub struct Side {
     /// What is left of the plan that the last move belongs to.
     plan: Option<Plan>,
     particles: Vec<Particle>,
+    /// The network's last answer.
+    outputs: Vec<Bf16>,
     rng: Rng,
     pub report: Report,
 }
@@ -514,6 +523,7 @@ impl Side {
             opening,
             plan: None,
             particles: Vec::new(),
+            outputs: Vec::new(),
             rng,
             report: Report::default(),
         }
@@ -584,6 +594,18 @@ impl Side {
             }
         }
         choices
+    }
+
+    /// Starts to follow guesses if the settings ask for it and there are none yet.
+    fn start_particles(&mut self, outputs: &[Bf16]) {
+        outputs.clone_into(&mut self.outputs);
+        let count = self.settings.particles;
+        if count == 0 || !self.particles.is_empty() || self.seat.observer.is_decided() {
+            return;
+        }
+        if let Some(belief) = Belief::new(&self.seat.observer, &floats(outputs)) {
+            self.particles = particles::start(&belief, &self.seat, count, &mut self.rng);
+        }
     }
 
     /// Draws positions that this side cannot tell from the true one.
@@ -760,6 +782,7 @@ impl Searcher {
             .card
             .team
             .map(asked.into_iter().zip(&answers), |(turn, outputs)| {
+                turn.side.start_particles(outputs);
                 turn.side.choices(&turn.view, outputs)
             });
         for ((index, choices), place) in open.iter().zip(choices).zip(0..) {
@@ -865,11 +888,21 @@ impl Searcher {
         for (index, particle) in done.into_iter().flatten() {
             jobs[index].2.push(particle);
         }
-        self.card.team.map(jobs, |(turn, own, old)| {
+        self.card.team.map(jobs, |(turn, own, mut old)| {
             let side = &mut *turn.side;
             if let Some(belief) = Belief::new(&side.seat.observer, &floats(&own[0])) {
-                let count = side.settings.particles;
-                side.particles = particles::renew(&old, count, &belief, &side.seat, &mut side.rng);
+                if side.settings.weighs_homes {
+                    particles::weigh_homes(&mut old, &belief);
+                }
+                let settings = side.settings;
+                side.particles = particles::renew(
+                    &old,
+                    settings.particles,
+                    settings.renewal,
+                    &belief,
+                    &side.seat,
+                    &mut side.rng,
+                );
             }
         });
     }
@@ -907,13 +940,6 @@ impl Searcher {
             }
             let games = (settings.games / settings.phases).max(share);
             let each = games / choices.len();
-            if settings.particles > 0 && turn.side.particles.is_empty() {
-                let side = &mut *turn.side;
-                if let Some(belief) = Belief::new(&side.seat.observer, &floats(outputs)) {
-                    side.particles =
-                        particles::start(&belief, &side.seat, settings.particles, &mut side.rng);
-                }
-            }
             let worlds = turn.side.worlds(outputs, each, turn.truth);
             if let Some(truth) = turn.truth {
                 let enemy = 1 - turn.side.seat.player;
@@ -1166,6 +1192,7 @@ pub fn measure(
 }
 
 pub use bank::fill as fill_bank;
+pub use track::track;
 
 /// A request to move, and where to send the answer.
 struct Request {

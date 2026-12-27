@@ -23,28 +23,46 @@ const ARMY_COST: f32 = 0.5;
 const OWNER_COST: f32 = 4.0;
 /// The most that one tile can cost, in armies.
 const TILE_LIMIT: f32 = 8.0;
-/// One of so many particles is a new guess on each tick, which keeps rare threats possible.
-const FRESH: usize = 16;
 
 pub struct Particle {
     pub game: Game,
     pub opponent: Seat,
     /// The log of its weight.
     weight: f32,
+    /// The log of the network's last chance of its general.
+    home: f32,
 }
 
 /// Draws a new guess that agrees with the present view.
 fn guess(belief: &Belief<'_>, seat: &Seat, weight: f32, rng: &mut Rng) -> Particle {
     let (game, opponent) = belief.sample(rng);
+    let home = home_chance(belief, &game, 1 - seat.player);
     Particle {
         game,
         opponent: seat.opposite(opponent),
         weight,
+        home,
     }
 }
 
 pub fn start(belief: &Belief<'_>, seat: &Seat, count: usize, rng: &mut Rng) -> Vec<Particle> {
     (0..count).map(|_| guess(belief, seat, 0.0, rng)).collect()
+}
+
+fn home_chance(belief: &Belief<'_>, game: &Game, enemy: usize) -> f32 {
+    let home = game.view(enemy, false).generals[enemy];
+    (home.map_or(0.0, |home| belief.home_chance(home)))
+        .max(1e-6)
+        .ln()
+}
+
+/// Weighs the particles by what the network learned about the general since the last tick.
+pub fn weigh_homes(particles: &mut [Particle], belief: &Belief<'_>) {
+    for one in particles {
+        let home = home_chance(belief, &one.game, one.opponent.player);
+        one.weight += home - one.home;
+        one.home = home;
+    }
 }
 
 /// Returns how far the view in a particle is from the real one, in armies.
@@ -235,15 +253,19 @@ impl Particle {
     }
 }
 
-/// Draws the particles again by their weights and adds new guesses for those that failed.
+/// Draws the particles again by their weights.
+///
+/// New guesses take the places of a `renewal` share on average, which keeps rare threats possible.
+/// They fill all places if no particle is left.
 pub fn renew(
     particles: &[Particle],
     count: usize,
+    renewal: f32,
     belief: &Belief<'_>,
     seat: &Seat,
     rng: &mut Rng,
 ) -> Vec<Particle> {
-    let fresh = count.div_ceil(FRESH);
+    let fresh = (0..count).filter(|_| rng.f32() < renewal).count();
     let mut kept = Vec::with_capacity(count);
     if !particles.is_empty() {
         let picks = draw(particles, count - fresh, rng);
@@ -251,6 +273,7 @@ pub fn renew(
             game: particles[index].game.clone(),
             opponent: particles[index].opponent.clone(),
             weight: 0.0,
+            home: particles[index].home,
         }));
     }
     while kept.len() < count {
@@ -342,7 +365,7 @@ mod tests {
                     assert!(error(&guess, &real) < 0.5, "seed {seed} turn {}", real.turn);
                 }
                 let belief = Belief::new(&seats[player].observer, &numbers).unwrap();
-                particles = renew(&particles, 8, &belief, &seats[player], &mut rng);
+                particles = renew(&particles, 8, 0.1, &belief, &seats[player], &mut rng);
                 assert_eq!(particles.len(), 8);
             }
         }
