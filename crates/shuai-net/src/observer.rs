@@ -132,6 +132,12 @@ impl Observer {
             self.is_city[city] = true;
         }
         let general = |player: usize| view.generals.get(player).copied().flatten();
+        // Players who take each other's general on the same turn swap homes.
+        if let Some(home) = general(self.player)
+            && home != self.home
+        {
+            self.enemy_home = Some(std::mem::replace(&mut self.home, home));
+        }
         if let Some(home) = general(1 - self.player) {
             self.enemy_home = Some(home);
         }
@@ -1082,6 +1088,18 @@ mod tests {
             fill_rows(width, &blocked, sources.into_iter(), &mut actual);
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn players_who_take_each_others_general_swap_homes() {
+        let setup = random_map(&[1, 2], 3);
+        let mut view = Game::new(&setup).unwrap().view(0, false);
+        let mut observer = Observer::new(&view, Frame::new(setup.grid).unwrap()).unwrap();
+        view.turn += 1;
+        view.generals = vec![Some(setup.generals[1]), None];
+        observer.update(&view);
+        assert_eq!(observer.home, setup.generals[1]);
+        assert_eq!(observer.enemy_home(), Some(setup.generals[0]));
     }
 
     #[test]
