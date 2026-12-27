@@ -52,6 +52,8 @@ pub struct Session {
     rematch_timeout: Duration,
     surrender_timeout: Duration,
     match_limit: Option<NonZeroU32>,
+    /// The address of the page that shows the rooms.
+    site: String,
     /// The match that still needs an exit, and so a surrender if the session closes.
     active_match: Option<SurrenderOnce>,
 }
@@ -68,6 +70,14 @@ impl Session {
         // A new connection would have a new server session, without the queue or the
         // match, and it would miss updates that the next diff builds on. So a
         // connection loss ends the session instead of reconnecting.
+        let is_official = endpoint
+            .host_str()
+            .is_some_and(|host| host.ends_with("generals.io"));
+        let site = if is_official {
+            "https://generals.io".to_owned()
+        } else {
+            endpoint.origin().ascii_serialization()
+        };
         let client = ClientBuilder::new(endpoint)
             .transport(Transport::WebSocket)
             .reconnection(None)
@@ -85,6 +95,7 @@ impl Session {
             rematch_timeout: REMATCH_TIMEOUT,
             surrender_timeout: SURRENDER_TIMEOUT,
             match_limit: None,
+            site,
             active_match: None,
         })
     }
@@ -372,7 +383,7 @@ impl Session {
                 return Ok(None);
             }
         };
-        tracing::info!(url = %format!("https://generals.io/games/{room_id}"), "joining private room");
+        tracing::info!(url = %format!("{}/games/{room_id}", self.site), "joining private room");
         self.tx
             .join_private(room_id.clone(), self.user_id.clone())
             .await

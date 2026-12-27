@@ -10,7 +10,7 @@ categories = ["games"]
 
 [[bin]]
 name = "shuai"
-path = "src/main.rs"
+path = "src/bin/shuai/main.rs"
 
 # Explicit, so that Clippy's --all-targets also checks this example's tests.
 [[example]]
@@ -18,23 +18,23 @@ name = "live_match"
 path = "examples/live_match/main.rs"
 test = true
 
-[[example]]
-name = "tt_arena"
-path = "examples/tt_arena.rs"
-test = true
-
 [dependencies]
+clap.workspace = true
 fastrand.workspace = true
+futures-util.workspace = true
+libc.workspace = true
 memmap2.workspace = true
 miette = { workspace = true, features = ["fancy"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 shuai-client.workspace = true
 shuai-net.workspace = true
+shuai-server.workspace = true
 shuai-sim.workspace = true
 sioc.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
@@ -42,9 +42,7 @@ url.workspace = true
 
 [dev-dependencies]
 directories.workspace = true
-futures-util.workspace = true
 getrandom.workspace = true
-tokio = { workspace = true, features = ["net"] }
 tokio-tungstenite.workspace = true
 turso.workspace = true
 
