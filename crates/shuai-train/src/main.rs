@@ -10,6 +10,7 @@
 //! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent] [its weights]
 //! shuai-train bank <weights> <seed> <games> <output folder> <settings>
 //! shuai-train track <weights> <seed> <games> <last turn> <settings>...
+//! shuai-train trial <weights> <seed> <games> <positions of each player>
 //! shuai-train serve <weights> <address> [settings]
 //! ```
 //!
@@ -210,6 +211,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             games.parse()?,
             Path::new(folder),
             settings,
+        ),
+        ["trial", weights, seed, games, positions] => rollout::try_selectors(
+            &python,
+            &load(weights)?,
+            seed.parse()?,
+            games.parse()?,
+            positions.parse()?,
         ),
         ["track", weights, seed, games, turn, settings @ ..] => {
             let settings: Result<Vec<_>, _> = (settings.iter())

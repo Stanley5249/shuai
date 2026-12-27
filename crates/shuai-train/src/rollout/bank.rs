@@ -25,23 +25,23 @@ const DEPTHS: [usize; 9] = [4, 8, 16, 24, 32, 48, 64, 96, 128];
 const STRETCH: usize = 40;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct Sizes {
+pub struct Sizes {
     /// Positions of each player and game.
-    positions: usize,
-    worlds: usize,
+    pub positions: usize,
+    pub worlds: usize,
     /// Ticks that the games of the search play, one of [`DEPTHS`].
-    depth: usize,
+    pub depth: usize,
     /// Games of the judge for each candidate.
-    judged: usize,
+    pub judged: usize,
     /// Ticks after which the critic decides a game of the judge.
-    patience: usize,
-    candidates: usize,
-    least: f32,
+    pub patience: usize,
+    pub candidates: usize,
+    pub least: f32,
     /// Only positions where the second move has this share of the favorite count.
-    second: f32,
-    shares_luck: bool,
+    pub second: f32,
+    pub shares_luck: bool,
     /// Whether the search may start from the true position.
-    knows_all: bool,
+    pub knows_all: bool,
 }
 
 impl Default for Sizes {
@@ -62,16 +62,27 @@ impl Default for Sizes {
 }
 
 /// A decision to study.
-struct Sample {
-    game: usize,
-    truth: World,
-    side: Side,
-    outputs: Vec<Bf16>,
-    choices: Vec<Choice>,
+pub struct Sample {
+    pub game: usize,
+    pub truth: World,
+    pub side: Side,
+    pub outputs: Vec<Bf16>,
+    pub choices: Vec<Choice>,
+}
+
+impl Sample {
+    /// Turns values of player 0 into those of the player who decides.
+    pub fn sign(&self) -> f32 {
+        if self.side.seat.player == 0 {
+            1.0
+        } else {
+            -1.0
+        }
+    }
 }
 
 /// Plays the policy against itself and draws decisions evenly among those with a real choice.
-fn collect(
+pub fn collect(
     searcher: &mut Searcher,
     seed: u64,
     games: usize,
@@ -159,7 +170,7 @@ fn collect(
 
 impl Card {
     /// Plays games until they end or `patience` runs out, and leaves their values.
-    fn finish(
+    pub fn finish(
         &mut self,
         branches: Vec<Branch>,
         patience: usize,
@@ -263,11 +274,7 @@ pub fn fill(
         let verdicts = searcher.card.finish(judged, limits.patience)?;
         let (mut guessed, mut verdicts) = (guessed.iter(), verdicts.iter());
         for sample in &group {
-            let sign = if sample.side.seat.player == 0 {
-                1.0
-            } else {
-                -1.0
-            };
+            let sign = sample.sign();
             let count = sample.choices.len();
             for branch in guessed.by_ref().take(count * limits.worlds) {
                 for value in &branch.trail {
@@ -288,7 +295,7 @@ pub fn fill(
     Ok(())
 }
 
-fn describe(sample: &Sample) -> serde_json::Value {
+pub fn describe(sample: &Sample) -> serde_json::Value {
     let player = sample.side.seat.player;
     let game = &sample.truth.game;
     let sees_enemy = sample.side.seat.first_contact.is_some();

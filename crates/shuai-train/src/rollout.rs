@@ -8,6 +8,7 @@
 mod bank;
 mod particles;
 mod track;
+mod trial;
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -1193,6 +1194,7 @@ pub fn measure(
 
 pub use bank::fill as fill_bank;
 pub use track::track;
+pub use trial::run as try_selectors;
 
 /// A request to move, and where to send the answer.
 struct Request {
