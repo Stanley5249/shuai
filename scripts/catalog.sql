@@ -1,9 +1,9 @@
--- Every run on this computer. `just sql` sets the variable `data` to `shuai directory`.
+-- Every run on this computer. sql.py sets the variables to the files in `shuai directory`.
 -- Runs from before 2026-12-28 name their contenders in other ways.
 CREATE TEMP TABLE runs AS
     WITH files AS (
         SELECT parse_dirpath(filename) AS run, content::JSON AS info
-        FROM read_text(getvariable('data') || '/**/run.json')
+        FROM read_text(getvariable('runs')) WHERE content <> ''
     )
     SELECT run,
            coalesce(info->>'kind',
@@ -27,7 +27,7 @@ CREATE TEMP VIEW matches AS
     SELECT run, kind, started, bot, coalesce(games.opponent, runs.opponent) AS opponent,
            games.seed, seat, outcome, turns, replay, error
     FROM (SELECT parse_dirpath(filename) AS run, * EXCLUDE (filename)
-          FROM read_json(getvariable('data') || '/**/games.jsonl',
+          FROM read_json(getvariable('games'),
                          format = 'newline_delimited', filename = true,
                          columns = {opponent: 'VARCHAR', seed: 'UBIGINT', seat: 'UTINYINT',
                                     outcome: 'VARCHAR', turns: 'UINTEGER', replay: 'VARCHAR',
@@ -46,7 +46,7 @@ CREATE TEMP VIEW scores AS
 CREATE TEMP VIEW metrics AS
     SELECT run, started, revision, contender, m.opponent, name, value
     FROM (SELECT parse_dirpath(filename) AS run, * EXCLUDE (filename)
-          FROM read_json(getvariable('data') || '/runs/*/metrics.jsonl',
+          FROM read_json(getvariable('metrics'),
                          format = 'newline_delimited', filename = true,
                          columns = {contender: 'VARCHAR', opponent: 'VARCHAR', name: 'VARCHAR',
                                     value: 'DOUBLE'})) m
