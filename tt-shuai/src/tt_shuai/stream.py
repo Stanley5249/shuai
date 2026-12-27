@@ -154,7 +154,9 @@ class Stream:
         self.reading: list[Any] = [None] * (HALVES + 1)
         if dream is not None:
             self._open_dream(dream)
-        self.rival = None
+        self.rival: ShuaiModel | None = None
+        self.rival_index: list[ttnn.Tensor] = []
+        self.host_rival: list[ttnn.Tensor] = []
         if rival is not None:
             self.rival, memory = rival
             count = self.share // RIVAL_STRIDE
@@ -262,7 +264,8 @@ class Stream:
             share = dream.boards // self.chips
             first = np.arange(share, dtype=np.uint32)
             chips = [first + chip * self.share for chip in range(self.chips)]
-            self._send_dream(np.tile(np.concatenate(chips), dream.steps + 1), 0)
+            boards = np.tile(np.concatenate(chips), dream.steps + 1)
+            self._send_dream(boards.astype(np.uint32), 0)
             for source, target in zip(
                 self.host_dream_slopes, self.dream_slopes, strict=True
             ):
@@ -278,7 +281,7 @@ class Stream:
         def imagine() -> tuple[list[ttnn.Tensor], list[Any], list[ttnn.Tensor]]:
             assert dream is not None
             tape: list[Any] = []
-            goals = []
+            goals: list[ttnn.Tensor] = []
             if dream.latent:
                 goals = [
                     model.represent(dream_inputs(k + 1)) for k in range(dream.steps)

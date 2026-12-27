@@ -377,7 +377,8 @@ def test_imagined_steps_match_the_reference(mesh: ttnn.MeshDevice):
         assert error < 0.05, f"output {place} differs by {error:.4f}"
     assert grads.keys() == ref_grads.keys()
     for name, ref in ref_grads.items():
-        got = sum(part.float() for part in gather_host(grads[name])).reshape(ref.shape)
+        parts = [part.float() for part in gather_host(grads[name])]
+        got = torch.stack(parts).sum(0).reshape(ref.shape)
         error = (got - ref).norm() / ref.norm()
         assert error < 0.15, f"gradient of {name} differs by {error:.4f}"
     model.release()
