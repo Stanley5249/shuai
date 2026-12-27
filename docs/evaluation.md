@@ -52,6 +52,32 @@ Set `keep_percent` in `SHUAI_PPO` to 25, 50 or 100 (default). PPO normalizes adv
 
 A resumed run keeps the schedule and starts new games, so it does not repeat the uninterrupted run.
 
+### Learn dynamics and the economy
+
+A network with dynamics also predicts the position after both players move. `SHUAI_DYNAMICS=1` adds one layer for that to the first weights. The run then needs `dreams`, because nothing else trains the layer.
+
+```sh
+export SHUAI_DYNAMICS=1 SHUAI_LEAGUE="$guests"
+export SHUAI_PPO="sharpness=4,small_maps=0,shaping=0,keep_percent=25,rate=1e-4,critic_rounds=5,rival=0.2,league=0.5,economy=1,dreams=256,dream_critic=20,dream_latent=4"
+cargo run --release -p shuai-train -- ppo 51 "$out/model.safetensors" 10000 "$first"
+```
+
+- `shaping=0` rewards only the result of a game.
+- `economy` weighs the prediction of both players' land and army over 10, 50 and 200 ticks.
+- `dreams` boards of each batch follow the recorded moves for `dream_steps` ticks without a new observation. They learn the true board, the economy and the result. `dream_critic` also matches the critic at the real position that followed, and `dream_latent` its latent position.
+- `league` lets earlier snapshots play in a share of every second table's games. `SHUAI_LEAGUE` names a folder of frozen networks that join them.
+
+Load [dream_history.sql](../crates/shuai-train/dream_history.sql) to query these runs. `dreams` compares each depth with expecting no change, `economy` does so for each horizon and `league` counts wins against earlier snapshots. `first_kl` must stay near zero. A larger value means that the policy learns from moves that another network made.
+
+Two probes play new maps with a snapshot and write CSV tables outside the repository.
+
+```sh
+cargo run --release --example foresee -- "$p" "$p" 24 7600000 "$out/foresee"
+cargo run --release --example verdict -- "$p" 16 7400000 16 20 8 "$out/verdict.csv" sims=64
+```
+
+`foresee` measures how far the imagined positions drift and how well the economy fits games that nobody trained on. `verdict` plays each likely move forward with the exact rules and compares the result with what the network imagined. It judges one half of the playouts by the other, because the same luck would otherwise count twice. `habits` counts waiting, loops, captures and the largest army in replays.
+
 Both trainers publish the Parquet tables below. PPO also appends to `metrics.jsonl` for live readers. Each attempt starts with its settings. Use Parquet for rollback-aware analysis. Burn-in games that finish before round one are excluded. Games still in progress retain their opening and burn-in moves for replay. Sampled decisions begin at `warmup_ticks`.
 
 For older PPO runs with only JSONL, set `runs` as below and load [ppo_history.sql](../crates/shuai-train/ppo_history.sql) instead of `recording.sql`. It numbers attempts by run header and keeps rolled-back rows. Use `FROM ppo_history, unnest(gradients) AS t(g) WHERE g.matrix = 'answer'` to inspect samples. Older logs lack individual minibatches and replays.
@@ -197,6 +223,8 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - `raw:` picks the highest policy probability.
 - `planned:` adds the opening planner and tactical checks to `raw:`. Compare it with `hybrid:` to isolate the search.
 - `search:` uses beam search guided by the policy and estimated enemy positions. It evaluates a shortlist with the value head.
+- `latent:` searches in the latent space of a network with dynamics. `latent[sims=64,scale=0.5]:<weights>` sets its budget and how much its values count.
+- `planned[views=24]:<weights>` averages the policy over turned and shifted views of the map.
 - `hybrid:` adds tactical checks and the opening planner before search. Compare it with `search:` to isolate those additions.
 - An unprefixed path uses the existing opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 - `standard[growth=1.6,watch=14]:<weights>` plays the strategy in another `Style`.
@@ -215,7 +243,7 @@ just duel target/release/shuai scripts/human "$out/smoke" 3100000000 1
 
 `just duel` runs `just audit` automatically. To verify a saved run again, use `just audit "$out/smoke"`. The example seed is public. Exclude it from formal reports.
 
-Both executables receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. The default port is 8080. `DUEL_PORT=0` takes a free one, so duels can run side by side. `scripts/duels <folder> <first seed> <pairs> [jobs]` does that against Human.exe with the policy in `SHUAI_POLICY`. The server assigns seats before arrival, disables built-in players and hides lab routes. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
+Both executables receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. The default port is 8080. `DUEL_PORT=0` takes a free one, so duels can run side by side. `scripts/duels <folder> <first seed> <pairs> [jobs]` does that against Human.exe with the policy in `SHUAI_POLICY`. `HUMAN_START=scripts/human-past` plays an older revision instead. `scripts/human_past.py` lists the revisions it accepts and only changes how they connect. The server assigns seats before arrival, disables built-in players and hides lab routes. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
 
 Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first seed, candidate, opponent revision and pair count before playing. Keep a fresh seed range per run. For a formal report use 100 complete map pairs per opponent. Count wins over all 200 games, including draws in the denominator. Against a strong opponent, also report the non-loss rate (wins plus draws divided by valid games) to distinguish holding a draw from losing. Keep the win rate separate. Resample whole pairs for uncertainty. Report each opponent separately. Keep evaluation replays, moves and results out of training, reward design, search tuning and checkpoint selection. Changing seeds cannot undo tuning against an opponent.
 

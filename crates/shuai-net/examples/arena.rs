@@ -1795,7 +1795,11 @@ fn parse_entry(spec: &str) -> Result<Entry, Box<dyn Error>> {
                             }
                         }
                         "batch" => config.batch_size = v.parse::<usize>()?.max(1),
-                        "views" => config.views = v.parse()?,
+                        "views" => {
+                            config.views = v.parse()?;
+                            latent.views = config.views;
+                        }
+                        "threads" => latent.threads = v.parse()?,
                         "cpuct" => config.c_puct = v.parse()?,
                         "static" => {
                             config.static_eval_weight = v.parse::<f32>()?.clamp(0.0, 1.0);

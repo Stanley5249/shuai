@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use fastrand::Rng;
 use shuai_net::{
     Answer, Foresight, Frame, HORIZONS, INPUTS, LatentConfig, Moves, Network, Observer, PASS,
-    RESOURCES, Replies, Shuai, TOKENS, search_latent,
+    RESOURCES, Replies, Shuai, TOKENS, search_views,
 };
 use shuai_sim::prelude::*;
 
@@ -43,6 +43,7 @@ fn parse(options: &str) -> Result<LatentConfig, Box<dyn Error>> {
             "depth" => config.depth = value.parse()?,
             "scale" => config.scale = value.parse()?,
             "visits" => config.visits = value.parse()?,
+            "views" => config.views = value.parse()?,
             "replies" => {
                 config.replies = match value {
                     "unknown" => Replies::Unknown,
@@ -242,7 +243,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[expect(clippy::too_many_lines, reason = "one game reads best in order")]
 fn judge(
     network: &Arc<Network>,
     configs: &[LatentConfig],
@@ -282,16 +282,8 @@ fn judge(
                 let codes: Vec<usize> = actions.iter().map(|one| one.0).collect();
                 let found: Vec<_> = (configs.iter())
                     .map(|&config| {
-                        let latent = latent.clone();
-                        search_latent(
-                            network,
-                            latent,
-                            &outputs,
-                            &codes,
-                            game.turn(),
-                            config,
-                            &|| false,
-                        )
+                        let turn = game.turn();
+                        search_views(network, &observers[0], &codes, turn, config, &|| false)
                     })
                     .collect();
                 for &(action, logit) in &actions {

@@ -4,7 +4,7 @@ use shuai_sim::prelude::{Attack, Bot, Roster, View};
 
 use crate::{
     Answer, CELLS, Evaluator, Findings, Frame, INPUTS, LatentConfig, Network, OUTPUTS, Observer,
-    OpeningPlan, OpeningStep, PASS, SearchConfig, TOKENS, search_latent, strategy, tactical_move,
+    OpeningPlan, OpeningStep, PASS, SearchConfig, search_views, strategy, tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by optional opening planning, exact
@@ -405,16 +405,10 @@ impl Shuai {
         if !frame.is_fast_board() {
             return self.evaluate(view)?.1.moves.first()?.0;
         }
-        let mut inputs = vec![0.0; TOKENS * INPUTS];
-        observer.encode(&mut inputs);
-        let (rows, columns) = frame.token_grid();
-        let latent = self.network.represent(&inputs, 1, rows, columns);
-        let outputs = self.network.answers(&latent);
         let actions: Vec<usize> = observer.actions().chain([PASS]).collect();
-        let found = search_latent(
+        let found = search_views(
             &self.network,
-            latent,
-            &outputs,
+            observer,
             &actions,
             view.turn,
             self.latent_config,

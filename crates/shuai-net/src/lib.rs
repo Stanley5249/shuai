@@ -24,7 +24,7 @@ pub use belief::Belief;
 pub use bot::{Shuai, Thoughts};
 pub use foresight::{Foresight, HORIZONS, Moves, RESOURCES, resources};
 pub use frame::Frame;
-pub use mcts::{Finding, Findings, LatentConfig, Replies, search as search_latent};
+pub use mcts::{Finding, Findings, LatentConfig, Replies, search as search_latent, search_views};
 pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::Observer;
 pub use plan::{Plan, plans};
