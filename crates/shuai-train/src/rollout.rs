@@ -6,8 +6,6 @@
 //! better search.
 
 mod bank;
-mod particles;
-mod track;
 mod trial;
 
 use std::collections::BTreeMap;
@@ -26,7 +24,6 @@ use shuai_net::{
 };
 use shuai_sim::prelude::*;
 
-use self::particles::Particle;
 use crate::bf16::Bf16;
 use crate::device::{BOARD_OUTPUTS, HALF, HALVES, Stream};
 use crate::loss::sigmoid;
@@ -61,9 +58,6 @@ pub struct Settings {
     phases: usize,
     /// Moves that stay after the first phase.
     finalists: usize,
-    /// Next moves to compare for each finalist, or 0 to let the policy go on. All worlds share
-    /// them, because the player cannot tell the worlds apart.
-    forks: usize,
     /// Ticks that each game plays.
     depth: usize,
     /// How much win estimate outweighs one nat of the policy.
@@ -87,13 +81,6 @@ pub struct Settings {
     plans: f32,
     /// Whether to start from the true position, which bounds what a better belief can win.
     knows_all: bool,
-    /// Guesses of the hidden position to follow from tick to tick, or 0 to draw new ones for
-    /// each decision.
-    particles: usize,
-    /// The share of the particles that new guesses replace on each tick.
-    renewal: f32,
-    /// Whether changes in the network's guess of the general weigh the particles.
-    weighs_homes: bool,
     /// Whether every candidate also meets the same luck in the same world.
     shares_luck: bool,
     /// Milliseconds to spend on a decision. More phases follow while another one fits.
@@ -110,7 +97,6 @@ impl Default for Settings {
             candidates: 8,
             phases: 2,
             finalists: 3,
-            forks: 0,
             depth: 16,
             temperature: 0.03,
             least: 0.003,
@@ -122,9 +108,6 @@ impl Default for Settings {
             growth: 0.0,
             plans: 0.3,
             knows_all: false,
-            particles: 0,
-            renewal: 0.06,
-            weighs_homes: false,
             shares_luck: false,
             budget: 0,
         }
@@ -175,10 +158,6 @@ struct Branch {
     forced: Option<(usize, Option<Attack>)>,
     /// How the side that searches goes on.
     guide: (usize, Guide),
-    /// The moves that follow the forced one, last first.
-    next: Vec<Option<Attack>>,
-    /// What the policy thinks of the next move, if a fork may follow.
-    menu: Option<Vec<(Option<Attack>, f32)>>,
     /// Each player has separate luck, so that games with the same seed differ by their moves only.
     luck: [Rng; 2],
     /// The weight of growth, and the lead of player 0 at the start.
@@ -223,24 +202,7 @@ impl Branch {
                     }
                 }
                 let actions = seat.actions();
-                let is_next = self.guide.0 == player && forced.is_none();
-                if is_next
-                    && let Some(attack) = self.next.pop()
-                    && attack.is_none_or(|attack| seat.observer.can_play(attack))
-                {
-                    self.luck[player].f32();
-                    return attack;
-                }
                 let chances = move_chances(board(outputs, player), &actions, sharpness);
-                if is_next && self.menu.as_ref().is_some_and(Vec::is_empty) {
-                    let frame = seat.observer.frame();
-                    self.menu = Some(
-                        (actions.iter().zip(&chances))
-                            .filter(|&(_, &chance)| chance > 0.01)
-                            .map(|(&action, &chance)| (frame.attack(action.into()), chance))
-                            .collect(),
-                    );
-                }
                 let mut rest = self.luck[player].f32();
                 let choice = chances.iter().position(|&chance| {
                     rest -= chance;
@@ -391,8 +353,6 @@ struct Choice {
     attack: Option<Attack>,
     guide: Guide,
     chance: f32,
-    /// The next moves after this one with their chances, and the games of each and their sum.
-    forks: Vec<(Option<Attack>, f32, [f32; 2])>,
     /// The win estimates of its games: how many, their sum, and the sum of their squares.
     games: f32,
     sum: f32,
@@ -405,7 +365,6 @@ impl Choice {
             attack,
             guide: Guide::Policy,
             chance,
-            forks: Vec::new(),
             games: 0.0,
             sum: 0.0,
             squares: 0.0,
@@ -416,47 +375,14 @@ impl Choice {
         self.sum / self.games.max(1.0)
     }
 
-    /// Returns what choosing the next move by its games adds to following the policy.
-    fn fork_gain(&self, temperature: f32) -> f32 {
-        let played = || (self.forks.iter()).filter(|(_, _, [games, _])| *games > 0.0);
-        let average = |weigh: &dyn Fn(f32, f32) -> f32| {
-            let (mut sum, mut weights) = (0.0, 0.0);
-            for &(_, chance, [games, total]) in played() {
-                let weight = weigh(chance, total / games);
-                sum += weight * total / games;
-                weights += weight;
-            }
-            sum / weights
-        };
-        let Some(most) = (played().map(|(_, _, [games, sum])| sum / games)).reduce(f32::max) else {
-            return 0.0;
-        };
-        average(&|chance, mean| chance * ((mean - most) / temperature).exp())
-            - average(&|chance, _| chance)
-    }
-
     fn error(&self) -> f32 {
         let games = self.games.max(1.0);
         ((self.squares / games - self.mean().powi(2)).max(0.0) / games).sqrt()
     }
 
     fn worth(&self, temperature: f32) -> f32 {
-        self.chance.max(1e-9).ln() + (self.mean() + self.fork_gain(temperature)) / temperature
+        self.chance.max(1e-9).ln() + self.mean() / temperature
     }
-}
-
-/// Returns the likeliest next moves over all worlds, which the player cannot tell apart.
-fn menu(games: &[Branch], count: usize) -> Vec<(Option<Attack>, f32, [f32; 2])> {
-    let mut moves: Vec<(Option<Attack>, f32, [f32; 2])> = Vec::new();
-    for (attack, chance) in games.iter().filter_map(|game| game.menu.as_ref()).flatten() {
-        match moves.iter_mut().find(|(other, ..)| other == attack) {
-            Some((_, sum, _)) => *sum += chance,
-            None => moves.push((*attack, *chance, [0.0; 2])),
-        }
-    }
-    moves.sort_by(|a, b| b.1.total_cmp(&a.1));
-    moves.truncate(count);
-    moves
 }
 
 /// A complete position, and what each player knows in it.
@@ -473,9 +399,6 @@ pub struct Side {
     opening: Option<OpeningPlan>,
     /// What is left of the plan that the last move belongs to.
     plan: Option<Plan>,
-    particles: Vec<Particle>,
-    /// The network's last answer.
-    outputs: Vec<Bf16>,
     rng: Rng,
     pub report: Report,
 }
@@ -497,8 +420,6 @@ pub struct Report {
     /// Guessed positions, and those with the right general.
     worlds: usize,
     homes_found: usize,
-    /// The sum of the shares of the opponent's army that the guesses put in the right area.
-    overlap: f32,
     /// Turns that a live game reached before it took the last move.
     late: usize,
 }
@@ -523,8 +444,6 @@ impl Side {
             }),
             opening,
             plan: None,
-            particles: Vec::new(),
-            outputs: Vec::new(),
             rng,
             report: Report::default(),
         }
@@ -597,18 +516,6 @@ impl Side {
         choices
     }
 
-    /// Starts to follow guesses if the settings ask for it and there are none yet.
-    fn start_particles(&mut self, outputs: &[Bf16]) {
-        outputs.clone_into(&mut self.outputs);
-        let count = self.settings.particles;
-        if count == 0 || !self.particles.is_empty() || self.seat.observer.is_decided() {
-            return;
-        }
-        if let Some(belief) = Belief::new(&self.seat.observer, &floats(outputs)) {
-            self.particles = particles::start(&belief, &self.seat, count, &mut self.rng);
-        }
-    }
-
     /// Draws positions that this side cannot tell from the true one.
     fn worlds(&mut self, outputs: &[Bf16], count: usize, truth: Option<&World>) -> Vec<World> {
         let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
@@ -617,9 +524,6 @@ impl Side {
         } else {
             Belief::new(&self.seat.observer, &numbers)
         };
-        if !self.particles.is_empty() {
-            return particles::worlds(&self.particles, &self.seat, count, &mut self.rng);
-        }
         let mut worlds = Vec::with_capacity(count);
         for _ in 0..count {
             let world = if let Some(belief) = &belief {
@@ -652,10 +556,7 @@ impl Side {
             .collect();
         let mut branches = Vec::with_capacity(worlds.len() * choices.len());
         for choice in choices {
-            // The forks of a choice meet the same worlds too.
-            let forks = choice.forks.len().max(1);
-            for index in 0..worlds.len() {
-                let (world, shared) = (&worlds[index / forks], shared[index / forks]);
+            for (world, &shared) in worlds.iter().zip(&shared) {
                 let seeds = if self.settings.shares_luck {
                     shared
                 } else {
@@ -666,11 +567,6 @@ impl Side {
                     seats: world.seats.clone(),
                     forced: Some((player, choice.attack)),
                     guide: (player, choice.guide.clone()),
-                    next: (choice.forks.get(index % forks))
-                        .map(|fork| fork.0)
-                        .into_iter()
-                        .collect(),
-                    menu: (self.settings.forks > 0 && choice.forks.is_empty()).then(Vec::new),
                     luck: seeds.map(Rng::with_seed),
                     growth: (self.settings.growth, lead(&world.game)),
                     value: 0.0,
@@ -680,24 +576,6 @@ impl Side {
         }
         branches
     }
-}
-
-/// Returns the share of a player's army that two positions put in the same areas of 4 by 4 tiles.
-fn overlap(guess: &Game, truth: &Game, player: usize) -> f32 {
-    const AREA: usize = 4;
-    let areas = |game: &Game| {
-        let grid = game.grid();
-        let across = grid.width.div_ceil(AREA);
-        let mut areas = vec![0_i32; across * grid.height.div_ceil(AREA)];
-        for tile in (0..grid.size()).filter(|&tile| game.owner(tile) == Some(player)) {
-            let (row, column) = (tile / grid.width, tile % grid.width);
-            areas[row / AREA * across + column / AREA] += game.army(tile);
-        }
-        areas
-    };
-    let (guess, truth) = (areas(guess), areas(truth));
-    let common: i32 = guess.iter().zip(&truth).map(|(a, b)| a.min(b)).sum();
-    common as f32 / truth.iter().sum::<i32>().max(1) as f32
 }
 
 /// A turn to search, with the network's outputs and the moves to compare.
@@ -762,18 +640,8 @@ impl Searcher {
             .map(|turn| turn.side.quick_choice(&turn.view))
             .collect();
         let open: Vec<usize> = (0..turns.len()).filter(|&i| moves[i].is_none()).collect();
-        // The opponents of all particles are still where they chose their last move.
-        let mut seats: Vec<&Seat> = open.iter().map(|&i| &turns[i].side.seat).collect();
-        let followed: Vec<usize> = (0..turns.len())
-            .filter(|&i| !turns[i].side.particles.is_empty())
-            .collect();
-        for &index in &followed {
-            seats.push(&turns[index].side.seat);
-            seats.extend(turns[index].side.particles.iter().map(|one| &one.opponent));
-        }
-        let mut answers = self.card.answer(&seats)?;
-        let past = answers.split_off(open.len());
-        self.follow(turns, &followed, &past);
+        let seats: Vec<&Seat> = open.iter().map(|&i| &turns[i].side.seat).collect();
+        let answers = self.card.answer(&seats)?;
         let mut searches: Vec<(usize, Vec<Choice>)> = Vec::new();
         let asked: Vec<&mut Turn<'_>> = (turns.iter_mut().enumerate())
             .filter(|(i, _)| moves[*i].is_none())
@@ -783,7 +651,6 @@ impl Searcher {
             .card
             .team
             .map(asked.into_iter().zip(&answers), |(turn, outputs)| {
-                turn.side.start_particles(outputs);
                 turn.side.choices(&turn.view, outputs)
             });
         for ((index, choices), place) in open.iter().zip(choices).zip(0..) {
@@ -849,65 +716,6 @@ impl Searcher {
             .collect())
     }
 
-    /// Moves all particles to the present turn. `answers` has those of each side that has
-    /// particles, followed by those of its particles.
-    fn follow(&mut self, turns: &mut [Turn<'_>], followed: &[usize], answers: &[Vec<Bf16>]) {
-        let mut jobs = Vec::new();
-        let mut rest = answers;
-        for (index, turn) in turns.iter_mut().enumerate() {
-            if !followed.contains(&index) {
-                continue;
-            }
-            let (own, others) = rest.split_at(1 + turn.side.particles.len());
-            rest = others;
-            // No position to follow agrees with a game that is over.
-            if turn.side.seat.observer.is_decided() {
-                turn.side.particles.clear();
-                continue;
-            }
-            let is_next = turn.side.particles[0].game.turn() + 1 == turn.view.turn;
-            let mut old = std::mem::take(&mut turn.side.particles);
-            // A live game can skip a tick. New guesses then start over.
-            if !is_next {
-                old.clear();
-            }
-            jobs.push((turn, own, old));
-        }
-        // Many small jobs share the threads better than one for each side.
-        let mut tasks = Vec::new();
-        for (index, (turn, own, old)) in jobs.iter_mut().enumerate() {
-            let last = turn.side.seat.observer.last_move();
-            for (particle, outputs) in old.drain(..).zip(&own[1..]) {
-                tasks.push((index, particle, outputs, last, turn.side.rng.fork()));
-            }
-        }
-        let views: Vec<&View> = jobs.iter().map(|(turn, ..)| &turn.view).collect();
-        let done = (self.card.team).map(tasks, |(index, mut one, outputs, last, mut rng)| {
-            one.follow(last, outputs, views[index], &mut rng)
-                .then_some((index, one))
-        });
-        for (index, particle) in done.into_iter().flatten() {
-            jobs[index].2.push(particle);
-        }
-        self.card.team.map(jobs, |(turn, own, mut old)| {
-            let side = &mut *turn.side;
-            if let Some(belief) = Belief::new(&side.seat.observer, &floats(&own[0])) {
-                if side.settings.weighs_homes {
-                    particles::weigh_homes(&mut old, &belief);
-                }
-                let settings = side.settings;
-                side.particles = particles::renew(
-                    &old,
-                    settings.particles,
-                    settings.renewal,
-                    &belief,
-                    &side.seat,
-                    &mut side.rng,
-                );
-            }
-        });
-    }
-
     /// Plays one phase of the games of each search.
     fn compare(
         &mut self,
@@ -949,9 +757,6 @@ impl Searcher {
                 turn.side.report.homes_found += (worlds.iter())
                     .filter(|world| home(&world.game) == home(&truth.game))
                     .count();
-                turn.side.report.overlap += (worlds.iter())
-                    .map(|world| overlap(&world.game, &truth.game, enemy))
-                    .sum::<f32>();
             }
             // Every choice meets the same worlds, so that their luck cancels out.
             turn.side.branches(&worlds, choices)
@@ -976,21 +781,7 @@ impl Searcher {
                 -1.0
             };
             let each = size / choices.len();
-            let forks = turns[open[*place]].side.settings.forks;
             for (choice, games) in choices.iter_mut().zip(own.chunks(each.max(1))) {
-                if !choice.forks.is_empty() {
-                    // These games did not follow the policy, so they only count for their fork.
-                    let count = choice.forks.len();
-                    for (index, game) in games.iter().enumerate() {
-                        let [played, sum] = &mut choice.forks[index % count].2;
-                        *played += 1.0;
-                        *sum += sign * game.value;
-                    }
-                    continue;
-                }
-                if forks > 0 {
-                    choice.forks = menu(games, forks);
-                }
                 choice.games += games.len() as f32;
                 choice.sum += games.iter().map(|game| sign * game.value).sum::<f32>();
                 choice.squares += games
@@ -1193,7 +984,6 @@ pub fn measure(
 }
 
 pub use bank::fill as fill_bank;
-pub use track::track;
 pub use trial::run as try_selectors;
 
 /// A request to move, and where to send the answer.
@@ -1307,56 +1097,10 @@ fn talk(
 mod tests {
     use super::*;
 
-    fn branch(menu: Vec<(Option<Attack>, f32)>) -> Branch {
-        let start = Start::new(3, 1.0, 0.0);
-        Branch {
-            game: start.game,
-            seats: start.seats,
-            forced: None,
-            guide: (0, Guide::Policy),
-            next: Vec::new(),
-            menu: Some(menu),
-            luck: [0, 1].map(Rng::with_seed),
-            growth: (0.0, 0.0),
-            value: 0.0,
-            trail: Vec::new(),
-        }
-    }
-
     #[test]
-    fn a_menu_mixes_the_worlds_that_look_the_same() {
-        let [a, b] = [1, 2].map(|end| {
-            Some(Attack {
-                start: 0,
-                end,
-                half: false,
-            })
-        });
-        let games = [
-            branch(vec![(a, 0.9), (b, 0.1)]),
-            branch(vec![(None, 0.7), (b, 0.3)]),
-        ];
-        let found: Vec<_> = menu(&games, 2).iter().map(|fork| fork.0).collect();
-        assert_eq!(found, [a, None]);
-    }
-
-    #[test]
-    fn a_fork_only_gains_from_a_difference_between_next_moves() {
-        let mut choice = Choice::new(None, 1.0);
-        assert!(choice.fork_gain(0.03).abs() < 1e-6);
-        choice.forks = vec![(None, 0.8, [4.0, 0.4]), (None, 0.2, [4.0, 0.4])];
-        assert!(choice.fork_gain(0.03).abs() < 1e-6);
-        choice.forks[1].2 = [4.0, 1.2];
-        let gain = choice.fork_gain(0.03);
-        // The likely move is worth 0.1, the other one 0.3 and their mix 0.14.
-        assert!(gain > 0.15 && gain < 0.16, "{gain}");
-    }
-
-    #[test]
-    fn choices_meet_the_same_worlds_and_forks_share_them() {
+    fn choices_share_the_luck_of_a_world() {
         let start = Start::new(5, 1.0, 0.0);
-        let mut settings = Settings::parse("shares_luck=true").unwrap();
-        settings.forks = 2;
+        let settings = Settings::parse("shares_luck=true").unwrap();
         let mut side = Side::new(start.seats[0].clone(), settings, None, Rng::with_seed(1));
         let worlds: Vec<World> = (0..4)
             .map(|index| {
@@ -1368,13 +1112,11 @@ mod tests {
                 }
             })
             .collect();
-        let mut choices = [Choice::new(None, 0.5), Choice::new(None, 0.5)];
-        choices[1].forks = vec![(None, 0.5, [0.0; 2]), (None, 0.5, [0.0; 2])];
+        let choices = [Choice::new(None, 0.5), Choice::new(None, 0.5)];
         let mut branches = side.branches(&worlds, &choices);
         let mut draw = |index: usize| branches[index].luck[0].f32().to_bits();
         let draws: Vec<u32> = (0..8).map(&mut draw).collect();
-        assert_eq!(draws[4..6], [draws[0]; 2]);
-        assert_eq!(draws[6..8], [draws[1]; 2]);
+        assert_eq!(draws[..4], draws[4..]);
         assert_ne!(draws[0], draws[1]);
     }
 }
