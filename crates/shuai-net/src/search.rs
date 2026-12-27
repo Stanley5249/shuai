@@ -2,7 +2,7 @@
 //!
 //! Uses only legal observations from [`View`] and [`Observer`] plus the [`Network`]'s learned
 //! policy, value, hidden-general belief, hidden-enemy-land belief, and patch enemy-army belief.
-//! Keeps zero I/O or clocks inside `shuai-net` so WebAssembly and native builds share one core.
+//! Has no I/O or clock.
 
 use std::cell::RefCell;
 use std::cmp::Reverse;

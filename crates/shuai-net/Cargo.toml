@@ -8,12 +8,6 @@ license.workspace = true
 keywords = ["bot", "generals", "generals-io", "neural-network"]
 categories = ["games", "science"]
 
-# Explicit, so that Clippy's --all-targets and nextest also check this example's tests.
-[[example]]
-name = "arena"
-path = "examples/arena.rs"
-test = true
-
 [dependencies]
 fastrand.workspace = true
 matrixmultiply.workspace = true

@@ -4,11 +4,12 @@
 //! numbers. A [`Network`] turns them into an [`Answer`]. Training runs the same network
 //! on other hardware, so both sides share the layout that this crate defines.
 //!
-//! The crate has no I/O, clock or thread, so it also runs as WebAssembly.
+//! The crate has no I/O or clock. Only a [`ForkPool`] starts threads.
 
 mod answer;
 mod belief;
 mod bot;
+mod cpu;
 mod foresight;
 mod frame;
 mod mcts;
@@ -22,6 +23,7 @@ mod tactics;
 pub use answer::{Answer, PASS};
 pub use belief::Belief;
 pub use bot::{Shuai, Thoughts};
+pub use cpu::{CpuEvaluator, ForkPool};
 pub use foresight::{Foresight, HORIZONS, Moves, RESOURCES, resources};
 pub use frame::Frame;
 pub use mcts::{Finding, Findings, LatentConfig, Replies, search as search_latent, search_views};

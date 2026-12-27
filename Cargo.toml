@@ -12,6 +12,7 @@ license = "MIT OR Apache-2.0"
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
 shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
 shuai-net = { path = "./crates/shuai-net", version = "0.1.0" }
+shuai-server = { path = "./crates/shuai-server", version = "0.1.0" }
 shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
 
 # Socket.IO client, from Git until sioc 0.6 is on crates.io
@@ -20,6 +21,7 @@ sioc = { git = "https://github.com/Stanley5249/sioc-rs", branch = "refactor/veru
 # Async runtime
 tokio = { version = "1", default-features = false, features = [
   "macros",
+  "net",
   "rt-multi-thread",
   "signal",
   "sync",
@@ -27,6 +29,12 @@ tokio = { version = "1", default-features = false, features = [
 ] }
 tokio-util = { version = "0.7", default-features = false }
 url = "2"
+
+# The command line and the local server
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs"] }
 
 # Serialization
 bytestring = { version = "1", features = ["serde"] }

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use shuai_sim::prelude::{Attack, Bot, Roster, View};
+use shuai_sim::prelude::{Attack, Bot, View};
 
 use crate::{
     Answer, CELLS, Evaluator, Findings, Frame, INPUTS, LatentConfig, Network, OUTPUTS, Observer,
@@ -22,6 +22,7 @@ pub struct Shuai {
     search_config: SearchConfig,
     latent_config: LatentConfig,
     findings: Option<Findings>,
+    thoughts: Option<Thoughts>,
     mode: Mode,
 }
 
@@ -114,6 +115,7 @@ impl Shuai {
             search_config: SearchConfig::default(),
             latent_config: LatentConfig::default(),
             findings: None,
+            thoughts: None,
             mode: Mode::Standard,
         }
     }
@@ -204,9 +206,11 @@ impl Shuai {
         self.findings.as_ref()
     }
 
-    /// Offers a network as the bot `shuai`.
-    pub fn join(roster: &mut Roster, network: Arc<Network>) {
-        roster.add("shuai", move || Box::new(Self::new(Arc::clone(&network))));
+    /// Returns what the network thought at the last decision, unless a planned opening or an
+    /// exact tactical check decided without it.
+    #[must_use]
+    pub fn thoughts(&self) -> Option<&Thoughts> {
+        self.thoughts.as_ref()
     }
 
     /// Returns what the network thinks after it sees another turn.
@@ -220,8 +224,7 @@ impl Shuai {
 
     /// Decides a move with an optional caller-supplied deadline check (`true` stops search early).
     ///
-    /// Keeps `shuai-net` clock-free for WebAssembly while allowing live Socket.IO clients to
-    /// enforce strict per-tick deadlines inside the 500 ms server tick.
+    /// The crate has no clock, so a live client passes one to stay inside the 500 ms tick.
     pub fn decide_with_deadline(
         &mut self,
         view: &View,
@@ -421,6 +424,7 @@ impl Shuai {
 
     fn choose(&mut self, view: &View, should_stop: &dyn Fn() -> bool) -> Option<Attack> {
         self.findings = None;
+        self.thoughts = None;
         self.observe(view);
         let observer = self.observer.as_ref()?;
         if self.mode.plans_opening() {
@@ -462,29 +466,19 @@ impl Shuai {
                 should_stop,
             );
         }
-        if self.mode == Mode::Standard {
+        let attack = if self.mode == Mode::Standard {
             self.strategy.choose(view, observer, &thoughts)
         } else {
             thoughts.moves.first()?.0
-        }
+        };
+        self.thoughts = Some(thoughts);
+        attack
     }
 }
 
 impl Bot for Shuai {
     fn decide(&mut self, view: &View) -> Option<Attack> {
         self.decide_with_deadline(view, &|| false)
-    }
-
-    fn replay(&mut self, view: &View, played: Option<Attack>) {
-        if !self.mode.plans_opening() {
-            self.watch(view, played);
-            return;
-        }
-        if self.choose(view, &|| false) != played {
-            self.opening = None;
-            self.strategy.reset();
-        }
-        self.moved(played);
     }
 
     fn watch(&mut self, view: &View, played: Option<Attack>) {
@@ -523,41 +517,7 @@ fn softmax(mut logits: Vec<f32>) -> Vec<f32> {
 mod tests {
     use super::*;
     use crate::Shape;
-    use shuai_sim::prelude::{Game, Grid, Sandbox, Setup, random_map};
-
-    #[test]
-    fn branching_preserves_opening_and_later_moves() {
-        let shape = Shape {
-            width: 16,
-            layers: 1,
-            heads: 2,
-            hidden: 32,
-            dynamics: 0,
-        };
-        let network = Network::random(shape, &mut fastrand::Rng::with_seed(0));
-        let mut roster = Roster::default();
-        Shuai::join(&mut roster, Arc::new(network));
-        let mut lab = Sandbox::new(
-            "branch".into(),
-            random_map(&[1, 2], 7),
-            vec!["Shuai".into(), "Idle".into()],
-            vec![Some("shuai".into()), None],
-            Arc::new(roster),
-        )
-        .unwrap();
-        for _ in 0..80 {
-            lab.tick();
-        }
-        let original = lab.record();
-        for turn in [10, 65] {
-            lab.seek(turn);
-            lab.branch();
-            for _ in turn..80 {
-                lab.tick();
-            }
-            assert_eq!(lab.record().moves, original.moves, "branch at {turn}");
-        }
-    }
+    use shuai_sim::prelude::{Game, Grid, Setup, random_map};
 
     #[test]
     fn planned_play_follows_the_opening_before_the_network() {
