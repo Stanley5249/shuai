@@ -5,6 +5,7 @@ edition.workspace = true
 description = "An offline simulator of generals.io rules"
 repository.workspace = true
 license.workspace = true
+publish.workspace = true
 keywords = ["bot", "game", "generals", "generals-io", "simulator"]
 categories = ["games", "simulation"]
 

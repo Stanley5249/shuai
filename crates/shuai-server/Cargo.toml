@@ -5,6 +5,7 @@ edition.workspace = true
 description = "A local server for generals.io clients"
 repository.workspace = true
 license.workspace = true
+publish.workspace = true
 keywords = ["game", "generals", "generals-io", "server", "socket-io"]
 categories = ["games", "web-programming::websocket"]
 

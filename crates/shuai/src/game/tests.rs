@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
 use shuai_client::prelude::*;
-use shuai_client::server::event::{ChessClockState, GameStartData, GameUpdateData, TilePingData};
 use sioc::prelude::DynEvent;
 
 use super::generation::random_connected_map;
@@ -354,7 +353,7 @@ fn initial_clock_metadata_is_validated_before_reset() {
 fn spectator_metadata_starts_a_game() {
     let mut state = GameState::default();
     let mut metadata = start();
-    metadata.player_index = shuai_client::constants::INDEX_SPECTATOR;
+    metadata.player_index = INDEX_SPECTATOR;
     state.start(metadata).unwrap();
     state.update(update(replace(&snapshot()), vec![])).unwrap();
     assert_eq!(state.metadata().unwrap().player_index, -1);

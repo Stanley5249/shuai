@@ -112,7 +112,7 @@ impl Run {
         files: Vec<Input>,
         schedule: Schedule,
     ) -> Result<Self> {
-        let now = chrono::Local::now();
+        let now = jiff::Zoned::now();
         let git = |args: &[&str]| {
             let mut git = Command::new("git");
             let output = git.current_dir(env!("CARGO_MANIFEST_DIR")).args(args);
@@ -122,7 +122,7 @@ impl Run {
         let info = Info {
             run_id: format!("{:016x}", fastrand::u64(..)),
             kind,
-            started_unix_s: now.timestamp(),
+            started_unix_s: now.timestamp().as_second(),
             revision: git(&["rev-parse", "HEAD"]),
             dirty: git(&["status", "--porcelain"]).map(|status| !status.is_empty()),
             contenders,
@@ -133,7 +133,7 @@ impl Run {
         let name = name.replace(|letter| !is_safe(letter), "-");
         let runs = shuai_store::directory()?.join("runs");
         fs::create_dir_all(&runs).into_diagnostic()?;
-        let folder = runs.join(format!("{}-{name}", now.format("%Y-%m-%d-%H%M%S")));
+        let folder = runs.join(format!("{}-{name}", now.strftime("%Y-%m-%d-%H%M%S")));
         fs::create_dir(&folder)
             .into_diagnostic()
             .wrap_err_with(|| format!("a run needs the new folder {}", folder.display()))?;

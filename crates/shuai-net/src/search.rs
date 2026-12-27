@@ -3256,7 +3256,7 @@ mod tests {
     use shuai_sim::prelude::{Bot, Game, Setup, random_map};
 
     use super::*;
-    use crate::{Frame, OUTPUTS, Shape, Shuai, TOKENS};
+    use crate::{Frame, Shape, Shuai, TOKENS};
 
     fn tiny_network(seed: u64) -> Arc<Network> {
         let shape = Shape {
@@ -3266,7 +3266,7 @@ mod tests {
             hidden: 64,
             dynamics: 0,
         };
-        Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(seed)))
+        Arc::new(Network::random(shape, &mut Rng::with_seed(seed)))
     }
 
     #[test]
@@ -3518,7 +3518,7 @@ mod tests {
             general: vec![0.0, 0.0, 1.0],
             moves: Vec::new(),
         };
-        let mut rng = fastrand::Rng::with_seed(1);
+        let mut rng = Rng::with_seed(1);
         let cands =
             propose_selfplay_candidates(&view, &observer, &outputs, &thoughts, 6, 8, &mut rng);
         assert_eq!(cands.len(), 1);
@@ -3662,7 +3662,7 @@ mod tests {
             general,
             moves: Vec::new(),
         };
-        let mut rng = fastrand::Rng::with_seed(9);
+        let mut rng = Rng::with_seed(9);
         let cands =
             propose_selfplay_candidates(&view_kill, &observer, &outputs, &thoughts, 6, 8, &mut rng);
         assert_eq!(cands.len(), 1);

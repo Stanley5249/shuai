@@ -1,5 +1,13 @@
 //! The fast forward pass for the CPU.
+#![expect(
+    unsafe_code,
+    reason = "vector instructions and shared output need pointers"
+)]
 
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "each function checks its slices first, and its caller owns the range that it writes"
+)]
 mod kernel;
 mod pool;
 

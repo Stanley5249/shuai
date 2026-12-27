@@ -1,7 +1,9 @@
 //! The rules of the opening planner as a CP-SAT model, to check the planner.
 //!
-//! Nothing here comes from the planner in `shuai-sim`. `docs/formulation/opening.md`
+//! Nothing here comes from the planner in `shuai-sim`. The README
 //! explains each rule and why it holds for every opening of the real game.
+
+#![cfg(feature = "solver")]
 
 use std::collections::VecDeque;
 

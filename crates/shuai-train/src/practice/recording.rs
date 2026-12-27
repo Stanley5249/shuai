@@ -573,7 +573,6 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curriculum::Tier;
     use crate::practice::{PolicyTarget, push};
     use parquet::file::reader::{FileReader, SerializedFileReader};
 

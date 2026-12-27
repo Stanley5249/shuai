@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/Stanley5249/shuai"
 license = "MIT OR Apache-2.0"
+publish = false
 
 [workspace.dependencies]
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
@@ -39,7 +40,11 @@ axum = { version = "0.8", default-features = false, features = [
   "tokio",
   "ws",
 ] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = { version = "0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-bundle-platform",
+] }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
@@ -77,7 +82,7 @@ directories = "6"
 getrandom = "0.4"
 turso = { version = "0.8", default-features = false }
 
-# The library of the Verus release in spec/tools/verus
+# The library of the Verus release in tools/verus
 vstd = "=0.0.0-2026-12-20-0236"
 
 # Test support
@@ -87,12 +92,24 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 [workspace.lints.rust]
 # Only `cargo verus` sets it.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+redundant_imports = "warn"
+unsafe_code = "warn"
+unused_qualifications = "warn"
 
 [workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 assertions_on_result_states = "warn"
-pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+redundant_clone = "warn"
+# A module with child files has its own directory with a `mod.rs`.
+self_named_module_files = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+# An `expect` message says why the value has to be there.
+unwrap_used = "warn"
+use_self = "warn"
 
 # The opening search is too slow to play with unoptimized code.
 [profile.dev.package.shuai-sim]

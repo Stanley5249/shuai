@@ -134,19 +134,17 @@ impl GeneralsIoEvent {
     /// Returns the rejection payload as [`ServerError`].
     pub fn into_result(self) -> Result<Self, ServerError> {
         match self {
-            GeneralsIoEvent::ErrorSetUsername(e)
-                if e.payload.message.as_deref().is_none_or(str::is_empty) =>
-            {
-                Ok(GeneralsIoEvent::ErrorSetUsername(e))
+            Self::ErrorSetUsername(e) if e.payload.message.as_deref().is_none_or(str::is_empty) => {
+                Ok(Self::ErrorSetUsername(e))
             }
-            GeneralsIoEvent::ErrorSetUsername(e) => Err(e.payload.into()),
-            GeneralsIoEvent::ErrorUserId(e) => Err(e.payload.into()),
-            GeneralsIoEvent::ErrorQueueFull(e) => Err(e.payload.into()),
-            GeneralsIoEvent::ErrorBanned(e) => Err(e.payload.into()),
-            GeneralsIoEvent::ErrorKicked(e) => Err(e.payload.into()),
-            GeneralsIoEvent::GioError(e) => Err(e.payload.into()),
-            GeneralsIoEvent::ErrorJoinQueue(e) => Err(e.payload.into()),
-            GeneralsIoEvent::PartyJoinError(e) => Err(e.payload.into()),
+            Self::ErrorSetUsername(e) => Err(e.payload.into()),
+            Self::ErrorUserId(e) => Err(e.payload.into()),
+            Self::ErrorQueueFull(e) => Err(e.payload.into()),
+            Self::ErrorBanned(e) => Err(e.payload.into()),
+            Self::ErrorKicked(e) => Err(e.payload.into()),
+            Self::GioError(e) => Err(e.payload.into()),
+            Self::ErrorJoinQueue(e) => Err(e.payload.into()),
+            Self::PartyJoinError(e) => Err(e.payload.into()),
             other => Ok(other),
         }
     }

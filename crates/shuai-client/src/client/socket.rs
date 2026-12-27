@@ -5,7 +5,6 @@
 
 use crate::prelude::*;
 use sioc::error::Result;
-use sioc::marker::{HasAck, NoBinary};
 use sioc::prelude::*;
 use std::time::Duration;
 

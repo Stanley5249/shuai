@@ -47,8 +47,12 @@ fn measure_policy(network: &Arc<Network>) {
             }
             if matches!(turn, 50 | 100 | 150 | 200 | 300) {
                 let view0 = game.view(0, false);
-                let s0 = view0.scores.iter().find(|s| s.player == 0).unwrap();
-                let s1 = view0.scores.iter().find(|s| s.player == 1).unwrap();
+                let score = |player| {
+                    let mut scores = view0.scores.iter();
+                    (scores.find(|score| score.player == player))
+                        .expect("both players have a score")
+                };
+                let (s0, s1) = (score(0), score(1));
                 println!(
                     "seed {seed} t={turn:3}: hyb land={:3} army={:4} | std land={:3} army={:4}",
                     s0.land, s0.army, s1.land, s1.army

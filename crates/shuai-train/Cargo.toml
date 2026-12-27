@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Trains the Shuai network from replays and from its own games"
 repository.workspace = true
 license.workspace = true
-publish = false
+publish.workspace = true
 
 [dependencies]
 fastrand.workspace = true

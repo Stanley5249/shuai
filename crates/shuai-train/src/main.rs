@@ -16,10 +16,6 @@
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "no random number has to repeat in WebAssembly"
-)]
 #![expect(clippy::cast_precision_loss, reason = "the counts are small")]
 
 mod bf16;
@@ -127,7 +123,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
         let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tt-shuai/.pixi/envs/default/bin/python");
+            .join("../../python/.pixi/envs/default/bin/python");
         if bundled.is_file() {
             bundled.display().to_string()
         } else {

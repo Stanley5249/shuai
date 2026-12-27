@@ -4,20 +4,20 @@ set quiet
 [windows]
 set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
 
-# Format Rust, docs, configuration and recipes.
+# Format Rust, Python, docs, configuration and recipes.
 [parallel]
-fmt: _fmt-rust _oxfmt _just-fmt
+fmt: _fmt-rust _fmt-python _oxfmt _just-fmt
 
 # Format first, then apply Rust and web lint fixes.
-fix: fmt (_clippy "--fix" "--allow-dirty" "--allow-staged") (_eslint "--fix") (_stylelint "--fix")
+fix: fmt (_clippy "--fix" "--allow-dirty" "--allow-staged") (_ruff "--fix") (_eslint "--fix") (_stylelint "--fix")
 
 # Check formatting, lints and types.
 [parallel]
-check: (_fmt-rust "--check") (_oxfmt "--check") (_just-fmt "--check") lint typecheck
+check: (_fmt-rust "--check") (_fmt-python "--check") (_oxfmt "--check") (_just-fmt "--check") lint typecheck
 
-# Lint Rust and the page.
+# Lint Rust, Python and the page.
 [parallel]
-lint: _clippy _eslint _stylelint
+lint: _clippy _ruff _eslint _stylelint
 
 # Check the types of the page.
 [working-directory("web")]
@@ -27,16 +27,12 @@ typecheck:
 # Run workspace tests, doctests and web tests.
 test: test-targets test-docs test-web
 
-# Run checks, tests and API docs.
-ci: check test _gen-docs
+# Run checks, tests, API docs and the dependency audit.
+ci: check test _gen-docs _cargo-deny
 
-# Run the command line with the current page, as in `just shuai play V4800`.
-shuai *args: build-web
-    cargo run --quiet --release --bin shuai -- {{ args }}
-
-# Query every run on this computer, as in `just sql "FROM scores"`.
-sql query="FROM scores":
-    uv run --quiet scripts/sql.py {{ quote(query) }}
+# Build the page and play against the default bot.
+prod: build-web
+    cargo shuai play
 
 # Serve the page with hot reload, beside a server on port 8080.
 [parallel]
@@ -69,6 +65,10 @@ _gen-docs:
 _fmt-rust *args:
     cargo fmt --all {{ args }}
 
+_fmt-python *args:
+    uvx ruff@latest format --quiet {{ args }} python
+    uvx ruff@latest format --quiet --config python/pyproject.toml {{ args }} scripts
+
 _oxfmt *args:
     bunx oxfmt@latest {{ args }}
 
@@ -77,6 +77,13 @@ _just-fmt *args:
 
 _clippy *args:
     cargo clippy --quiet --workspace --all-targets {{ args }} -- -D warnings
+
+_ruff *args:
+    uvx ruff@latest check --quiet {{ args }} python
+    uvx ruff@latest check --quiet --config python/pyproject.toml {{ args }} scripts
+
+_cargo-deny:
+    cargo deny --log-level error check
 
 [working-directory("web")]
 _eslint *args:

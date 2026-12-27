@@ -5,6 +5,7 @@ edition.workspace = true
 description = "What the Shuai network sees, how it answers, and a forward pass for the CPU"
 repository.workspace = true
 license.workspace = true
+publish.workspace = true
 keywords = ["bot", "generals", "generals-io", "neural-network"]
 categories = ["games", "science"]
 

@@ -1,4 +1,8 @@
 #![cfg(target_os = "linux")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "Clippy does not see that these helpers are tests"
+)]
 
 use std::fs::{self, File};
 use std::path::Path;

@@ -1,5 +1,10 @@
 //! Repeats games recorded on the live server and compares every update.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "Clippy does not see that these helpers are tests"
+)]
+
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 

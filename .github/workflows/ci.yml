@@ -17,8 +17,6 @@ concurrency:
 # Cargo.lock fails instead of updating. setup-rust-toolchain reads
 # rust-toolchain.toml, caches with rust-cache, and sets
 # CARGO_BUILD_WARNINGS=deny, which fails Clippy and rustdoc on warnings.
-env:
-  CPSAT_CACHE_DIR: ${{ github.workspace }}/.cpsat-cache
 
 jobs:
   format:
@@ -39,6 +37,16 @@ jobs:
         run: bunx oxfmt@latest --check
       - if: ${{ !cancelled() }}
         run: just --fmt --check
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - if: ${{ !cancelled() }}
+        run: just _fmt-python --check
+      - if: ${{ !cancelled() }}
+        run: just _ruff
+      # Without any runs, this still checks that the views load.
+      - if: ${{ !cancelled() }}
+        run: uv run --quiet scripts/sql.py
       - if: ${{ !cancelled() }}
         run: git ls-files '*.md' | xargs lychee --offline --include-fragments --no-progress
 
@@ -48,13 +56,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - uses: actions/cache@v6
-        with:
-          path: .cpsat-cache
-          key: ortools-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo clippy --locked --workspace --all-targets
       - if: ${{ !cancelled() }}
         run: cargo doc --locked --no-deps --workspace
+      - if: ${{ !cancelled() }}
+        uses: EmbarkStudios/cargo-deny-action@v2
 
   test:
     timeout-minutes: 30
@@ -66,10 +72,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - uses: actions/cache@v6
-        with:
-          path: .cpsat-cache
-          key: ortools-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -87,9 +89,9 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - uses: prefix-dev/setup-pixi@v0.11.4
         with:
-          manifest-path: spec/pixi.toml
+          manifest-path: tools/verus/pixi.toml
           locked: true
-      - run: pixi run --locked --manifest-path spec/pixi.toml verus
+      - run: pixi run --locked --manifest-path tools/verus/pixi.toml verus
 
   web:
     timeout-minutes: 15

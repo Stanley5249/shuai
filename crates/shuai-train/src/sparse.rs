@@ -2,7 +2,7 @@
 //!
 //! A board is the numbers that its tokens share, then a word for each other number that is not
 //! zero, with the byte offset in the board above the BF16 bits. Boards lie in chunks that the
-//! worker sends whole. `tt-shuai/src/tt_shuai/sparse.py` describes the same form.
+//! worker sends whole. `python/src/tt_shuai/sparse.py` describes the same form.
 
 use std::cell::RefCell;
 use std::sync::Mutex;

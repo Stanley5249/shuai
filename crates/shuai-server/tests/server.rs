@@ -1,5 +1,10 @@
 //! Clients that play over real sockets.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "Clippy does not see that these helpers are tests"
+)]
+
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};

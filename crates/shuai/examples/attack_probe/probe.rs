@@ -237,7 +237,7 @@ impl Probe {
         let width = map.view().armies.width();
         let height = map.view().armies.height();
         let passable = |tile: usize| {
-            !self.state.cities().contains(&i64::try_from(tile).unwrap())
+            !(self.state.cities().iter()).any(|&city| usize::try_from(city) == Ok(tile))
                 && matches!(
                     map.terrain(tile / width, tile % width),
                     Some(Terrain::Empty | Terrain::Fog)

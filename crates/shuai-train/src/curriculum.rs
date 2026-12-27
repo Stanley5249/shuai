@@ -137,7 +137,7 @@ fn small_map(
         }
         let dist_b = bfs(grid, home_b, &blocked);
 
-        let want_cities = rng.usize(cities_range.clone());
+        let want_cities = rng.usize(cities_range);
         let mut city_tiles = Vec::with_capacity(want_cities);
         if want_cities > 0 {
             let mut candidates: Vec<usize> = (0..tiles)

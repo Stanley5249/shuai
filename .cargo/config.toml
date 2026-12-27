@@ -1,0 +1,2 @@
+[alias]
+shuai = "run --quiet --release --bin shuai --"
