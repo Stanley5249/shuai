@@ -218,7 +218,7 @@ Choose the baseline and the change you want to test before running games. Compar
 
 ```sh
 p="$out/model.safetensors"
-just shuai arena "$p" "raw:$p" --games 20 --replays "$out/dev"
+just shuai arena "planned:$p" "$p" --games 20 --replays "$out/dev"
 ```
 
 The arena starts at seed 0 and swaps seats after each game. Use an even count. `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
@@ -227,10 +227,10 @@ For a change to the standard fighter, freeze the previous fighter and aim for 55
 
 If all games hit the turn limit, report the lack of decisive results. Check whether training ever sees a terminal reward before scaling up. If a change helps only against one opponent, keep the baseline and test the hypothesis on other development opponents. A policy can adapt to moves observed in the current game. Stop if the change depends on the opponent name, a known replay or a test seed.
 
-- `raw:` picks the highest policy probability.
+- An unprefixed path, or `raw:`, picks the highest policy probability. It is the default because the other policies hold back a strong network. On 2026-12-27, V4800 alone beat itself with `standard:` by 187-13 and with `planned:` by 111-89, on 100 map pairs each.
 - `planned:` adds the opening planner and tactical checks to `raw:`.
 - `planned[views=24]:<weights>` averages the policy over turned and shifted views of the map.
-- An unprefixed path, or `standard:`, uses the existing opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
+- `standard:` uses the planned opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 - `standard[growth=1.6,watch=14]:<weights>` plays the strategy in another `Style`.
 - `rollout[games=64,depth=16]:<weights>` starts `shuai-train serve` with these settings and asks it for each move. `served:<address>` asks one that already runs.
 - `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms. Give it weights without dynamics.

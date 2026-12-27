@@ -51,7 +51,7 @@ def main():
     parser.add_argument("--pairs", type=int, default=10)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument(
-        "--policy", default="standard", help="Candidate policy, e.g. rollout[games=64]"
+        "--policy", default="raw", help="Candidate policy, e.g. rollout[games=64]"
     )
     parser.add_argument(
         "--prior",
@@ -95,11 +95,7 @@ def main():
     (args.output / "run.json").write_text(
         json.dumps(config, indent=2) + "\n", newline="\n"
     )
-    first = (
-        str(args.candidate)
-        if args.policy == "standard"
-        else f"{args.policy}:{args.candidate}"
-    )
+    first = f"{args.policy}:{args.candidate}"
     total = Counter()
     mature = Counter()
     for label, opponent in schedule.items():
@@ -110,7 +106,7 @@ def main():
                     args.shuai,
                     "arena",
                     first,
-                    opponent,
+                    f"standard:{opponent}",
                     "--games",
                     str(2 * args.pairs),
                     "--seed",

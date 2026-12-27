@@ -29,9 +29,9 @@ Every command takes the same `<bot>`: a weights file, or a policy and its option
 
 | Bot | How it plays |
 | --- | --- |
-| `a.safetensors` | The full bot: planned opening, tactical checks and strategy |
-| `planned:a.safetensors` | The network with the opening and tactical checks |
-| `raw:a.safetensors` | Only the most likely move of the network |
+| `a.safetensors` | The most likely move of the network. The same as `raw:` |
+| `planned:a.safetensors` | The network with a planned opening and tactical checks |
+| `standard:a.safetensors` | Adds a hand-written strategy, which only helps weaker networks |
 | `rollout[games=64]:a.safetensors` | Plays likely moves forward on a Tenstorrent card before it decides |
 
 The page also lists the games in `replays/` and opens `.gior` files and replay IDs from generals.io. `--device tt` moves the network to one Wormhole chip.
@@ -80,7 +80,7 @@ Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [T
 ```sh
 out=$(mktemp -d)
 cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
-just shuai arena "$out/model.safetensors" "raw:$out/model.safetensors" --games 20
+just shuai arena "planned:$out/model.safetensors" "$out/model.safetensors" --games 20
 ```
 
 See [continuing training](docs/evaluation.md#continuing-training) before reusing a checkpoint.

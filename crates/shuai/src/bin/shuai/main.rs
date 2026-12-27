@@ -28,8 +28,8 @@ const DEFAULT_PORT: u16 = 8080;
 /// Play, watch and compare generals.io bots.
 ///
 /// A <BOT> is `policy[key=value,...]:weights`, such as `networks/a.safetensors`,
-/// `raw:a.safetensors` or `rollout[games=64,depth=16]:a.safetensors`. The policies are standard
-/// (the default), planned, raw, rollout and served.
+/// `planned:a.safetensors` or `rollout[games=64,depth=16]:a.safetensors`. The policies are raw
+/// (the default), planned, standard, rollout and served.
 #[derive(Debug, Parser)]
 #[command(version)]
 struct Cli {

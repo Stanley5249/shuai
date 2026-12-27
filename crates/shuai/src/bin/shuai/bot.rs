@@ -95,7 +95,7 @@ impl FromStr for Spec {
             let names = Policy::ALL.map(Policy::name).join(", ");
             return Err(format!("the policies are {names}"));
         }
-        spec(Policy::Standard, "", text)
+        spec(Policy::Raw, "", text)
     }
 }
 
@@ -124,7 +124,7 @@ impl Spec {
             None => "shuai".into(),
         };
         match self.policy {
-            Policy::Standard => name.into_owned(),
+            Policy::Raw => name.into_owned(),
             Policy::Served => format!("{name} rollout"),
             policy => format!("{name} {}", policy.name()),
         }
@@ -395,24 +395,24 @@ mod tests {
         for (text, policy, options, source, username) in [
             (
                 "a/v1.safetensors",
-                Policy::Standard,
+                Policy::Raw,
                 "",
                 "a/v1.safetensors",
                 "v1",
             ),
             (
                 r"S:\v1.safetensors",
-                Policy::Standard,
+                Policy::Raw,
                 "",
                 r"S:\v1.safetensors",
                 "",
             ),
             (
-                "raw:v1.safetensors",
-                Policy::Raw,
+                "standard:v1.safetensors",
+                Policy::Standard,
                 "",
                 "v1.safetensors",
-                "v1 raw",
+                "v1 standard",
             ),
             (
                 "rollout[games=64,depth=16]:v1",
