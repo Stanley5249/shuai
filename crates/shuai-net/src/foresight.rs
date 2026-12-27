@@ -106,7 +106,7 @@ const OTHER_PASSING: usize = ARMY + CELLS;
 const NOW: usize = OTHER_PASSING + 1;
 const _: () = assert!(NOW + RESOURCES <= FORESIGHT);
 
-/// What an imagining network says about a latent position beside its [`Answer`].
+/// What an imagining network says about a latent position beside its [`Answer`](crate::Answer).
 #[derive(Debug, Clone, Copy)]
 pub struct Foresight<'a>(&'a [f32]);
 
