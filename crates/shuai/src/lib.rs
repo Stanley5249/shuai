@@ -20,5 +20,5 @@ pub mod prelude {
         LifecycleError, MatchContext, MatchError, QueueMode, Session, SessionConnectionError,
         SurrenderOnce, cancel_on_ctrl_c, next_event,
     };
-    pub use crate::whole_match::play_whole_match;
+    pub use crate::whole_match::{Ending, play_whole_match};
 }

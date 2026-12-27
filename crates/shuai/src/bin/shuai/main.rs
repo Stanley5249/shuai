@@ -3,19 +3,22 @@
 //! A bot is a client of a server, whether that runs here or at generals.io. Only the arena
 //! plays without one.
 
+mod account;
 mod arena;
 mod bot;
 mod device;
 mod duel;
 mod join;
+mod runs;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
-use miette::{IntoDiagnostic, Result, WrapErr};
+use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
 use shuai_server::{Config, Server, Timing};
+use shuai_store::{Setting, Store};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
@@ -27,9 +30,10 @@ const DEFAULT_PORT: u16 = 8080;
 
 /// Play, watch and compare generals.io bots.
 ///
-/// A <BOT> is `policy[key=value,...]:weights`, such as `networks/a.safetensors`,
-/// `planned:a.safetensors` or `rollout[games=64,depth=16]:a.safetensors`. The policies are raw
-/// (the default), planned, standard, rollout and served.
+/// A <BOT> is `policy[key=value,...]:weights`, such as `V4800`, `planned:V4800` or
+/// `rollout[games=64,depth=16]:other/model.safetensors`. A bare name is a file in the `networks`
+/// folder of `shuai directory`. The policies are raw (the default), planned, standard, rollout
+/// and served.
 #[derive(Debug, Parser)]
 #[command(version)]
 struct Cli {
@@ -45,12 +49,23 @@ enum Command {
     Join(JoinArgs),
     /// Run the local server and its page.
     Serve(ServeArgs),
-    /// Compare two bots on paired maps at full speed, without a server.
+    /// Compare a bot with others on paired maps at full speed, without a server.
     Arena(arena::Args),
     /// Play formal games between separate processes, and audit them.
     Duel(duel::Args),
     /// Audit a formal run again.
     Audit { folder: PathBuf },
+    /// Manage the generals.io accounts of the bots.
+    #[command(subcommand)]
+    Account(account::Command),
+    /// Show the defaults, or change one: the account, bot or room.
+    Config {
+        setting: Option<Setting>,
+        #[arg(requires = "setting")]
+        value: Option<String>,
+    },
+    /// Print the folder of the accounts, networks, runs and replays.
+    Directory,
 }
 
 #[derive(Debug, clap::Args)]
@@ -64,11 +79,10 @@ struct ServeArgs {
 
 #[derive(Debug, clap::Args)]
 struct PlayArgs {
-    /// One bot to play against, or more to watch.
-    #[arg(required = true)]
+    /// One bot to play against, or more to watch. Without any, the default bot plays.
     bots: Vec<Spec>,
-    #[arg(long, default_value = DEFAULT_ROOM)]
-    room: String,
+    #[arg(long)]
+    room: Option<String>,
     #[arg(long, value_enum, default_value_t = Device::Cpu)]
     device: Device,
     #[command(flatten)]
@@ -77,11 +91,15 @@ struct PlayArgs {
 
 #[derive(Debug, clap::Args)]
 struct JoinArgs {
-    bot: Spec,
-    /// Where to play: local, generals or the URL of a server. The user ID for
-    /// generals.io comes from `GENERALS_IO_USER_ID`.
+    /// Without one, the default bot plays.
+    bot: Option<Spec>,
+    /// Where to play: local, generals or the URL of a server.
     #[arg(long, default_value = "local")]
     at: At,
+    /// The account at generals.io, instead of the default one or the user ID in
+    /// `GENERALS_IO_USER_ID`.
+    #[arg(long)]
+    account: Option<String>,
     /// The room to stay in. Without it, each match at generals.io gets a new room.
     #[arg(long)]
     room: Option<String>,
@@ -103,17 +121,23 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Arena(args) => arena::run(&args),
         Command::Audit { folder } => duel::audit(&folder),
+        Command::Directory => {
+            println!("{}", shuai_store::directory()?.display());
+            Ok(())
+        }
         command => tokio::runtime::Runtime::new()
             .into_diagnostic()?
             .block_on(online(command)),
     }
 }
 
-/// Runs the commands that need a server.
+/// Runs the commands that wait for a server or the store.
 async fn online(command: Command) -> Result<()> {
     let shutdown = CancellationToken::new();
     match command {
         Command::Duel(args) => return duel::run(args).await,
+        Command::Account(command) => return account::run(command).await,
+        Command::Config { setting, value } => return config(setting, value).await,
         Command::Serve(args) => {
             let server = bind(&args).await.into_diagnostic();
             let server = server.wrap_err_with(|| format!("port {} is in use", args.port))?;
@@ -125,19 +149,63 @@ async fn online(command: Command) -> Result<()> {
         }
         Command::Join(args) => {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
-            let entry = Entry::new(args.at, args.room, args.matches);
-            join::run(&[args.bot], &entry, args.device, &shutdown).await?;
+            let user_id = join::user_id(&args.at, args.account.as_deref()).await?;
+            let bot = match args.bot {
+                Some(bot) => bot,
+                None => default_bot().await?,
+            };
+            let entry = Entry::new(args.at, args.room, args.matches, user_id);
+            join::run(&[bot], &entry, args.device, &shutdown).await?;
         }
         Command::Play(args) => {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
             play(args, &shutdown).await?;
         }
-        Command::Arena(_) | Command::Audit { .. } => unreachable!("they run without a server"),
+        Command::Arena(_) | Command::Audit { .. } | Command::Directory => {
+            unreachable!("they wait for nothing")
+        }
     }
     Ok(())
 }
 
+/// Shows every setting, or changes one.
+async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
+    let store = Store::open().await?;
+    if let (Some(setting), Some(value)) = (setting, value) {
+        if setting == Setting::Bot {
+            let bot: Spec = value.parse().map_err(|error| miette!("{error}"))?;
+            runs::inputs(&[bot])?;
+        }
+        return store.set(setting, &value).await;
+    }
+    let settings = store.contents().await?.settings;
+    for known in Setting::ALL {
+        if setting.is_none_or(|setting| setting == known) {
+            let value = settings.get(&known).map_or("(not set)", String::as_str);
+            println!("{}: {value}", known.name());
+        }
+    }
+    Ok(())
+}
+
+async fn default_bot() -> Result<Spec> {
+    (Store::open().await?.setting(Setting::Bot).await?)
+        .ok_or_else(|| miette!("name a bot, or choose a default with `shuai config bot <bot>`"))?
+        .parse()
+        .map_err(|error| miette!("{error}"))
+}
+
 async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
+    let bots = if args.bots.is_empty() {
+        vec![default_bot().await?]
+    } else {
+        args.bots
+    };
+    let room = match args.room {
+        Some(room) => room,
+        None => (Store::open().await?.setting(Setting::Room).await?)
+            .unwrap_or_else(|| DEFAULT_ROOM.to_owned()),
+    };
     let mut url = format!("http://127.0.0.1:{}", args.server.port);
     match bind(&args.server).await {
         Ok(server) => {
@@ -149,14 +217,15 @@ async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
         }
         Err(error) => return Err(error).into_diagnostic(),
     }
-    let watches = if args.bots.len() > 1 { "?watch" } else { "" };
-    let page = format!("{url}/games/{}{watches}", args.room);
+    let watches = if bots.len() > 1 { "?watch" } else { "" };
+    let page = format!("{url}/games/{room}{watches}");
     let entry = Entry::new(
         At::Local(url.parse().into_diagnostic()?),
-        Some(args.room),
+        Some(room),
+        None,
         None,
     );
-    let joining = join::run(&args.bots, &entry, args.device, shutdown);
+    let joining = join::run(&bots, &entry, args.device, shutdown);
     println!("Open {page}");
     open_page(&page);
     joining.await
@@ -169,18 +238,13 @@ async fn bind(args: &ServeArgs) -> std::io::Result<Server> {
         tracing::warn!("the page is not built yet. Run `just build-web`");
     }
     let config = Config {
-        replays: replays(),
+        replays: runs::replays().map_err(std::io::Error::other)?,
         site,
         seed: args.seed,
         timing: Timing::default(),
         duel: None,
     };
     Server::bind(args.port, config).await
-}
-
-/// Returns the folder of the replays that the page lists.
-fn replays() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../replays")
 }
 
 /// Opens the browser if there is a screen. The address is on the terminal in any case.

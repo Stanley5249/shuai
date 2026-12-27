@@ -14,6 +14,7 @@ shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
 shuai-net = { path = "./crates/shuai-net", version = "0.1.0" }
 shuai-server = { path = "./crates/shuai-server", version = "0.1.0" }
 shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
+shuai-store = { path = "./crates/shuai-store", version = "0.1.0" }
 
 # Socket.IO client, from Git until sioc 0.6 is on crates.io
 sioc = { git = "https://github.com/Stanley5249/sioc-rs", branch = "refactor/verus" }
@@ -38,6 +39,7 @@ axum = { version = "0.8", default-features = false, features = [
   "tokio",
   "ws",
 ] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
@@ -70,7 +72,7 @@ rayon = "1"
 safetensors = "0.8"
 tempfile = "3"
 
-# Live test accounts
+# Accounts and settings
 directories = "6"
 getrandom = "0.4"
 turso = { version = "0.8", default-features = false }

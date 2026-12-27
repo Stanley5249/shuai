@@ -19,6 +19,7 @@ path = "examples/live_match/main.rs"
 test = true
 
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 fastrand.workspace = true
 futures-util.workspace = true
@@ -32,6 +33,7 @@ shuai-client.workspace = true
 shuai-net.workspace = true
 shuai-server.workspace = true
 shuai-sim.workspace = true
+shuai-store.workspace = true
 sioc.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process"] }
@@ -41,10 +43,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
 
 [dev-dependencies]
-directories.workspace = true
-getrandom.workspace = true
 tokio-tungstenite.workspace = true
-turso.workspace = true
 
 [lints]
 workspace = true

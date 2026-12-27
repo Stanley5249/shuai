@@ -60,8 +60,8 @@ pub struct Spec {
     pub policy: Policy,
     /// `key=value`, separated by commas.
     options: String,
-    /// The file of the weights, or the address of a server.
-    pub source: String,
+    /// The file or the name of the weights, or the address of a server.
+    source: String,
 }
 
 impl FromStr for Spec {
@@ -110,19 +110,25 @@ impl fmt::Display for Spec {
 }
 
 impl Spec {
-    /// Returns the weights, unless another process holds them.
-    pub fn weights(&self) -> Option<&Path> {
-        (self.policy != Policy::Served).then(|| Path::new(&self.source))
+    /// Returns the file of the weights, unless another process holds them. A bare name such as
+    /// `V4800` is a file in the `networks` folder that every checkout shares.
+    pub fn weights(&self) -> Result<Option<PathBuf>> {
+        let path = Path::new(&self.source);
+        if self.policy == Policy::Served {
+            return Ok(None);
+        }
+        if path.components().count() > 1 || path.extension().is_some() {
+            return Ok(Some(path.to_owned()));
+        }
+        let networks = shuai_store::directory()?.join("networks");
+        Ok(Some(networks.join(path).with_extension("safetensors")))
     }
 
     /// Returns a short name for the other players.
     pub fn username(&self) -> String {
-        let name = match self.weights() {
-            Some(path) => path
-                .file_stem()
-                .map_or("shuai".into(), |stem| stem.to_string_lossy()),
-            None => "shuai".into(),
-        };
+        let name = (Path::new(&self.source).file_stem())
+            .filter(|_| self.policy != Policy::Served)
+            .map_or("shuai".into(), |stem| stem.to_string_lossy());
         match self.policy {
             Policy::Raw => name.into_owned(),
             Policy::Served => format!("{name} rollout"),
@@ -192,29 +198,30 @@ impl Player {
         for spec in specs {
             let is_network = !matches!(spec.policy, Policy::Rollout | Policy::Served);
             styles.push(is_network.then(|| spec.style()).transpose()?);
-            let Some(path) = spec.weights() else {
+            let Some(path) = spec.weights()? else {
                 println!("{spec}");
                 continue;
             };
-            let file = std::fs::read(path)
+            let file = std::fs::read(&path)
                 .into_diagnostic()
                 .wrap_err_with(|| format!("cannot read the weights in {}", path.display()))?;
             let hash = format!("{:x}", Sha256::digest(&file));
             let place = if is_network { device.name() } else { "tt" };
             println!("{spec} (sha256 {}, on {place})", &hash[..12]);
-            if is_network && models.iter().all(|(known, _)| known != path) {
+            if is_network && models.iter().all(|(known, _)| *known != path) {
                 let network = Network::decode(&file)
                     .into_diagnostic()
                     .wrap_err_with(|| format!("{} does not fit this program", path.display()))?;
-                models.push((path.to_owned(), Arc::new(network)));
+                models.push((path, Arc::new(network)));
             }
         }
         let evaluators = device::open(device, &models, games)?;
         (specs.iter().zip(styles))
             .map(|(spec, style)| {
                 let source = if let Some((style, config)) = style {
+                    let weights = spec.weights()?;
                     let model = (models.iter())
-                        .position(|(path, _)| Some(path.as_path()) == spec.weights())
+                        .position(|(path, _)| Some(path) == weights.as_ref())
                         .expect("every network was loaded");
                     Source::Network {
                         network: Arc::clone(&models[model].1),
@@ -341,8 +348,11 @@ impl Process {
         let program = std::env::current_exe()
             .into_diagnostic()?
             .with_file_name(format!("shuai-train{}", std::env::consts::EXE_SUFFIX));
+        let weights = spec.weights()?.expect("the served policy starts nothing");
         let mut child = Command::new(&program)
-            .args(["serve", &spec.source, "127.0.0.1:0", &spec.options])
+            .arg("serve")
+            .arg(weights)
+            .args(["127.0.0.1:0", &spec.options])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()

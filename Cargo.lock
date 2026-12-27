@@ -2939,11 +2939,10 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "shuai"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
- "directories",
  "fastrand",
  "futures-util",
- "getrandom 0.4.4",
  "libc",
  "memmap2",
  "miette",
@@ -2954,6 +2953,7 @@ dependencies = [
  "shuai-net",
  "shuai-server",
  "shuai-sim",
+ "shuai-store",
  "sioc",
  "thiserror",
  "tokio",
@@ -2961,7 +2961,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "turso",
  "url",
 ]
 
@@ -3024,6 +3023,20 @@ dependencies = [
  "sha2",
  "thiserror",
  "vstd",
+]
+
+[[package]]
+name = "shuai-store"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "getrandom 0.4.4",
+ "miette",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "turso",
 ]
 
 [[package]]

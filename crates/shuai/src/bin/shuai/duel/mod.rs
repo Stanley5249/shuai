@@ -2,8 +2,8 @@
 
 mod audit;
 
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::str::FromStr;
@@ -11,17 +11,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use shuai_server::{Config, Duel, Outcome, Server, Timing};
+use shuai_server::{Config, Duel, Server, Timing};
 use shuai_sim::ladder::{self, Sample};
 use shuai_sim::prelude::{Setup, random_map};
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 
 use crate::bot::Spec;
 use crate::device::Device;
+use crate::runs::{self, Game, Input, Kind, Outcome, Run, Schedule};
 
 const MAX_TURNS: u32 = 2000;
 /// How long the processes may take to start, on top of the longest game.
@@ -34,8 +33,6 @@ pub struct Args {
     /// A bot, or `program:<path>` for another client. The results are from its perspective.
     first: Contender,
     second: Contender,
-    /// A new folder for the run.
-    folder: PathBuf,
     /// The seed of the first map, from 2^31.
     #[arg(long, value_parser = clap::value_parser!(u32).range(i64::from(FIRST_SEED)..))]
     seed: u32,
@@ -70,19 +67,32 @@ impl FromStr for Contender {
     }
 }
 
+impl fmt::Display for Contender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Program(path) => write!(f, "program:{}", path.display()),
+            Self::Bot(spec) => spec.fmt(f),
+        }
+    }
+}
+
 impl Contender {
-    /// Returns the files whose change would make the run invalid.
-    fn files(&self) -> Result<Vec<PathBuf>> {
-        Ok(match self {
-            Self::Program(path) => vec![path.clone()],
-            Self::Bot(spec) => {
-                let program = std::env::current_exe().into_diagnostic()?;
-                [Some(program), spec.weights().map(Path::to_owned)]
-                    .into_iter()
-                    .flatten()
-                    .collect()
-            }
-        })
+    /// Hashes the files whose change would make the run invalid.
+    fn files(&self) -> Result<Vec<Input>> {
+        match self {
+            Self::Program(path) => runs::hash([path.clone()]),
+            Self::Bot(spec) => runs::inputs(std::slice::from_ref(spec)),
+        }
+    }
+
+    /// Returns a short name for the folder of the run.
+    fn name(&self) -> String {
+        match self {
+            Self::Program(path) => (path.file_stem().unwrap_or_default())
+                .to_string_lossy()
+                .into_owned(),
+            Self::Bot(spec) => spec.username(),
+        }
     }
 
     /// Starts a new process that joins the room.
@@ -108,49 +118,14 @@ impl Contender {
             .kill_on_drop(true)
             .spawn()
             .into_diagnostic()
-            .wrap_err_with(|| format!("cannot start {self:?}"))
+            .wrap_err_with(|| format!("cannot start {self}"))
     }
 }
 
-/// What a run was, in `run.json`.
-#[derive(Debug, Serialize, Deserialize)]
-struct Run {
-    contenders: [String; 2],
-    /// The SHA-256 of each file that the run used.
-    files: Vec<(PathBuf, String)>,
-    device: String,
-    seed: u32,
-    pairs: u32,
-    /// The SHA-256 of the pool.
-    pool: Option<String>,
-}
-
-/// One line of `games.jsonl`.
-#[derive(Debug, Serialize, Deserialize)]
-struct Record {
-    seed: u32,
-    /// Where the first contender sat.
-    seat: usize,
-    replay: String,
-    turns: u32,
-    winner: Option<usize>,
-    /// `win`, `loss` or `draw` for the first contender, or `invalid`.
-    outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-}
-
-fn hash(contenders: &[Contender; 2]) -> Result<Vec<(PathBuf, String)>> {
-    let mut hashes = Vec::new();
-    for contender in contenders {
-        for path in contender.files()? {
-            let file = fs::read(&path)
-                .into_diagnostic()
-                .wrap_err_with(|| format!("cannot read {}", path.display()))?;
-            hashes.push((path, format!("{:x}", Sha256::digest(file))));
-        }
-    }
-    Ok(hashes)
+fn hash([first, second]: &[Contender; 2]) -> Result<Vec<Input>> {
+    let mut files = first.files()?;
+    files.extend(second.files()?);
+    Ok(files)
 }
 
 /// Checks a finished run again and prints its score.
@@ -164,35 +139,34 @@ pub async fn run(args: Args) -> Result<()> {
         return Err(miette!("the seeds of all pairs must stay below 2^32"));
     }
     let contenders = [args.first, args.second];
-    let files = hash(&contenders)?;
-    fs::create_dir(&args.folder)
-        .into_diagnostic()
-        .wrap_err("a run needs a new folder")?;
-    let sample = (args.pool.as_ref())
-        .map(|pool| -> Result<Sample> {
-            let pool = fs::read(pool).into_diagnostic()?;
-            fs::write(args.folder.join("pool.json"), &pool).into_diagnostic()?;
-            let sample = ladder::sample(&pool, args.seed, args.pairs as usize)
-                .map_err(|error| miette!("the pool cannot be used: {error}"))?;
-            write_json(&args.folder.join("sample.json"), &sample)?;
-            Ok(sample)
-        })
+    let pool = (args.pool.as_ref())
+        .map(|path| fs::read(path).into_diagnostic())
         .transpose()?;
+    let sample = (pool.as_ref())
+        .map(|pool| ladder::sample(pool, args.seed, args.pairs as usize))
+        .transpose()
+        .map_err(|error| miette!("the pool cannot be used: {error}"))?;
     if sample.is_none() {
         eprintln!("Generated maps are for development only.");
     }
-    let run = Run {
-        contenders: [0, 1].map(|side| format!("{:?}", contenders[side])),
+    let files = hash(&contenders)?;
+    let run = Run::create(
+        Kind::Duel,
+        &format!("duel-{}-{}", contenders[0].name(), contenders[1].name()),
+        contenders.iter().map(ToString::to_string).collect(),
         files,
-        device: args.device.name().to_owned(),
-        seed: args.seed,
-        pairs: args.pairs,
-        pool: sample.as_ref().map(|sample| sample.sha256.clone()),
-    };
-    write_json(&args.folder.join("run.json"), &run)?;
-    let log = args.folder.join("games.jsonl");
-    let log = (OpenOptions::new().create_new(true).append(true).open(log)).into_diagnostic()?;
-    let log = Arc::new(Mutex::new(log));
+        Schedule {
+            device: Some(args.device.name().to_owned()),
+            seed: Some(args.seed.into()),
+            games: Some(2 * u64::from(args.pairs)),
+            pool: sample.as_ref().map(|sample: &Sample| sample.sha256.clone()),
+        },
+    )?;
+    if let (Some(pool), Some(sample)) = (pool, &sample) {
+        fs::write(run.folder.join("pool.json"), pool).into_diagnostic()?;
+        run.write("sample.json", sample)?;
+    }
+    let run = Arc::new(run);
 
     let jobs = Arc::new(Semaphore::new(args.jobs.max(1)));
     let mut games = JoinSet::new();
@@ -203,69 +177,73 @@ pub async fn run(args: Args) -> Result<()> {
             None => random_map(&[1, 2], seed.into()),
         };
         for seat in [0, 1] {
-            let (jobs, log) = (Arc::clone(&jobs), Arc::clone(&log));
-            let (setup, folder) = (setup.clone(), args.folder.clone());
+            let (jobs, run) = (Arc::clone(&jobs), Arc::clone(&run));
+            let setup = setup.clone();
             let contenders = contenders.clone();
             games.spawn(async move {
                 let _job = jobs.acquire_owned().await.into_diagnostic()?;
-                let played = play(contenders, seat, setup, folder, args.device).await;
-                let line = serde_json::to_string(&record(seed, seat, played)).into_diagnostic()?;
-                println!("{line}");
-                writeln!(log.lock().await, "{line}").into_diagnostic()
+                let played = play(&contenders, seat, setup, &run.folder, args.device).await;
+                let game = record(&contenders[1], seed, seat, played);
+                println!(
+                    "seed {seed}, seat {seat}: {:?} {}",
+                    game.outcome,
+                    game.error.as_deref().unwrap_or("")
+                );
+                run.add_game(&game)
             });
         }
     }
     while let Some(game) = games.join_next().await {
         game.into_diagnostic()??;
     }
-    if hash(&contenders)? != run.files {
+    let (info, _) = runs::read(&run.folder)?;
+    if hash(&contenders)? != info.files {
         return Err(miette!("a program or its weights changed during the run"));
     }
-    audit(&args.folder)
+    audit(&run.folder)
 }
 
-fn record(seed: u32, seat: usize, played: Result<Outcome>) -> Record {
-    let played = played.and_then(|outcome| {
-        if outcome.attacks.contains(&0) {
-            return Err(miette!("a player never moved in {}", outcome.replay));
-        }
-        Ok(outcome)
-    });
+fn record(
+    opponent: &Contender,
+    seed: u32,
+    seat: usize,
+    played: Result<shuai_server::Outcome>,
+) -> Game {
+    let mut game = Game {
+        opponent: opponent.to_string(),
+        seed: Some(seed.into()),
+        seat: Some(seat),
+        outcome: Outcome::Invalid,
+        turns: None,
+        replay: None,
+        error: None,
+    };
     match played {
-        Ok(outcome) => Record {
-            seed,
-            seat,
-            outcome: match outcome.winner {
-                Some(winner) if winner == seat => "win",
-                Some(_) => "loss",
-                None => "draw",
-            }
-            .to_owned(),
-            replay: outcome.replay,
-            turns: outcome.turns,
-            winner: outcome.winner,
-            error: None,
-        },
-        Err(error) => Record {
-            seed,
-            seat,
-            replay: String::new(),
-            turns: 0,
-            winner: None,
-            outcome: "invalid".to_owned(),
-            error: Some(error.to_string()),
-        },
+        Ok(played) if played.attacks.contains(&0) => {
+            game.error = Some(format!("a player never moved in {}", played.replay));
+        }
+        Ok(played) => {
+            game.outcome = match played.winner {
+                Some(winner) if winner == seat => Outcome::Win,
+                Some(_) => Outcome::Loss,
+                None => Outcome::Draw,
+            };
+            game.turns = Some(played.turns);
+            game.replay = Some(played.replay);
+        }
+        Err(error) => game.error = Some(error.to_string()),
     }
+    game
 }
 
 /// Plays one game with new processes on its own server.
 async fn play(
-    contenders: [Contender; 2],
+    contenders: &[Contender; 2],
     seat: usize,
     setup: Setup,
-    folder: PathBuf,
+    folder: &Path,
     device: Device,
-) -> Result<Outcome> {
+) -> Result<shuai_server::Outcome> {
     let timing = Timing::default();
     let limit = START_TIMEOUT + timing.pre_game + timing.turn * MAX_TURNS;
     let room = secret();
@@ -279,8 +257,8 @@ async fn play(
         result,
     };
     let config = Config {
-        site: folder.clone(),
-        replays: folder,
+        site: folder.to_owned(),
+        replays: folder.join("replays"),
         seed: None,
         timing,
         duel: Some(duel),
@@ -317,11 +295,6 @@ async fn play(
 /// Returns an ID that nobody else can guess.
 fn secret() -> String {
     format!("{:032x}", fastrand::u128(..))
-}
-
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let file = File::create_new(path).into_diagnostic()?;
-    serde_json::to_writer(file, value).into_diagnostic()
 }
 
 /// A process with everything it started. Some bots leave workers behind.

@@ -1,7 +1,7 @@
 //! Plays one room of matches on the production server, between the real bot and an idle
 //! opponent, and prints the replay URLs.
 //!
-//! It uses the first two registered accounts in `accounts.db`. Their IDs are never printed.
+//! It uses the first two registered accounts of `shuai account`. Their IDs are never printed.
 //!
 //! The bots rejoin one room between matches, unless `--new-room` gives each match its
 //! own.
@@ -10,12 +10,6 @@
 //! RUST_LOG=shuai=info cargo run --example live_match -- [matches] [--new-room]
 //! ```
 
-#[path = "../support/accounts.rs"]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "this example only reads the accounts")
-)]
-mod accounts;
 mod room;
 #[cfg(test)]
 #[path = "../../src/test_support.rs"]
@@ -30,6 +24,7 @@ use std::time::Duration;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
+use shuai_store::Store;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 use url::Url;
@@ -59,9 +54,9 @@ async fn main() -> Result<()> {
         .into_diagnostic()
         .wrap_err("the match count must be a positive number")?;
     let endpoint = Url::parse(ENDPOINT).into_diagnostic()?;
-    let mut user_ids = accounts::registered_user_ids().await?.into_iter();
+    let mut user_ids = Store::open().await?.user_ids().await?.into_iter();
     let (Some(first), Some(second)) = (user_ids.next(), user_ids.next()) else {
-        return Err(miette!("accounts.db needs two registered accounts"));
+        return Err(miette!("this needs two registered accounts"));
     };
     let bot = Account {
         endpoint: endpoint.clone(),

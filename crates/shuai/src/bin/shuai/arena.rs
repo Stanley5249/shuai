@@ -1,17 +1,16 @@
 //! Paired games between two bots at full speed, without a server.
 
-use std::fs::{self, File};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
-use miette::{IntoDiagnostic, Result, WrapErr, miette};
+use miette::{IntoDiagnostic, Result, miette};
 use shuai_sim::prelude::{Attack, Bot, Game, Replay, Terrain, View, random_map};
 
+use crate::DEFAULT_PORT;
 use crate::bot::{Player, Policy, Spec};
 use crate::device::Device;
-use crate::{DEFAULT_PORT, replays};
+use crate::runs::{self, Kind, Metric, Run, Schedule};
 
 const MAX_TURNS: u32 = 2000;
 /// How many lost or drawn games to keep for the page.
@@ -21,8 +20,9 @@ const LISTED: usize = 10;
 pub struct Args {
     /// The bot whose wins count.
     first: Spec,
-    second: Spec,
-    /// How many games to play. Both bots play each map from both sides.
+    #[arg(required = true)]
+    opponents: Vec<Spec>,
+    /// How many games to play against each opponent. Both bots play each map from both sides.
     #[arg(long, default_value_t = 200)]
     games: u64,
     /// The seed of the first map.
@@ -33,15 +33,9 @@ pub struct Args {
     /// How many games to play at the same time.
     #[arg(long)]
     threads: Option<usize>,
-    /// A new CSV file with a row for each game.
+    /// Also keep the replay of every game in the folder of the run.
     #[arg(long)]
-    results: Option<PathBuf>,
-    /// A folder for the replay of every game, instead of the first losses in `replays`.
-    #[arg(long)]
-    replays: Option<PathBuf>,
-    /// Keep no replays.
-    #[arg(long, conflicts_with = "replays")]
-    no_replays: bool,
+    all_replays: bool,
 }
 
 /// One finished game.
@@ -67,7 +61,8 @@ struct Side {
 
 pub fn run(args: &Args) -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let specs = [args.first.clone(), args.second.clone()];
+    let mut specs = vec![args.first.clone()];
+    specs.extend(args.opponents.iter().cloned());
     let asks_card = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
     let threads = args.threads.unwrap_or(match args.device {
         // Each decision fills a batch of the card by itself.
@@ -78,19 +73,43 @@ pub fn run(args: &Args) -> Result<()> {
     let threads = threads
         .min(usize::try_from(args.games).unwrap_or(usize::MAX))
         .max(1);
-    let mut results = (args.results.as_ref())
-        .map(|path| File::create_new(path).into_diagnostic())
-        .transpose()
-        .wrap_err("the results need a new file")?;
     let players = Player::load(&specs, args.device, threads)?;
+    let names: Vec<_> = specs.iter().map(Spec::username).collect();
+    let run = Run::create(
+        Kind::Arena,
+        &format!("arena-{}", names.join("-")),
+        specs.iter().map(ToString::to_string).collect(),
+        runs::inputs(&specs)?,
+        Schedule {
+            device: Some(args.device.name().to_owned()),
+            seed: Some(args.seed),
+            games: Some(args.games),
+            pool: None,
+        },
+    )?;
+    for opponent in 1..specs.len() {
+        let contenders = [&players[0], &players[opponent]];
+        let clock = Instant::now();
+        let mut outcomes = compete(args, contenders, threads)?;
+        let seconds = clock.elapsed().as_secs_f64();
+        outcomes.sort_unstable_by_key(|outcome| outcome.number);
+        report(&run, args, contenders, &mut outcomes)?;
+        println!(
+            "{} games in {seconds:.1} s with {threads} at a time",
+            args.games
+        );
+    }
+    Ok(())
+}
 
-    let clock = Instant::now();
+/// Plays every game against one opponent.
+fn compete(args: &Args, contenders: [&Player; 2], threads: usize) -> Result<Vec<Outcome>> {
     let next = AtomicU64::new(0);
-    let mut outcomes = std::thread::scope(|scope| -> Result<Vec<Outcome>> {
+    std::thread::scope(|scope| {
         let play_some = || {
             std::iter::from_fn(|| {
                 let number = next.fetch_add(1, Ordering::Relaxed);
-                (number < args.games).then(|| play(&players, args.seed, number))
+                (number < args.games).then(|| play(contenders, args.seed, number))
             })
             .collect::<Result<Vec<_>>>()
         };
@@ -101,70 +120,84 @@ pub fn run(args: &Args) -> Result<()> {
             outcomes.extend(played?);
         }
         Ok(outcomes)
-    })?;
-    let seconds = clock.elapsed().as_secs_f64();
-    outcomes.sort_unstable_by_key(|outcome| outcome.number);
-
-    if let Some(file) = &mut results {
-        writeln!(file, "seed,seat,result,ticks").into_diagnostic()?;
-        for game in &outcomes {
-            let result = ["W", "L", "D"][game.winner.unwrap_or(2)];
-            let (seed, seat) = (args.seed + game.number / 2, game.number % 2);
-            writeln!(file, "{seed},{seat},{result},{}", game.turns).into_diagnostic()?;
-        }
-    }
-    let count = |winner| {
-        (outcomes.iter())
-            .filter(|game| game.winner == winner)
-            .count()
-    };
-    let [wins, losses, draws] = [Some(0), Some(1), None].map(count);
-    println!(
-        "{} {wins} - {losses} {}, {draws} draws",
-        args.first, args.second
-    );
-    println!(
-        "{} games in {seconds:.1} s with {threads} at a time",
-        args.games
-    );
-    for (index, name) in ["first", "second"].into_iter().enumerate() {
-        summarize(name, outcomes.iter().map(|outcome| &outcome.sides[index]));
-    }
-    if !args.no_replays {
-        keep(outcomes, args.replays.as_deref())?;
-    }
-    Ok(())
+    })
 }
 
-/// Saves every game in a folder, or else some that the first bot did not win for the page.
-fn keep(outcomes: Vec<Outcome>, folder: Option<&Path>) -> Result<()> {
-    let now = (SystemTime::now().duration_since(UNIX_EPOCH)).into_diagnostic()?;
-    let run = now.as_secs();
-    let page = replays();
-    fs::create_dir_all(folder.unwrap_or(&page)).into_diagnostic()?;
-    let listed = if folder.is_some() { usize::MAX } else { LISTED };
-    let kept = (outcomes.into_iter())
-        .filter(|outcome| folder.is_some() || outcome.winner != Some(0))
-        .take(listed);
-    for mut outcome in kept {
-        let path = if let Some(folder) = folder {
-            folder.join(format!("{:05}.gior", outcome.number))
-        } else {
-            let id = format!("arena-{run}-{}", outcome.number);
-            println!(
-                "{} turns: http://127.0.0.1:{DEFAULT_PORT}/replays/{id}",
-                outcome.turns
-            );
-            outcome.replay.id = id;
-            page.join(&outcome.replay.id).with_extension("gior")
+/// Prints and records how the games went. The page lists some that the first bot did not win.
+fn report(
+    run: &Run,
+    args: &Args,
+    contenders: [&Player; 2],
+    outcomes: &mut [Outcome],
+) -> Result<()> {
+    let [first, second] = contenders.map(|player| player.spec.to_string());
+    let page = runs::replays()?;
+    let all = run.folder.join("replays");
+    fs::create_dir_all(&page).into_diagnostic()?;
+    if args.all_replays {
+        fs::create_dir_all(&all).into_diagnostic()?;
+    }
+    let mut counts = [0, 0, 0];
+    let mut listed = 0;
+    for game in outcomes.iter_mut() {
+        let outcome = match game.winner {
+            Some(0) => runs::Outcome::Win,
+            Some(_) => runs::Outcome::Loss,
+            None => runs::Outcome::Draw,
         };
-        let mut file = File::create_new(path).into_diagnostic()?;
-        file.write_all(&outcome.replay.encode()).into_diagnostic()?;
+        counts[game.winner.unwrap_or(2)] += 1;
+        let is_listed = outcome != runs::Outcome::Win && listed < LISTED;
+        let is_kept = is_listed || args.all_replays;
+        if is_kept {
+            game.replay.id = format!("arena-{:08x}", fastrand::u32(..));
+            let name = format!("{}.gior", game.replay.id);
+            let file = game.replay.encode();
+            if args.all_replays {
+                fs::write(all.join(&name), &file).into_diagnostic()?;
+            }
+            if is_listed {
+                listed += 1;
+                fs::write(page.join(&name), &file).into_diagnostic()?;
+                let id = &game.replay.id;
+                println!(
+                    "{outcome:?} in {} turns: http://127.0.0.1:{DEFAULT_PORT}/replays/{id}",
+                    game.turns
+                );
+            }
+        }
+        run.add_game(&runs::Game {
+            opponent: second.clone(),
+            seed: Some(args.seed + game.number / 2),
+            seat: Some(usize::from(!game.number.is_multiple_of(2))),
+            outcome,
+            turns: Some(game.turns),
+            replay: is_kept.then(|| game.replay.id.clone()),
+            error: None,
+        })?;
+    }
+    let [wins, losses, draws] = counts;
+    println!("{first} {wins} - {losses} {second}, {draws} draws");
+    for (index, (contender, opponent)) in [(&first, &second), (&second, &first)]
+        .into_iter()
+        .enumerate()
+    {
+        let sides = outcomes.iter().map(|outcome| &outcome.sides[index]);
+        let mut line = Vec::new();
+        for (name, value) in summarize(sides) {
+            line.push(format!("{name} {value:.1}"));
+            run.add_metric(&Metric {
+                contender,
+                opponent,
+                name,
+                value,
+            })?;
+        }
+        println!("{contender}: {}", line.join(", "));
     }
     Ok(())
 }
 
-fn play(players: &[Player], first_seed: u64, number: u64) -> Result<Outcome> {
+fn play(players: [&Player; 2], first_seed: u64, number: u64) -> Result<Outcome> {
     // Both seats of a map belong to one pair.
     let order = if number.is_multiple_of(2) {
         [0, 1]
@@ -234,7 +267,7 @@ impl Side {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "the counts are small")]
-fn summarize<'a>(name: &str, sides: impl Iterator<Item = &'a Side>) {
+fn summarize<'a>(sides: impl Iterator<Item = &'a Side>) -> [(&'static str, f64); 8] {
     fn mean<const N: usize>(rows: &[[f64; N]]) -> [f64; N] {
         let count = rows.len().max(1) as f64;
         std::array::from_fn(|column| rows.iter().map(|row| row[column]).sum::<f64>() / count)
@@ -248,17 +281,15 @@ fn summarize<'a>(name: &str, sides: impl Iterator<Item = &'a Side>) {
     decisions.sort_unstable_by(f64::total_cmp);
     let [land, army] = mean(&early);
     let [late_army, cities, stack] = mean(&late);
-    let part = |percent: usize| {
-        decisions
-            .get(decisions.len() * percent / 100)
-            .unwrap_or(&0.0)
-    };
-    println!(
-        "{name}: turn 50 land {land:.1}, army {army:.1} | turn 300 army {late_army:.1}, cities \
-         {cities:.2}, stack {:.1}% | decisions p50 {:.1} ms, p95 {:.1} ms, p99 {:.1} ms",
-        100.0 * stack,
-        part(50),
-        part(95),
-        part(99),
-    );
+    let part = |percent: usize| *(decisions.get(decisions.len() * percent / 100)).unwrap_or(&0.0);
+    [
+        ("turn_50_land", land),
+        ("turn_50_army", army),
+        ("turn_300_army", late_army),
+        ("turn_300_cities", cities),
+        ("turn_300_stack_percent", 100.0 * stack),
+        ("decision_p50_ms", part(50)),
+        ("decision_p95_ms", part(95)),
+        ("decision_p99_ms", part(99)),
+    ]
 }
