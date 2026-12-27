@@ -103,8 +103,7 @@ allow_attributes_without_reason = "warn"
 assertions_on_result_states = "warn"
 dbg_macro = "warn"
 redundant_clone = "warn"
-# A module with child files has its own directory with a `mod.rs`.
-self_named_module_files = "warn"
+mod_module_files = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 # An `expect` message says why the value has to be there.

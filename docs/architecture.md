@@ -82,7 +82,7 @@ If `settle` reaches a complete plan that the game cannot play, it goes on, but `
 
 ### What is proved
 
-`pixi run --manifest-path tools/verus/pixi.toml verus` checks with [Verus](https://github.com/verus-lang/verus), here and in CI, that `is_optimal` keeps its promise on every map. If it is true, the moves follow the rules of the game and capture `captures` tiles, and no other moves capture more. [rules.rs](../crates/shuai-sim/src/opening/rules/mod.rs) states this promise in about 70 lines that only talk about armies on a grid. Read that file to check what the proof claims. Verus checks the rest.
+`pixi run --manifest-path tools/verus/pixi.toml verus` checks with [Verus](https://github.com/verus-lang/verus), here and in CI, that `is_optimal` keeps its promise on every map. If it is true, the moves follow the rules of the game and capture `captures` tiles, and no other moves capture more. [rules.rs](../crates/shuai-sim/src/opening/rules.rs) states this promise in about 70 lines that only talk about armies on a grid. Read that file to check what the proof claims. Verus checks the rest.
 
 The proof has five steps:
 
@@ -92,7 +92,7 @@ The proof has five steps:
 4. `settle` tries every way to continue a partial plan, so a finished search has missed no play.
 5. `replay` plays the final moves by the rules of the game and counts what they capture.
 
-Five functions stay outside the proof: `guess`, `sample` and `place` in `mod.rs`, `good_prices`, and `replay` in `settle.rs`. They only suggest prices or moves. The proof assumes nothing about their results, so a bug there can cost time or a plan but cannot make `is_optimal` wrong.
+Five functions stay outside the proof: `guess`, `sample` and `place` in `opening.rs`, `good_prices`, and `replay` in `settle.rs`. They only suggest prices or moves. The proof assumes nothing about their results, so a bug there can cost time or a plan but cannot make `is_optimal` wrong.
 
 The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. [CP-SAT](../crates/shuai-cpsat/README.md) also looks for better openings with its own code, and has found none. A solver timeout leaves that map unresolved. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
 
