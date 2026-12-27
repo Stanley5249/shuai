@@ -6,43 +6,50 @@ Shuai is an independent project, unaffiliated with generals.io.
 
 ## Play
 
-Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html), and put the weights of a network anywhere, such as `networks/shuai.safetensors`. Then play against it.
+Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html). Then play against the weights of a network.
 
 ```sh
 cd web && bun install && cd ..
-just shuai play networks/shuai.safetensors
+just shuai play path/to/model.safetensors
 ```
 
 This starts a server on your computer, connects the bot and opens the page in your browser. Press Force Start there. The page looks and plays like generals.io, and "Show Bot Thoughts" draws where the bot expects your general and which moves it prefers.
 
-Name two bots to watch them play each other. `just shuai` builds the page and then runs the `shuai` command, so everything below also works with it.
+`just shuai` builds the page and then runs the `shuai` command. Name two bots to watch them play each other.
 
 | Command | What it does |
 | --- | --- |
-| `shuai play <bot>...` | Play against a bot, or watch several |
-| `shuai join <bot> --at <place>` | Let a bot join a room, on this computer or at generals.io |
-| `shuai serve` | Run only the server and its page |
-| `shuai arena <bot> <bot>` | Compare two bots at full speed, without a server |
-| `shuai duel <bot> <bot> <folder>` | Play [formal games](docs/evaluation.md#test-a-frozen-candidate) between processes and audit them |
+| `just shuai play [bot]...` | Play against a bot, or watch several |
+| `just shuai join [bot]` | Let a bot join a room, on this computer or at generals.io |
+| `just shuai serve` | Run only the server and its page |
+| `just shuai arena <bot> <bot>...` | Compare a bot with others at full speed, without a server |
+| `just shuai duel <bot> <bot> --seed <seed>` | Play [formal games](docs/evaluation.md#test-a-frozen-candidate) between processes and audit them |
+| `just shuai config` | Show the default account, bot and room, or change one |
+| `just shuai account` | Manage the generals.io accounts of the bots |
 
-Every command takes the same `<bot>`: a weights file, or a policy and its options before it.
+Every command takes the same `<bot>`, a network with an optional policy before it. `just shuai directory` prints the folder where Shuai keeps its data. Put `V4800.safetensors` in its `networks` folder and the name `V4800` is enough. After `just shuai config bot V4800`, `just shuai play` needs no name either.
 
-| Bot | How it plays |
-| --- | --- |
-| `a.safetensors` | The most likely move of the network. The same as `raw:` |
-| `planned:a.safetensors` | The network with a planned opening and tactical checks |
-| `standard:a.safetensors` | Adds a hand-written strategy, which only helps weaker networks |
-| `rollout[games=64]:a.safetensors` | Plays likely moves forward on a Tenstorrent card before it decides |
+| Bot                       | How it plays                                                       |
+| ------------------------- | ------------------------------------------------------------------ |
+| `V4800`                   | The most likely move of the network. The same as `raw:V4800`       |
+| `planned:V4800`           | The network with a planned opening and tactical checks             |
+| `standard:V4800`          | Adds a hand-written strategy, which only helps weaker networks     |
+| `rollout[games=64]:V4800` | Plays likely moves forward on a Tenstorrent card before it decides |
 
-The page also lists the games in `replays/` and opens `.gior` files and replay IDs from generals.io. `--device tt` moves the network to one Wormhole chip.
+The page also lists saved replays and opens `.gior` files and replay IDs from generals.io. `--device tt` moves the network to one Wormhole chip.
 
 ## Play at generals.io
 
-Use a separate account for the bot and keep its user ID private.
+The bot needs its own account. A username is permanent.
 
-1. Open generals.io with the bot account and set a username. In your browser's Network panel, look for a Socket.IO message like `42["stars_and_rank","your-user-id"]`.
-2. Set `GENERALS_IO_USER_ID` to that ID in your terminal.
-3. Run `shuai join networks/shuai.safetensors --at generals` and open the room URL from the log with your player account. `--room <id>` stays in one room.
+```sh
+just shuai account add "My Bot"
+just shuai account register "My Bot"
+just shuai config account "My Bot"
+just shuai join --at generals
+```
+
+Open the room URL from the log with your player account. `--room <id>` stays in one room. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
 
 Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before it disconnects. A lost connection ends the session. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 

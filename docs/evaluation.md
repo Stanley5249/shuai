@@ -4,7 +4,7 @@ Run [the rules checks](game.md#evidence) before measuring strength. A game recor
 
 ## Before training
 
-Find the [research question](ideas/README.md) and check [past experiments](experiments/README.md). State the baseline, what you expect to change and which result would rule out the idea. Query existing recordings first. Check the denominator, missing games and whether the runs used the same training schedule.
+Find the [research question](ideas/README.md) and check [past experiments](experiments/README.md). State the baseline, what you expect to change and which result would rule out the idea. Query existing runs first, with `just sql "FROM scores"` for games or the [views of a recording](#inspect-self-play) for training. Check the denominator, missing games and whether the runs used the same training schedule.
 
 Run the cheapest test that could change the decision. Replay a position, transform an input or compare search budgets with fixed weights. If the question requires learning, start with a short matched run. Before a long run, explain what remains unknown and how the result will determine the next change.
 
@@ -218,10 +218,10 @@ Choose the baseline and the change you want to test before running games. Compar
 
 ```sh
 p="$out/model.safetensors"
-just shuai arena "planned:$p" "$p" --games 20 --replays "$out/dev"
+just shuai arena "planned:$p" "$p" --games 20 --all-replays
 ```
 
-The arena starts at seed 0 and swaps seats after each game. Use an even count. `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
+The arena starts at seed 0 and swaps seats after each game. Use an even count. Name several opponents to play against each of them. The results go to a new folder in `runs`, in the [data folder](architecture.md#data). `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
 
 For a change to the standard fighter, freeze the previous fighter and aim for 55% wins in 1,000 games with swapped seats. Stop after five ideas without improvement. This target measures development progress only.
 
@@ -257,18 +257,18 @@ Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/general
 
 ```sh
 cargo build --release --bin shuai
-target/release/shuai duel "$out/model.safetensors" program:scripts/human "$out/smoke" --seed 3100000000
+target/release/shuai duel "$out/model.safetensors" program:scripts/human --seed 3100000000
 ```
 
-For a formal run, append the frozen pool. Use a new output directory and a seed from the reserved range.
+For a formal run, append the frozen pool. Use a seed from the reserved range.
 
 ```sh
 seed=$(bun -e 'console.log(require("node:crypto").randomInt(2 ** 31, 2 ** 32 - 99))')
-target/release/shuai duel "$out/model.safetensors" program:scripts/human "$out/formal" \
+target/release/shuai duel "$out/model.safetensors" program:scripts/human \
     --seed "$seed" --pairs 100 --pool "$out/pool.json"
 ```
 
-The duel audits its results at the end. To verify a saved run again, use `shuai audit "$out/smoke"`. The example seed is public. Exclude it from formal reports.
+The duel prints the folder of the run and audits its results at the end. To verify a run again, use `shuai audit <folder>`. The example seed is public. Exclude it from formal reports.
 
 A bot name runs `shuai join` in its own process, and `program:<path>` runs any other client. Both receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. Every game has its own server on a free port, so `--jobs 8` plays eight games side by side. `program:scripts/human-past` plays an older revision. `scripts/human_past.py` lists the revisions it accepts and only changes how they connect. The server assigns seats before arrival and serves no page. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
 

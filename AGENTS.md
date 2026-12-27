@@ -19,30 +19,23 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 
 ## Running
 
-```bash
-just shuai play <weights>
-```
+`just shuai <args>` builds the page and runs the `shuai` command. `just shuai --help` lists its commands and describes a `<bot>`. Only `account register`, `account check` and `join --at generals` leave this computer.
 
-`just shuai <args>` builds the page and runs the `shuai` command. Its help lists `play`, `join`, `serve`, `arena`, `duel` and `audit`. Every command takes the same bot, `policy[key=value,...]:weights`, and only `join --at generals` leaves this computer. The user ID for that comes from `GENERALS_IO_USER_ID`, never from an argument.
+`shuai directory` prints the [data folder](docs/architecture.md#data), which holds the accounts, networks, runs and replays. `just sql "FROM runs"` queries every run in it with DuckDB. Never commit weights or replays.
 
 The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack and what the plan waits for, `shuai=trace` adds every event, and `sioc=trace` adds packet kinds and lengths, without contents. `cargo run --example attack_probe --` records the JSON of each event and command. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Each opening ends with an `opening ended` line. Log errors where they are handled, not where they are propagated.
 
 `--device tt` runs inference on one Wormhole chip through `tt-shuai` (`cpu` is the reference). `cargo run --release --example results -- <folder> <player>` counts the wins in a folder of replays.
 
-Never commit weights or replays. For TT changes, work in `tt-shuai/`. Run `pixi run check` and, on an available N300d, `pixi run pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
+For TT changes, work in `tt-shuai/`. Run `pixi run check` and, on an available N300d, `pixi run pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
 
 `RUST_LOG=shuai=info cargo run --example live_match -- [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
 
-Live test accounts are in `accounts.db`, a Turso database in `~/.local/share/shuai` on Linux and `%LOCALAPPDATA%\shuai\data` on Windows. Never copy it into the repository or print a `user_id`. Only one process can open the database at a time, so close other tools first. An entry with a `user_id` is registered. `cargo run --example attack_probe -- register <name>` registers a listed name, saving and backing up its ID before anything remote. Run it again after a failure: it reuses the saved ID.
+### Accounts
 
-### Recovering accounts
+The accounts are in `shuai.db` in the data folder. Never copy it into the repository, print a `user_id` or pass one as an argument. Manage them with `shuai account`. Registering saves the ID before it asks generals.io, so run it again after a failure.
 
-Each change writes a JSON snapshot to `backups/` beside the database. They are local, so they do not protect against losing the disk. Copy the directory elsewhere if that matters.
-
-1. Delete nothing. Move `accounts.db` and `accounts.db-wal` to a new `damaged-<date>/` beside them.
-2. Run `cargo run --example attack_probe -- import-accounts <newest snapshot>`.
-3. Run `cargo run --example attack_probe -- check-accounts`.
-4. Before registering anything, compare with the other snapshots, because a new ID cannot recover a name already registered. If an ID exists only in another snapshot, combine them by hand into one JSON file in the same format, keeping every ID and resolving any conflict. Move the restored database aside too, and import the combined file, because import refuses a store that has entries.
+Each change also writes a private JSON snapshot to `backups/` beside the database. If the database is damaged, delete nothing. Move it to another folder and import the snapshots with `shuai account import < <snapshot>`. An import only adds what is missing and stops on a conflict. Finish with `shuai account check`. Never register a name whose ID may be in another snapshot, because a new ID cannot recover it.
 
 ## Dependencies
 

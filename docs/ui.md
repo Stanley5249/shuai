@@ -21,7 +21,7 @@ The page looks and works like generals.io, so it follows these rules instead of 
 | Menu | `/` | The name, a username, Play and Watch Bots. Round buttons at the top right open the replays and the controls |
 | Lobby | `/games/<room>` | Who waits, who is ready and Force Start. `?watch` joins as a spectator |
 | Game | the same | The turn at the top left, the players at the top right. Esc asks to surrender |
-| Replays | `/replays` | The games in `replays/`, a field for a replay ID or link, and Open File |
+| Replays | `/replays` | The games in the `replays` folder, a field for a replay ID or link, and Open File |
 | Replay | `/replays/<id>` | Jump to turn and Exit at the left, speeds and keys at the bottom |
 
 Play and Replay use the keys of the site. `keys.ts` lists each key once, for the page and for its Controls sheet.

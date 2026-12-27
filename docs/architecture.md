@@ -18,6 +18,7 @@ shuai play/serve -> Server -> Room -> Match -> Game <- arena, training
 | `Bot` | `shuai-sim` | A function from a player's view to a move |
 | `Server` | `shuai-server` | Rooms, the 500 ms clock, spectators and replay files |
 | `Session` | `shuai` | One client connection, for as many matches as it plays |
+| `Store` | `shuai-store` | The accounts and defaults of this computer, and the [data folder](#data) |
 | `Evaluator` | `shuai-net` | Where a network runs: `CpuEvaluator`, or a TT chip |
 
 Every player, bot and page is a client. So a bot plays the same way on this computer and at generals.io, and a move that arrives late misses its turn in both. Only the arena and training skip the server, because they need thousands of turns per second.
@@ -150,9 +151,29 @@ Room (connecting -> lobby -> playing -> over) -> Live -> Frame -+
 GET /api/replays/<id> -> Playback ---------------------> Frame -+
 ```
 
-`Room` is the only owner of the socket and the only place that changes the stage. The arena saves up to ten losses or draws in `replays/`, where the page lists them.
+`Room` is the only owner of the socket and the only place that changes the stage. The page lists the games in the `replays` folder, where the arena saves up to ten losses or draws.
 
 See [the UI guide](ui.md) for controls, layout and styling.
+
+## Data
+
+Nothing that a computer collects is in the repository. `shuai directory` prints the folder, which follows the convention of the system.
+
+| Path | Holds |
+| --- | --- |
+| `shuai.db` | The accounts, and the default account, bot and room |
+| `backups/` | A JSON snapshot of `shuai.db` after each change |
+| `networks/` | The weights that a bare name such as `V4800` refers to |
+| `replays/` | The games that the page lists |
+| `runs/<run>/` | `run.json`, `games.jsonl`, `metrics.jsonl` and replays of an arena, a duel or a session at generals.io |
+
+`run.json` names the players, the revision and the hash of every file that decided how they played. [catalog.sql](../scripts/catalog.sql) turns all runs into the views `runs`, `matches`, `scores` and `metrics`. `just sql "FROM scores"` queries them. See [decisions](decisions.md#keep-runs-in-files-and-accounts-in-a-database) for why the runs are not in `shuai.db`.
+
+To move the accounts and defaults to another computer, pipe one into the other. An import never replaces anything.
+
+```sh
+shuai account export | ssh <host> shuai account import
+```
 
 ## Vocabulary
 

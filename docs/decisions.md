@@ -83,3 +83,9 @@ Running AdamW on the host required a gradient download and a weight upload every
 ## Keep device access outside the bot
 
 `shuai-net` holds the network, its CPU evaluator and the policies. It never starts a process. The `shuai` command supplies the TT implementation of `Evaluator`, which runs a Python worker. So every client shares the same policy, and one thread can batch the positions of several games.
+
+## Keep runs in files and accounts in a database
+
+An account is a few bytes that must not get lost, and several commands may change it. So the accounts and defaults are in a small Turso database, behind `shuai-store`. Only that crate depends on Turso.
+
+A run never changes after it ends, and most of them come from processes that run at the same time. A folder of files needs no lock, survives a crash and copies with `rsync`. DuckDB reads JSON and Parquet directly, so the queries need no import and no second copy that could become stale.
