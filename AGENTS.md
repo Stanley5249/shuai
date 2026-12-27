@@ -23,11 +23,9 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 just shuai play <weights>
 ```
 
-`just shuai <args>` builds the page and runs the `shuai` command. Its help lists `play`, `join`, `serve`, `arena`, `duel` and `audit`. Every command takes the same bot, `policy[key=value,...]:weights`, and only `join --at generals` or `--at ladder` leaves this computer. The user ID for that comes from `GENERALS_IO_USER_ID`, never from an argument.
+`just shuai <args>` builds the page and runs the `shuai` command. Its help lists `play`, `join`, `serve`, `arena`, `duel` and `audit`. Every command takes the same bot, `policy[key=value,...]:weights`, and only `join --at generals` leaves this computer. The user ID for that comes from `GENERALS_IO_USER_ID`, never from an argument.
 
 The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack and what the plan waits for, `shuai=trace` adds every event, and `sioc=trace` adds packet kinds and lengths, without contents. `cargo run --example attack_probe --` records the JSON of each event and command. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Each opening ends with an `opening ended` line. Log errors where they are handled, not where they are propagated.
-
-The [official FAQ](https://dev.generals.io/faq) allows bots only on the bot server, under a username that starts with `[Bot]`. That is `--at ladder`.
 
 `--device tt` runs inference on one Wormhole chip through `tt-shuai` (`cpu` is the reference). `cargo run --release --example results -- <folder> <player>` counts the wins in a folder of replays.
 

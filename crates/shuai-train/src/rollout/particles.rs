@@ -1,6 +1,6 @@
 //! Follows guesses of the hidden position from tick to tick.
 //!
-//! [`Belief`](shuai_net::Belief) draws every position from the present view alone. A particle is
+//! [`Belief`] draws every position from the present view alone. A particle is
 //! such a position that also has a past. The policy moves the opponent in it, what the player then
 //! sees tells how well the particle explains the game, and small errors are repaired. Nothing here
 //! reads the true position.

@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
-use miette::{IntoDiagnostic, Result, WrapErr, miette};
+use miette::{IntoDiagnostic, Result, WrapErr};
 use serde_json::Value;
 use shuai::prelude::*;
 use sioc::prelude::*;
@@ -25,8 +25,6 @@ pub enum At {
     Local(Url),
     /// Custom rooms of the official server.
     Generals,
-    /// The 1v1 queue of the official server for bots.
-    Ladder,
     /// Another server that speaks the same protocol, such as the one of a duel.
     Other(Url),
 }
@@ -39,9 +37,8 @@ impl FromStr for At {
         Ok(match text {
             "local" => Self::Local(url(&format!("http://127.0.0.1:{DEFAULT_PORT}"))?),
             "generals" => Self::Generals,
-            "ladder" => Self::Ladder,
             text if text.starts_with("http") => Self::Other(url(text)?),
-            _ => return Err("use local, generals, ladder or a URL".to_owned()),
+            _ => return Err("use local, generals or a URL".to_owned()),
         })
     }
 }
@@ -54,34 +51,30 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn new(at: At, room: Option<String>, matches: Option<NonZeroU32>) -> Result<Self> {
+    pub fn new(at: At, room: Option<String>, matches: Option<NonZeroU32>) -> Self {
         let mode = match (&at, room) {
-            (At::Ladder, None) => QueueMode::OneVsOne,
-            (At::Ladder, Some(_)) => return Err(miette!("the ladder has no rooms")),
             (_, Some(room)) => QueueMode::FixedPrivate(room),
             (At::Generals, None) => QueueMode::RandomPrivate,
             (At::Local(_) | At::Other(_), None) => QueueMode::FixedPrivate(DEFAULT_ROOM.to_owned()),
         };
-        Ok(Self { at, mode, matches })
+        Self { at, mode, matches }
     }
 
     fn endpoint(&self) -> Url {
-        let official = |text| Url::parse(text).expect("the official addresses are valid");
         match &self.at {
             At::Local(url) | At::Other(url) => url.clone(),
-            At::Generals => official("https://ws.generals.io"),
-            At::Ladder => official("https://botws.generals.io"),
+            At::Generals => Url::parse("https://ws.generals.io").expect("the address is valid"),
         }
     }
 
-    /// Returns the account to play with. Only the official servers need a registered one.
+    /// Returns the account to play with. Only the official server needs a registered one.
     fn user_id(&self) -> Result<String> {
         let guest = || format!("{:032x}", fastrand::u128(..));
         let account = std::env::var("GENERALS_IO_USER_ID");
         match self.at {
             At::Local(_) => Ok(guest()),
             At::Other(_) => Ok(account.unwrap_or_else(|_| guest())),
-            At::Generals | At::Ladder => (account.into_diagnostic())
+            At::Generals => (account.into_diagnostic())
                 .wrap_err("set GENERALS_IO_USER_ID to the user ID of a bot account"),
         }
     }
@@ -116,7 +109,7 @@ async fn connect(player: &Player, entry: &Entry, shutdown: &CancellationToken) -
     let is_local = matches!(entry.at, At::Local(_));
     let mut session = Session::connect(entry.endpoint(), entry.user_id()?, shutdown.clone())?
         .with_queue_mode(entry.mode.clone());
-    if !matches!(entry.at, At::Generals | At::Ladder) {
+    if !matches!(entry.at, At::Generals) {
         session = session.with_username(player.spec.username());
     }
     if let Some(matches) = entry.matches {
@@ -147,15 +140,13 @@ mod tests {
     fn each_place_has_its_own_rooms() {
         let mode = |at: &str, room: Option<&str>| {
             let at = at.parse().unwrap();
-            Entry::new(at, room.map(str::to_owned), None).map(|entry| entry.mode)
+            Entry::new(at, room.map(str::to_owned), None).mode
         };
         let fixed = |room: &str| QueueMode::FixedPrivate(room.to_owned());
-        assert_eq!(mode("local", None).unwrap(), fixed(DEFAULT_ROOM));
-        assert_eq!(mode("http://127.0.0.1:1", Some("a")).unwrap(), fixed("a"));
-        assert_eq!(mode("generals", Some("a")).unwrap(), fixed("a"));
-        assert_eq!(mode("generals", None).unwrap(), QueueMode::RandomPrivate);
-        assert_eq!(mode("ladder", None).unwrap(), QueueMode::OneVsOne);
-        mode("ladder", Some("a")).unwrap_err();
+        assert_eq!(mode("local", None), fixed(DEFAULT_ROOM));
+        assert_eq!(mode("http://127.0.0.1:1", Some("a")), fixed("a"));
+        assert_eq!(mode("generals", Some("a")), fixed("a"));
+        assert_eq!(mode("generals", None), QueueMode::RandomPrivate);
         "production".parse::<At>().unwrap_err();
     }
 }

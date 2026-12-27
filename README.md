@@ -44,7 +44,7 @@ Use a separate account for the bot and keep its user ID private.
 2. Set `GENERALS_IO_USER_ID` to that ID in your terminal.
 3. Run `shuai join networks/shuai.safetensors --at generals` and open the room URL from the log with your player account. `--room <id>` stays in one room.
 
-`--at ladder` queues for 1v1 on the bot server instead. Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before it disconnects. A lost connection ends the session. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
+Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before it disconnects. A lost connection ends the session. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 
 ## Write your own bot
 

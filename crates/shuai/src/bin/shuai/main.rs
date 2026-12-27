@@ -78,7 +78,7 @@ struct PlayArgs {
 #[derive(Debug, clap::Args)]
 struct JoinArgs {
     bot: Spec,
-    /// Where to play: local, generals, ladder or the URL of a server. The user ID for
+    /// Where to play: local, generals or the URL of a server. The user ID for
     /// generals.io comes from `GENERALS_IO_USER_ID`.
     #[arg(long, default_value = "local")]
     at: At,
@@ -125,7 +125,7 @@ async fn online(command: Command) -> Result<()> {
         }
         Command::Join(args) => {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
-            let entry = Entry::new(args.at, args.room, args.matches)?;
+            let entry = Entry::new(args.at, args.room, args.matches);
             join::run(&[args.bot], &entry, args.device, &shutdown).await?;
         }
         Command::Play(args) => {
@@ -155,7 +155,7 @@ async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
         At::Local(url.parse().into_diagnostic()?),
         Some(args.room),
         None,
-    )?;
+    );
     let joining = join::run(&args.bots, &entry, args.device, shutdown);
     println!("Open {page}");
     open_page(&page);
