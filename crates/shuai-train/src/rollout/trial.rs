@@ -20,37 +20,72 @@ struct Selector {
     finals: usize,
     candidates: usize,
     least: f32,
+    /// One of [`DEPTHS`].
+    depth: usize,
+    temperature: f32,
 }
 
-const fn selector(
-    name: &'static str,
-    games: usize,
-    finals: usize,
-    candidates: usize,
-    least: f32,
-) -> Selector {
+/// Compares up to four moves above 3% of the favorite, with all games in one phase.
+const fn plain(name: &'static str, games: usize, depth: usize, temperature: f32) -> Selector {
     Selector {
         name,
         games,
-        finals,
-        candidates,
-        least,
+        finals: 0,
+        candidates: 4,
+        least: 0.03,
+        depth,
+        temperature,
     }
 }
 
-const SELECTORS: [Selector; 6] = [
-    selector("live", 512, 0, 4, 0.03),
-    selector("live3", 1536, 0, 4, 0.03),
-    selector("wide", 512, 0, 8, 0.003),
-    selector("wide3", 1536, 0, 8, 0.003),
-    selector("halving3", 512, 1024, 8, 0.003),
-    selector("tiny", 64, 0, 4, 0.03),
+/// Compares up to eight moves above 0.3% of the favorite.
+const fn wide(name: &'static str, games: usize, finals: usize) -> Selector {
+    Selector {
+        finals,
+        candidates: 8,
+        least: 0.003,
+        ..plain(name, games, 16, 0.03)
+    }
+}
+
+/// Ticks after which the critic looks at each game.
+const DEPTHS: [usize; 3] = [16, 24, 32];
+
+/// Whether a longer list of moves needs more games.
+const WIDTH: [Selector; 6] = [
+    plain("live", 512, 16, 0.03),
+    plain("live3", 1536, 16, 0.03),
+    wide("wide", 512, 0),
+    wide("wide3", 1536, 0),
+    wide("halving3", 512, 1024),
+    plain("tiny", 64, 16, 0.03),
 ];
-const TEMPERATURE: f32 = 0.03;
+/// Whether longer games need more of them.
+const DEPTH: [Selector; 7] = [
+    plain("live", 512, 16, 0.03),
+    plain("deep3", 1024, 24, 0.02),
+    plain("deep1", 341, 24, 0.02),
+    plain("deep2", 768, 32, 0.02),
+    plain("cool", 512, 16, 0.02),
+    plain("cool3", 1024, 16, 0.02),
+    plain("small", 64, 24, 0.02),
+];
+
 /// Times that each selector chooses, from other games.
 const DRAWS: usize = 8;
 
 impl Selector {
+    /// Counts the choices over [`DRAWS`], from the values at each of [`DEPTHS`].
+    fn tally(self, chances: &[f32], values: &[Vec<Vec<f32>>], rng: &mut Rng) -> Vec<usize> {
+        let look = (DEPTHS.iter().position(|&depth| depth == self.depth))
+            .expect("every selector has a listed depth");
+        let mut counts = vec![0; chances.len()];
+        for _ in 0..DRAWS {
+            counts[self.choose(chances, &values[look], rng)] += 1;
+        }
+        counts
+    }
+
     /// Chooses once from `values[candidate][world]`.
     fn choose(self, chances: &[f32], values: &[Vec<f32>], rng: &mut Rng) -> usize {
         let mut open: Vec<usize> = (0..chances.len().min(self.candidates))
@@ -60,7 +95,7 @@ impl Selector {
         rng.shuffle(&mut worlds);
         let worth = |index: usize, worlds: &[usize]| {
             let sum: f32 = worlds.iter().map(|&world| values[index][world]).sum();
-            chances[index].max(1e-9).ln() + sum / worlds.len() as f32 / TEMPERATURE
+            chances[index].max(1e-9).ln() + sum / worlds.len() as f32 / self.temperature
         };
         let first = (self.games / open.len()).clamp(1, worlds.len());
         let mut used = first;
@@ -88,15 +123,23 @@ pub fn run(
     seed: u64,
     games: usize,
     positions: usize,
+    question: &str,
 ) -> Result<(), Box<dyn Error>> {
+    let (selectors, worlds) = match question {
+        "width" => (&WIDTH[..], 768),
+        "depth" => (&DEPTH[..], 512),
+        _ => return Err("the question must be width or depth".into()),
+    };
+    let most = |value: fn(&Selector) -> usize| selectors.iter().map(value).max().unwrap_or(0);
+    let least = (selectors.iter().map(|one| one.least)).fold(1.0, f32::min);
     let limits = Sizes {
         positions,
-        worlds: 768,
+        worlds,
         judged: 256,
-        depth: 16,
-        candidates: 8,
-        least: 0.003,
-        second: 0.003,
+        depth: most(|one| one.depth),
+        candidates: most(|one| one.candidates),
+        least,
+        second: least,
         shares_luck: true,
         ..Sizes::default()
     };
@@ -105,7 +148,7 @@ pub fn run(
     writeln!(
         out,
         "{}",
-        json!({"selectors": SELECTORS, "limits": limits, "seed": seed, "games": games})
+        json!({"selectors": selectors, "limits": limits, "seed": seed, "games": games})
     )?;
     let mut samples = collect(&mut searcher, seed, games, limits)?.into_iter();
     loop {
@@ -121,9 +164,11 @@ pub fn run(
         searcher
             .card
             .play(&mut branches, limits.depth, |branch, outputs, tick| {
-                if tick == limits.depth {
+                if DEPTHS.contains(&tick) {
                     branch.finish(outputs);
-                } else {
+                    branch.trail.push(branch.value);
+                }
+                if tick < limits.depth {
                     branch.advance(outputs, SHARPNESS);
                 }
             })?;
@@ -134,18 +179,18 @@ pub fn run(
             let sign = sample.sign();
             let (own, others) = rest.split_at(sample.choices.len() * limits.worlds);
             rest = others;
-            let values: Vec<Vec<f32>> = (own.chunks(limits.worlds))
-                .map(|games| games.iter().map(|game| sign * game.value).collect())
+            let values: Vec<Vec<Vec<f32>>> = (0..own[0].trail.len())
+                .map(|look| {
+                    (own.chunks(limits.worlds))
+                        .map(|games| games.iter().map(|game| sign * game.trail[look]).collect())
+                        .collect()
+                })
                 .collect();
             let chances: Vec<f32> = sample.choices.iter().map(|one| one.chance).collect();
             let mut rng = Rng::with_seed(seed ^ sample.game as u64);
-            let taken = SELECTORS.map(|selector| {
-                let mut counts = vec![0_usize; chances.len()];
-                for _ in 0..DRAWS {
-                    counts[selector.choose(&chances, &values, &mut rng)] += 1;
-                }
-                counts
-            });
+            let taken: Vec<Vec<usize>> = (selectors.iter())
+                .map(|selector| selector.tally(&chances, &values, &mut rng))
+                .collect();
             // The favorite is the move without a search.
             let mut wanted: Vec<usize> = (0..chances.len())
                 .filter(|&index| index == 0 || taken.iter().any(|counts| counts[index] > 0))
@@ -169,10 +214,8 @@ pub fn run(
             let worth: Vec<(usize, f32)> = (wanted.into_iter())
                 .map(|index| {
                     let games = verdicts.next().expect("each wanted move has games");
-                    (
-                        index,
-                        sample.sign() * games.iter().sum::<f32>() / games.len() as f32,
-                    )
+                    let mean = games.iter().sum::<f32>() / games.len() as f32;
+                    (index, sample.sign() * mean)
                 })
                 .collect();
             writeln!(
