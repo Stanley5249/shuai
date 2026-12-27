@@ -191,7 +191,7 @@ fn play(players: &[Player], first_seed: u64, number: u64) -> Result<Outcome> {
         }
     }
     let winner = game.winning_team().map(|team| order[usize::from(team) - 1]);
-    let names = order.map(|index| ["First", "Second"][index].to_owned());
+    let names = order.map(|index| players[index].spec.username());
     Ok(Outcome {
         number,
         winner,
