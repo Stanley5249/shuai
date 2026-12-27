@@ -295,7 +295,7 @@ fn learn_answer(
     } else {
         &decision.economy_target
     };
-    lesson.learn_economy(economy, weights.economy);
+    lesson.learn_economy(economy, &decision.economy, weights.economy);
     lesson.learn_truth(&decision.truth, 0.2 * weights.board);
 }
 

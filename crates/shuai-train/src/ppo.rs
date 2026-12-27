@@ -1320,6 +1320,16 @@ fn play(
     let mut last = Vec::with_capacity(BOARDS);
     for half in 0..HALVES {
         stream.wait()?;
+        let tables = &tables[half * HALF_TABLES..][..HALF_TABLES];
+        let present = tables.iter().flat_map(|table| {
+            let (lands, armies) = count_resources(&table.now.game);
+            [0, 1].map(|player| {
+                resources(
+                    [lands[player], lands[1 - player]],
+                    [armies[player], armies[1 - player]],
+                )
+            })
+        });
         last.extend(
             stream
                 .turn(half)
@@ -1327,13 +1337,14 @@ fn play(
                 .as_chunks::<BOARD_OUTPUTS>()
                 .0
                 .iter()
-                .map(|outputs| {
+                .zip(present)
+                .map(|(outputs, economy)| {
                     (
                         [
                             mean_output(outputs, Answer::value_outputs()),
                             2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
                         ],
-                        read_economy(outputs),
+                        read_economy(outputs, &economy),
                     )
                 }),
         );
@@ -1463,6 +1474,10 @@ fn play_table(
         if let Some(log) = &mut now.log {
             log.choose(now.game.turn(), player, chosen[player], actions.len());
         }
+        let economy = resources(
+            [lands[player], lands[1 - player]],
+            [armies[player], armies[1 - player]],
+        );
         Decision {
             chances,
             choice,
@@ -1471,11 +1486,8 @@ fn play_table(
             own_action: PASS,
             other_action: None,
             board: seat.board(&now.game),
-            economy: resources(
-                [lands[player], lands[1 - player]],
-                [armies[player], armies[1 - player]],
-            ),
-            expected: read_economy(outputs),
+            economy,
+            expected: read_economy(outputs, &economy),
             economy_target: Economy::default(),
             value: mean_output(outputs, Answer::value_outputs()),
             win: 2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
@@ -1573,13 +1585,14 @@ fn count_resources(game: &Game) -> ([u32; 2], [i64; 2]) {
     (lands, armies)
 }
 
-fn read_economy(outputs: &[Bf16]) -> Economy {
+/// Returns the economy that the network expects, given the present one.
+fn read_economy(outputs: &[Bf16], now: &[f32; RESOURCES]) -> Economy {
     std::array::from_fn(|horizon| {
         std::array::from_fn(|resource| {
             let sum: f32 = Answer::economy_outputs(horizon, resource)
                 .map(|output| f32::from(outputs[output]))
                 .sum();
-            sum * Answer::ECONOMY_SHARE
+            now[resource] + sum * Answer::ECONOMY_SHARE
         })
     })
 }
@@ -1848,7 +1861,11 @@ impl Grader {
         }
         let value_error = lesson.learn_value(decision.value_target, settings.value);
         let win_error = lesson.learn_win(decision.win_target, settings.win);
-        let economy_error = lesson.learn_economy(&decision.economy_target, settings.economy);
+        let economy_error = lesson.learn_economy(
+            &decision.economy_target,
+            &decision.economy,
+            settings.economy,
+        );
         let still_error = decision.economy_target.map(|target| {
             let errors = target.iter().zip(&decision.economy);
             errors.map(|(a, b)| (a - b).powi(2)).sum::<f32>() / RESOURCES as f32

@@ -246,7 +246,7 @@ fn measure(network: &Network, game: u64, ticks: &[Tick], won: Option<bool>) -> (
                     economy,
                     "{game},{},{length},{resource},{a},{b},{c},{d},{},{actual}",
                     first.turn,
-                    answer.economy(horizon, resource),
+                    first.economy[resource] + answer.economy_change(horizon, resource),
                 )
                 .expect("a string takes all text");
             }

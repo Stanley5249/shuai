@@ -70,9 +70,10 @@ impl<'a> Answer<'a> {
         self.mean(VALUE)
     }
 
-    /// Returns the expected [`resources`](crate::resources) over one of the [`HORIZONS`].
+    /// Returns how far the [`resources`](crate::resources) over one of the [`HORIZONS`] should lie
+    /// from the present ones, which each player can read off the scores.
     #[must_use]
-    pub fn economy(self, horizon: usize, resource: usize) -> f32 {
+    pub fn economy_change(self, horizon: usize, resource: usize) -> f32 {
         let sum: f32 = Self::economy_outputs(horizon, resource)
             .map(|output| self.outputs[output])
             .sum();
@@ -106,7 +107,7 @@ impl<'a> Answer<'a> {
     /// How much each of its outputs counts in a number of the economy.
     pub const ECONOMY_SHARE: f32 = 1.0 / 8.0;
 
-    /// Iterates over the outputs whose mean is [`Self::economy`].
+    /// Iterates over the outputs whose mean is [`Self::economy_change`].
     pub fn economy_outputs(horizon: usize, resource: usize) -> impl Iterator<Item = usize> {
         let number = horizon * RESOURCES + resource;
         let (column, row) = (

@@ -163,7 +163,7 @@ fn imagine(
             write!(row, ",{},{}", answer.win(), answer.value()).expect("a string takes all text");
             for horizon in 0..HORIZONS.len() {
                 for resource in 0..RESOURCES {
-                    write!(row, ",{}", answer.economy(horizon, resource))
+                    write!(row, ",{}", answer.economy_change(horizon, resource))
                         .expect("a string takes all text");
                 }
             }

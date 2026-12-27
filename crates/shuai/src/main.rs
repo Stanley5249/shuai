@@ -26,9 +26,22 @@ struct TimedShuai {
 
 impl Bot for TimedShuai {
     fn decide(&mut self, view: &View) -> Option<Attack> {
-        let deadline = Instant::now() + self.budget;
-        self.inner
-            .decide_with_deadline(view, &|| Instant::now() >= deadline)
+        let start = Instant::now();
+        let deadline = start + self.budget;
+        let attack = self
+            .inner
+            .decide_with_deadline(view, &|| Instant::now() >= deadline);
+        if let Some(found) = self.inner.findings() {
+            tracing::debug!(
+                turn = view.turn,
+                elapsed = ?start.elapsed(),
+                simulations = found.simulations,
+                mean_depth = found.mean_depth,
+                depth = found.depth,
+                "searched"
+            );
+        }
+        attack
     }
 
     fn replay(&mut self, view: &View, played: Option<Attack>) {
@@ -141,6 +154,9 @@ async fn main() -> Result<()> {
     let (search_config, search_budget) = parse_search_env(evaluator.is_some())?;
     let latent_config = LatentConfig {
         simulations: search_config.simulations,
+        views: search_config.views,
+        // The game waits for this decision, so the views may use half of the machine.
+        threads: std::thread::available_parallelism().map_or(1, |count| count.get().div_ceil(2)),
         ..LatentConfig::default()
     };
     let server = std::env::var("SHUAI_SERVER");
@@ -211,7 +227,7 @@ fn parse_search_env(using_tt: bool) -> Result<(SearchConfig, Duration)> {
             .parse::<usize>()
             .into_diagnostic()
             .wrap_err("SHUAI_VIEWS must be a positive integer")?
-            .clamp(1, 4);
+            .clamp(1, 64);
     }
     let ms = match std::env::var("SHUAI_SEARCH_MS") {
         Ok(raw) => raw

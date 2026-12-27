@@ -667,9 +667,9 @@ mod tests {
         assert!(actions.len() > 1);
         let look = |views, threads, simulations| {
             let config = LatentConfig {
+                simulations,
                 views,
                 threads,
-                simulations,
                 ..LatentConfig::default()
             };
             search_views(&network, &observer, &actions, 20, config, &|| false)

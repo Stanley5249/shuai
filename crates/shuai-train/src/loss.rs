@@ -99,11 +99,17 @@ impl Lesson {
     }
 
     /// Learns the future economy and returns the squared error over each horizon.
-    pub fn learn_economy(&mut self, target: &Economy, weight: f32) -> [f32; HORIZONS.len()] {
+    pub fn learn_economy(
+        &mut self,
+        target: &Economy,
+        now: &[f32; RESOURCES],
+        weight: f32,
+    ) -> [f32; HORIZONS.len()] {
         let mut errors = [0.0; HORIZONS.len()];
         for (horizon, (target, sum)) in target.iter().zip(&mut errors).enumerate() {
             for (resource, target) in target.iter().enumerate() {
-                let error = self.answer().economy(horizon, resource) - target;
+                let error =
+                    now[resource] + self.answer().economy_change(horizon, resource) - target;
                 *sum += error * error / RESOURCES as f32;
                 for output in Answer::economy_outputs(horizon, resource) {
                     self.slopes[output] += weight * error * Answer::ECONOMY_SHARE;
