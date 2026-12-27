@@ -4,9 +4,16 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 
 | Question | Evidence |
 | --- | --- |
+| Do later checkpoints beat older opponents? | [Historical league](2026-12-26-league.md) |
+| Can we separate hidden general prediction from recall? | [Fixed views and matrix gradients](2026-12-26-belief.md) |
 | What changed when training moved to TT? | [Device and host time](2026-12-26-throughput.md) |
 | Can we trust the two-model arena? | [Invalid wins and the slot check](2026-12-26-throughput.md#why-did-one-model-win-every-game) |
+| Can PPO self-play make the network stronger? | [Warm start, critic and gradient tests](2026-12-26-ppo.md) |
+| Why did PPO stop improving, and why does Human.exe still win? | [Imitation, land and army size](2026-12-27-imitation.md) |
+| Does playing moves forward on the card help? | [Rollout search](2026-12-27-rollout-search.md) |
+| Can a small network learn the economy and dynamics, and does latent search help? | [Lessons, league and live games](2026-12-27-latent-economy.md) |
 | Did more training or more search help? | [Paired development games](2026-12-26-search.md) |
+| Did rewriting the hybrid search help? | [Three variants on one panel](2026-12-26-hybrid-variants.md) |
 | Did clipping, discount or prior changes help? | [Training schedules](2026-12-26-search.md#were-the-training-runs-comparable) |
 | Does Shuai attack after finding the general? How often does it split an army? | [Self-play queries](2026-12-26-self-play.md) |
 | Are gradients small? Can Shuai locate an unseen general? | [Training metrics](2026-12-26-self-play.md#what-can-the-gradients-tell-us) and [hidden positions](2026-12-26-spatial-symmetry.md#does-averaging-help) |

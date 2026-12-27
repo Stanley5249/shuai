@@ -1,5 +1,6 @@
 """Pure PyTorch FP32 CPU reference matching `shuai-net` forward and `shuai-train` AdamW+EMA."""
 
+from collections.abc import Sequence
 import dataclasses
 import math
 from pathlib import Path
@@ -21,12 +22,33 @@ def rms_norm_ref(x: torch.Tensor, epsilon: float = EPSILON) -> torch.Tensor:
     return x * (x.square().mean(dim=-1, keepdim=True) + epsilon).rsqrt()
 
 
-def forward_reference(
-    shape: Shape, weights: torch.Tensor, inputs: torch.Tensor
+def interpolate_place(
+    place: torch.Tensor,
+    token_rows: int,
+    token_cols: int,
 ) -> torch.Tensor:
-    """FP32 forward pass for `[boards, TOKENS, INPUTS]` matching `shuai_net::Network::forward`."""
+    """Bilinearly interpolates `[64, width]` (`8x8`) positional embeddings to `[R*C, width]`."""
+    if token_rows == 8 and token_cols == 8:
+        return place
+    width = place.shape[-1]
+    grid = place.view(1, 8, 8, width).permute(0, 3, 1, 2)
+    interp = torch.nn.functional.interpolate(
+        grid, size=(token_rows, token_cols), mode="bilinear", align_corners=True
+    )
+    return interp.permute(0, 2, 3, 1).reshape(token_rows * token_cols, width)
+
+
+def forward_reference(
+    shape: Shape,
+    weights: torch.Tensor,
+    inputs: torch.Tensor,
+    *,
+    token_grid: tuple[int, int] = (8, 8),
+) -> torch.Tensor:
+    """FP32 forward pass for `[boards, tokens, INPUTS]` matching `shuai_net::Network::forward_grid`."""
     matrices = unflatten_weights(shape, weights.float())
-    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    place = interpolate_place(matrices["place"], token_grid[0], token_grid[1])
+    x = inputs.float() @ matrices["embed"] + place
     head_dim = shape.width // shape.heads
     scale = 1.0 / math.sqrt(head_dim)
     for layer in range(shape.layers):
@@ -79,6 +101,77 @@ def forward_backward_reference(
         assert param.grad is not None
         grads[name] = param.grad.detach().clone()
     return outputs.detach(), grads
+
+
+def _stack(
+    shape: Shape, matrices: dict[str, torch.Tensor], x: torch.Tensor, layers: range
+) -> torch.Tensor:
+    """Runs some layers on `x` and returns it normalized."""
+    head_dim = shape.width // shape.heads
+    for layer in layers:
+        qkv = rms_norm_ref(x) @ matrices[f"{layer}.attend"].float()
+        q, k, v = (
+            part.view(*part.shape[:2], shape.heads, head_dim).transpose(1, 2)
+            for part in qkv.chunk(3, dim=-1)
+        )
+        shares = (q @ k.mT / math.sqrt(head_dim)).softmax(dim=-1)
+        read = (shares @ v).transpose(1, 2).flatten(2)
+        x = x + read @ matrices[f"{layer}.join"].float()
+        active = torch.relu(rms_norm_ref(x) @ matrices[f"{layer}.widen"].float())
+        x = x + active @ matrices[f"{layer}.narrow"].float()
+    return rms_norm_ref(x)
+
+
+def imagine_reference(
+    shape: Shape,
+    weights: torch.Tensor,
+    inputs: torch.Tensor,
+    moves: list[torch.Tensor],
+    slopes: list[torch.Tensor],
+    *,
+    goals: Sequence[torch.Tensor] = (),
+    pull: float = 0.0,
+) -> tuple[list[torch.Tensor], dict[str, torch.Tensor]]:
+    """FP32 version of `ShuaiModel.imagine` and its backward pass by autograd."""
+    matrices = {
+        name: tensor.float().clone().detach().requires_grad_(True)
+        for name, tensor in unflatten_weights(shape, weights).items()
+    }
+    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    latent = _stack(shape, matrices, x, range(shape.layers))
+    outs = [latent @ matrices["foresee"]]
+    ends = []
+    for move in moves:
+        # Halves the gradient that goes back to the last position.
+        latent = 0.5 * latent + 0.5 * latent.detach()
+        x = move.float() @ matrices["act"] + latent
+        latent = _stack(
+            shape, matrices, x, range(shape.layers, shape.layers + shape.dynamics)
+        )
+        outs += [latent @ matrices["answer"], latent @ matrices["foresee"]]
+        ends.append(latent)
+    grads_in = [slope.float() for slope in slopes]
+    if goals:
+        distances = [
+            0.5 * (end - goal).square().mean((1, 2)).sum()
+            for end, goal in zip(ends, goals, strict=True)
+        ]
+        outs.append(pull * torch.stack(distances).sum())
+        grads_in.append(torch.tensor(1.0))
+    torch.autograd.backward(outs, grads_in)
+    grads = {
+        n: p.grad.detach().clone() for n, p in matrices.items() if p.grad is not None
+    }
+    return [out.detach() for out in outs[: len(slopes)]], grads
+
+
+def represent_reference(
+    shape: Shape, weights: torch.Tensor, inputs: torch.Tensor
+) -> torch.Tensor:
+    """FP32 version of `ShuaiModel.represent`."""
+    matrices = unflatten_weights(shape, weights)
+    x = inputs.float() @ matrices["embed"].float() + matrices["place"].float()
+    return _stack(shape, matrices, x, range(shape.layers))
 
 
 @dataclasses.dataclass
@@ -152,6 +245,7 @@ class ReferenceOptimizer:
             "layers": str(self.shape.layers),
             "heads": str(self.shape.heads),
             "hidden": str(self.shape.hidden),
+            "dynamics": str(self.shape.dynamics),
             "steps": str(self.steps),
             "keep": repr(self.keep),
         }
@@ -172,6 +266,7 @@ class ReferenceOptimizer:
                 layers=int(meta["layers"]),
                 heads=int(meta["heads"]),
                 hidden=int(meta["hidden"]),
+                dynamics=int(meta.get("dynamics", 0)),
             )
             opt = cls(
                 shape,

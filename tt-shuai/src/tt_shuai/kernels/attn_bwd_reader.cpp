@@ -3,9 +3,9 @@
 #include "dataflow.hpp"
 
 void kernel_main() {
-    constexpr uint32_t cb_q = 0, cb_k = 1, cb_v = 2, cb_do = 3, cb_ones = 4;
+    constexpr uint32_t cb_q = 0, cb_k = 1, cb_v = 2, cb_do = 3, cb_const = 4;
     constexpr uint32_t heads = get_compile_time_arg_val(0);
-    constexpr auto qkv_args = TensorAccessorArgs<1>();
+    constexpr auto qkv_args = TensorAccessorArgs<2>();
     constexpr auto do_args = TensorAccessorArgs<qkv_args.next_compile_time_args_offset()>();
 
     const uint32_t start = get_arg_val<uint32_t>(0);
@@ -20,7 +20,9 @@ void kernel_main() {
     const auto do_acc = TensorAccessor(do_args, get_common_arg_val<uint32_t>(1), do_bytes);
     const uint32_t stride = 3 * heads;
 
-    push_ones(cb_ones);
+    push_ones(cb_const);
+    push_number(cb_const, 0xBF800000);
+    push_number(cb_const, get_compile_time_arg_val(1));
 
     for (uint32_t unit = start; unit < start + count; ++unit) {
         const uint32_t board = unit / heads;

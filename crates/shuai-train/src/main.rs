@@ -1,10 +1,14 @@
 //! Trains the Shuai network.
 //!
 //! ```text
+//! shuai-train export-replay <game.json> <output.gior>
 //! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
 //! shuai-train self-play <seed> <output> <rounds>
+//! shuai-train ppo <seed> <output> <rounds> [first weights]
 //! shuai-train practice <weights> <output> [minutes]
 //! shuai-train compare <first weights> <second weights>
+//! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent]
+//! shuai-train serve <weights> <address> [settings]
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
@@ -19,13 +23,18 @@ mod bf16;
 mod compare;
 mod curriculum;
 mod device;
+mod dream;
 mod imitation;
 mod library;
 mod loss;
 mod optimizer;
+mod ppo;
 mod practice;
 mod profile;
+mod rollout;
 mod seat;
+mod sparse;
+mod team;
 mod tune_search;
 
 use std::error::Error;
@@ -36,14 +45,81 @@ use std::time::Duration;
 use fastrand::Rng;
 use shuai_net::{Network, Shape};
 
-const SHAPE: Shape = Shape {
+const BASELINE_SHAPE: Shape = Shape {
     width: 256,
     layers: 6,
     heads: 8,
     hidden: 768,
+    dynamics: 0,
 };
 
+fn configured_shape() -> Result<Shape, Box<dyn Error>> {
+    let Ok(spec) = std::env::var("SHUAI_SHAPE") else {
+        return Ok(BASELINE_SHAPE);
+    };
+    let shape = match spec.as_str() {
+        "baseline" | "base" => BASELINE_SHAPE,
+        "medium" | "med" => Shape {
+            width: 192,
+            layers: 4,
+            heads: 6,
+            hidden: 576,
+            dynamics: 0,
+        },
+        "small" => Shape {
+            width: 128,
+            layers: 6,
+            heads: 4,
+            hidden: 384,
+            dynamics: 0,
+        },
+        "tiny" => Shape {
+            width: 128,
+            layers: 4,
+            heads: 4,
+            hidden: 384,
+            dynamics: 0,
+        },
+        custom => {
+            let nums: Result<Vec<usize>, _> = custom.split(',').map(str::parse).collect();
+            let nums = nums?;
+            let (&[width, layers, heads, hidden], &[dynamics]) = (match nums.split_at_checked(4) {
+                Some((base, [])) => (base, &[0][..]),
+                Some(parts) => parts,
+                None => (&[][..], &[][..]),
+            }) else {
+                return Err(
+                    "SHUAI_SHAPE must be baseline|medium|small|tiny or W,L,H,D[,dynamics]".into(),
+                );
+            };
+            Shape {
+                width,
+                layers,
+                heads,
+                hidden,
+                dynamics,
+            }
+        }
+    };
+    if !shape.width.is_multiple_of(32)
+        || !shape.hidden.is_multiple_of(32)
+        || shape.width != shape.heads * 32
+    {
+        return Err(
+            "TT shapes require width == heads * 32 and width, hidden multiples of 32".into(),
+        );
+    }
+    Ok(shape)
+}
+
+#[expect(clippy::too_many_lines, reason = "one arm for each command")]
 fn main() -> Result<(), Box<dyn Error>> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
@@ -60,10 +136,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(Duration::from_secs_f32(60.0 * minutes))
     };
     match arguments.as_slice() {
+        ["export-replay", input, output] => {
+            use std::io::Write;
+            let (replay, end) = shuai_sim::prelude::Replay::from_self_play(&fs::read(input)?)?;
+            if end > replay.finish().turn() {
+                eprintln!("Keep the JSON to preserve trailing waits through tick {end}.");
+            }
+            fs::File::create_new(output)?.write_all(&replay.encode())?;
+            Ok(())
+        }
         ["imitate", folder, output, rest @ ..] => {
             let first = match rest.get(1) {
                 Some(path) => load(path)?,
-                None => Network::random(SHAPE, &mut Rng::with_seed(0)),
+                None => Network::random(configured_shape()?, &mut Rng::with_seed(0)),
             };
             let first = (first.shape(), first.weights().to_vec());
             let time = minutes(rest.first())?;
@@ -71,7 +156,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         ["self-play", seed, output, rounds] => {
             let mut rng = Rng::with_seed(seed.parse()?);
-            let first = Network::random(SHAPE, &mut rng);
+            let shape = configured_shape()?;
+            let first = Network::random(shape, &mut rng);
             practice::practice(
                 &python,
                 &first,
@@ -79,6 +165,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 practice::Budget::Rounds(rounds.parse()?),
                 rng,
             )
+        }
+        ["ppo", seed, output, rounds, rest @ ..] => {
+            let mut rng = Rng::with_seed(seed.parse()?);
+            let first = match rest.first() {
+                Some(path) => load(path)?,
+                None => Network::random(configured_shape()?, &mut rng),
+            };
+            let first = match std::env::var("SHUAI_DYNAMICS") {
+                Ok(layers) if first.shape().dynamics == 0 => {
+                    first.with_dynamics(layers.parse()?, &mut rng)
+                }
+                _ => first,
+            };
+            ppo::train(&python, &first, Path::new(output), rounds.parse()?, rng)
         }
         ["practice", first, output, rest @ ..] => practice::practice(
             &python,
@@ -88,13 +188,32 @@ fn main() -> Result<(), Box<dyn Error>> {
             Rng::new(),
         ),
         ["compare", first, second] => compare::compare(&python, first, second),
+        ["rollout", weights, seed, pairs, settings @ ..] => {
+            let [first, second] =
+                [0, 1].map(|side| rollout::Settings::parse(settings.get(side).unwrap_or(&"")));
+            rollout::measure(
+                &python,
+                &load(weights)?,
+                seed.parse()?,
+                pairs.parse()?,
+                [first?, second?],
+            )
+        }
+        ["serve", weights, address, settings @ ..] => rollout::serve(
+            &python,
+            &load(weights)?,
+            address,
+            rollout::Settings::parse(settings.first().unwrap_or(&""))?,
+        ),
         ["tune-search", first, output, seed, generations] => tune_search::tune(
             first,
             Path::new(output),
             seed.parse()?,
             generations.parse()?,
         ),
-        _ => Err("use imitate, self-play, practice, compare or tune-search".into()),
+        _ => Err(
+            "use export-replay, imitate, self-play, ppo, practice, compare or tune-search".into(),
+        ),
     }
 }
 

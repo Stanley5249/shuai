@@ -6,6 +6,7 @@ import { DUEL_TURNS, LIVE_TIMING } from "./match.ts";
 import { serve } from "./serve.ts";
 
 const backend = process.env["SHUAI_BACKEND"];
+const searcher = process.env["SHUAI_SERVER"];
 const search = {
   sims: process.env["SHUAI_SEARCH_SIMS"],
   batch: process.env["SHUAI_SEARCH_BATCH"],
@@ -53,6 +54,7 @@ async function play(commands: string[], map: Duel["map"], replays: string) {
           SHUAI_POLICY: process.env["SHUAI_POLICY"],
           SHUAI_BACKEND: backend,
           SHUAI_PYTHON: process.env["SHUAI_PYTHON"],
+          SHUAI_SERVER: searcher,
           SHUAI_SEARCH_SIMS: search.sims,
           SHUAI_SEARCH_BATCH: search.batch,
           SHUAI_SEARCH_MS: search.ms,
@@ -128,6 +130,7 @@ await Bun.write(
     hashes,
     policy,
     backend,
+    searcher,
     search,
     seed,
     pairs,

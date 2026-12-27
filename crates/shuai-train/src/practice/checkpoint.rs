@@ -9,11 +9,16 @@ use std::sync::Arc;
 use fastrand::Rng;
 use safetensors::tensor::{Dtype, SafeTensors, TensorView, serialize_to_file};
 use serde::{Deserialize, Serialize};
+use shuai_net::Shape;
 use shuai_sim::prelude::Attack;
 
-use super::{Budget, Device, Episode, EpisodeReader, Table, Tier, build_game, push, replay_to};
+use super::{
+    Budget, Device, Episode, EpisodeReader, HyperParams, PolicyTarget, Table, Tier, build_game,
+    replay_to, tick_with_moves,
+};
 
 type Moves = [Vec<Option<Attack>>; 2];
+type Policies = [Vec<PolicyTarget>; 2];
 type Training = (Vec<Table>, VecDeque<Arc<Episode>>, Vec<EpisodeReader>);
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -26,6 +31,7 @@ pub(super) struct Origin {
 struct Active {
     origin: Origin,
     moves: Moves,
+    policies: Policies,
     openings: [Option<usize>; 2],
     rng: u64,
 }
@@ -34,6 +40,7 @@ struct Active {
 struct Completed {
     origin: Origin,
     moves: Moves,
+    policies: Policies,
     winner: usize,
 }
 
@@ -57,15 +64,25 @@ pub(super) struct Schedule {
 #[derive(Serialize, Deserialize)]
 pub(super) struct State {
     pub schedule: Schedule,
-    search: [f32; shuai_net::SEARCH_WEIGHTS],
+    shape: [usize; 4],
+    sp_candidates: usize,
+    #[serde(default)]
+    hyperparams: HyperParams,
     tables: Vec<Active>,
     episodes: Vec<Completed>,
     buffered: usize,
     readers: Vec<Reader>,
 }
 
+fn shape_array(shape: Shape) -> [usize; 4] {
+    [shape.width, shape.layers, shape.heads, shape.hidden]
+}
+
 impl State {
     pub fn capture(
+        shape: Shape,
+        sp_candidates: usize,
+        hyperparams: HyperParams,
         tables: &[Table],
         buffer: &VecDeque<Arc<Episode>>,
         readers: &[EpisodeReader],
@@ -79,6 +96,7 @@ impl State {
                     seed: t.seed,
                 },
                 moves: t.moves.clone(),
+                policies: t.policies.clone(),
                 openings: t.openings.each_ref().map(|o| o.as_ref().map(|(_, i)| *i)),
                 rng: t.rng.get_seed(),
             })
@@ -92,6 +110,7 @@ impl State {
                 episodes.push(Completed {
                     origin: episode.origin,
                     moves: episode.moves.clone(),
+                    policies: episode.policies.clone(),
                     winner: episode.winner,
                 });
                 id
@@ -111,7 +130,9 @@ impl State {
             .collect();
         Self {
             schedule,
-            search: shuai_net::SearchWeights::default().0,
+            shape: shape_array(shape),
+            sp_candidates,
+            hyperparams,
             tables,
             episodes,
             buffered: buffer.len(),
@@ -135,7 +156,7 @@ impl State {
         let mut tensors = SafeTensors::deserialize(bytes)?.tensors();
         let data = serde_json::to_vec(self)?;
         tensors.push((
-            "self_play_v1".into(),
+            "self_play_v2".into(),
             TensorView::new(Dtype::U8, vec![data.len()], &data)?,
         ));
         serialize_to_file(tensors, header.metadata().clone(), path)?;
@@ -146,16 +167,17 @@ impl State {
         let mut tables = Vec::new();
         for saved in self.tables {
             let mut t = Table::from_seed(saved.origin.tier, saved.origin.seed);
-            if saved.moves[0].len() != saved.moves[1].len() {
-                return Err("unequal live move counts".into());
+            if saved.moves[0].len() != saved.moves[1].len()
+                || saved.policies[0].len() != saved.moves[0].len()
+                || saved.policies[1].len() != saved.moves[1].len()
+            {
+                return Err("unequal live move or policy counts".into());
             }
             for (&first, &second) in saved.moves[0].iter().zip(&saved.moves[1]) {
+                let executed = tick_with_moves(&mut t.game, [first, second]);
                 for (player, seat) in t.seats.iter_mut().enumerate() {
-                    let action = [first, second][player];
-                    seat.observer.moved(action);
-                    push(&mut t.game, player, action);
+                    seat.observer.moved(executed[player]);
                 }
-                t.game.tick();
                 if t.game.winning_team().is_some() || t.game.turn() >= t.turn_limit {
                     return Err("checkpoint contains a finished live game".into());
                 }
@@ -164,6 +186,7 @@ impl State {
                 }
             }
             t.moves = saved.moves;
+            t.policies = saved.policies;
             for (opening, cursor) in t.openings.iter_mut().zip(saved.openings) {
                 match cursor {
                     None => *opening = None,
@@ -187,6 +210,8 @@ impl State {
             if turns == 0
                 || turns > tier.max_turns()
                 || e.moves[0].len() != e.moves[1].len()
+                || e.policies[0].len() != e.moves[0].len()
+                || e.policies[1].len() != e.moves[1].len()
                 || e.winner > 1
             {
                 return Err("invalid replay episode".into());
@@ -196,6 +221,7 @@ impl State {
                 setup,
                 warmup,
                 moves: e.moves,
+                policies: e.policies,
                 winner: e.winner,
                 total_turns: turns + warmup,
                 tier,
@@ -231,16 +257,34 @@ impl State {
     }
 }
 
-pub(super) fn load(path: &Path, budget: Budget, run_seed: u64) -> Result<State, Box<dyn Error>> {
+pub(super) fn load(
+    path: &Path,
+    budget: Budget,
+    run_seed: u64,
+    shape: Shape,
+    sp_candidates: usize,
+    hyperparams: HyperParams,
+) -> Result<State, Box<dyn Error>> {
     let bytes = fs::read(path)?;
-    let tensor = SafeTensors::deserialize(&bytes)?.tensor("self_play_v1").map_err(|_| "self-play requires a full checkpoint, not inference weights or optimizer state alone")?;
+    let tensor = SafeTensors::deserialize(&bytes)?
+        .tensor("self_play_v2")
+        .map_err(|_| {
+            "self-play requires a full v2 checkpoint, not inference weights or optimizer state alone"
+        })?;
     let state: State = serde_json::from_slice(tensor.data())?;
-    state.validate(budget, run_seed)?;
+    state.validate(budget, run_seed, shape, sp_candidates, hyperparams)?;
     Ok(state)
 }
 
 impl State {
-    fn validate(&self, budget: Budget, run_seed: u64) -> Result<(), Box<dyn Error>> {
+    fn validate(
+        &self,
+        budget: Budget,
+        run_seed: u64,
+        shape: Shape,
+        sp_candidates: usize,
+        hyperparams: HyperParams,
+    ) -> Result<(), Box<dyn Error>> {
         let s = &self.schedule;
         let expected_readers = if self.buffered >= super::MIN_EPISODES {
             super::READERS
@@ -249,14 +293,16 @@ impl State {
         };
         if !matches!(budget, Budget::Rounds(n) if n.get() == s.total)
             || s.run_seed != run_seed
-            || self.search.as_slice() != shuai_net::SearchWeights::default().0.as_slice()
+            || self.shape != shape_array(shape)
+            || self.sp_candidates != sp_candidates
+            || self.hyperparams != hyperparams
             || s.round == 0
             || s.round >= s.total
             || self.tables.len() != super::TABLES
-            || self.buffered > super::BUFFER_CAPACITY
+            || self.buffered > hyperparams.buffer_capacity
             || self.readers.len() != expected_readers
         {
-            return Err("incompatible or complete self-play checkpoint: use the original seed and total rounds".into());
+            return Err("incompatible or complete self-play checkpoint: use the original seed, shape, hyperparameters, and total rounds".into());
         }
         Ok(())
     }
@@ -269,6 +315,14 @@ mod tests {
     use crate::device::BOARD_INPUTS;
     use crate::seat::Seat;
 
+    const TEST_SHAPE: Shape = Shape {
+        width: 256,
+        layers: 6,
+        heads: 8,
+        hidden: 768,
+        dynamics: 0,
+    };
+
     #[test]
     fn only_an_unfinished_schedule_with_the_same_seed_and_budget_can_resume() {
         let budget = Budget::Rounds(12.try_into().unwrap());
@@ -279,7 +333,16 @@ mod tests {
             updates: 0,
             rng: 1,
         };
-        let mut state = State::capture(&[], &VecDeque::new(), &[], schedule);
+        let defaults = HyperParams::default();
+        let mut state = State::capture(
+            TEST_SHAPE,
+            4,
+            defaults,
+            &[],
+            &VecDeque::new(),
+            &[],
+            schedule,
+        );
         state.tables = (0..super::super::TABLES)
             .map(|_| Active {
                 origin: Origin {
@@ -287,19 +350,55 @@ mod tests {
                     seed: 2,
                 },
                 moves: [vec![], vec![]],
+                policies: [vec![], vec![]],
                 openings: [None, None],
                 rng: 0,
             })
             .collect();
-        state.validate(budget, 731).unwrap();
-        assert!(state.validate(budget, 732).is_err());
+        state
+            .validate(budget, 731, TEST_SHAPE, 4, defaults)
+            .unwrap();
         assert!(
             state
-                .validate(Budget::Rounds(11.try_into().unwrap()), 731)
+                .validate(budget, 732, TEST_SHAPE, 4, defaults)
+                .is_err()
+        );
+        assert!(
+            state
+                .validate(budget, 731, TEST_SHAPE, 8, defaults)
+                .is_err()
+        );
+        assert!(
+            state
+                .validate(
+                    budget,
+                    731,
+                    TEST_SHAPE,
+                    4,
+                    HyperParams {
+                        grad_clip: 2.5,
+                        ..defaults
+                    },
+                )
+                .is_err()
+        );
+        assert!(
+            state
+                .validate(
+                    Budget::Rounds(11.try_into().unwrap()),
+                    731,
+                    TEST_SHAPE,
+                    4,
+                    defaults,
+                )
                 .is_err()
         );
         state.schedule.round = 12;
-        assert!(state.validate(budget, 731).is_err());
+        assert!(
+            state
+                .validate(budget, 731, TEST_SHAPE, 4, defaults)
+                .is_err()
+        );
     }
 
     fn inputs(seat: &Seat) -> Vec<Bf16> {
@@ -312,18 +411,22 @@ mod tests {
     fn replay_restores_observations_and_readers_even_after_eviction() {
         let mut table = Table::from_seed(Tier::Tactical, 731);
         for _ in 0..8 {
+            let mut chosen = [None; 2];
             for (player, seat) in table.seats.iter_mut().enumerate() {
                 let action = seat
                     .observer
                     .actions()
                     .next()
                     .and_then(|i| seat.observer.frame().attack(i));
+                chosen[player] = action;
                 table.moves[player].push(action);
-                seat.observer.moved(action);
-                push(&mut table.game, player, action);
+                table.policies[player].push(PolicyTarget {
+                    entries: vec![(action, 127)],
+                });
             }
-            table.game.tick();
-            for seat in &mut table.seats {
+            let executed = tick_with_moves(&mut table.game, chosen);
+            for (player, seat) in table.seats.iter_mut().enumerate() {
+                seat.observer.moved(executed[player]);
                 seat.update(&table.game);
             }
         }
@@ -336,11 +439,12 @@ mod tests {
             setup: table.setup.clone(),
             warmup: table.warmup,
             moves: table.moves.clone(),
+            policies: table.policies.clone(),
             winner: 0,
             total_turns: table.game.turn(),
         });
         let mut reader = EpisodeReader::new(&[episode], Rng::with_seed(17));
-        reader.read_and_advance(&[], &mut inputs(&reader.seat));
+        reader.read_and_advance(&[], HyperParams::default().gamma, &mut inputs(&reader.seat));
         let schedule = Schedule {
             run_seed: 4,
             total: 12,
@@ -349,6 +453,9 @@ mod tests {
             rng: 12,
         };
         let state = State::capture(
+            TEST_SHAPE,
+            4,
+            HyperParams::default(),
             std::slice::from_ref(&table),
             &VecDeque::new(),
             std::slice::from_ref(&reader),

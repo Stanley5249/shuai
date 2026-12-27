@@ -12,7 +12,6 @@ from tt_shuai.ops.program import (
     WRITER,
     accessors,
     all_cores,
-    bits,
     buffers,
     compute,
     kernel,
@@ -132,6 +131,35 @@ class StateLayout:
         return flatten_weights(self.shape, matrices)
 
 
+# Words of the page that `step_settings` fills.
+SETTINGS = 16
+
+
+def step_settings(
+    config: OptimizerConfig, *, step: int, rate: float, max_norm: float, keep: float
+) -> torch.Tensor:
+    """Returns the numbers of one step as the bits of FP32, `[1, 1, 1, SETTINGS]`."""
+    b1, b2 = config.beta1, config.beta2
+    keep = min(keep, step / (step + 10.0))
+    numbers = [
+        max_norm,
+        b1,
+        1.0 - b1,
+        b2,
+        1.0 - b2,
+        1.0 / (1.0 - b1**step),
+        1.0 / (1.0 - b2**step),
+        config.epsilon,
+        1.0 - rate * config.weight_decay,
+        rate,
+        keep,
+        1.0 - keep,
+    ]
+    page = torch.zeros(1, 1, 1, SETTINGS, dtype=torch.float32)
+    page[..., : len(numbers)] = torch.tensor(numbers, dtype=torch.float32)
+    return page.view(torch.int32)
+
+
 def adamw_ema_step(
     layout: StateLayout,
     *,
@@ -141,46 +169,27 @@ def adamw_ema_step(
     avg: ttnn.Tensor,
     stacked_grads: Sequence[ttnn.Tensor],
     weights_bf16: Mapping[str, ttnn.Tensor],
-    config: OptimizerConfig,
-    step: int,
-    rate: float,
-    cut: float,
-    keep: float,
-    export_avg: bool = False,
+    norm_sq: ttnn.Tensor,
+    settings: ttnn.Tensor,
 ) -> None:
-    """Runs one fused FP32 AdamW + EMA + BF16 working-weight refresh over all parameters in one op."""
+    """Runs one fused FP32 AdamW + EMA + BF16 working-weight refresh over all parameters in one op.
+
+    The kernels read the numbers of the step from `settings`, as `step_settings` lists them, and
+    clip by the squared norm in the first element of `norm_sq`. A trace can therefore replay the
+    op. A norm that is not finite changes nothing.
+    """
     assert len(stacked_grads) == len(layout.groups)
     mesh = p.device()
     where = all_cores(mesh)
     runtime = per_core(mesh, layout.total_tiles)
-
-    b1, b2 = config.beta1, config.beta2
-    fix1 = 1.0 / (1.0 - b1**step)
-    fix2 = 1.0 / (1.0 - b2**step)
-    eff_keep = min(keep, step / (step + 10.0))
-    decay_keep = 1.0 - rate * config.weight_decay
-
-    compute_common = [
-        bits(cut),
-        bits(b1),
-        bits(1.0 - b1),
-        bits(b2),
-        bits(1.0 - b2),
-        bits(fix1),
-        bits(fix2),
-        bits(config.epsilon),
-        bits(decay_keep),
-        bits(rate),
-        bits(eff_keep),
-        bits(1.0 - eff_keep),
-        int(export_avg),
-    ]
 
     reader_common = [
         int(p.buffer_address()),
         int(m.buffer_address()),
         int(v.buffer_address()),
         int(avg.buffer_address()),
+        int(settings.buffer_address()),
+        int(norm_sq.buffer_address()),
     ]
     for group, grad in zip(layout.groups, stacked_grads, strict=True):
         reader_common.extend([group.tile_end, int(grad.buffer_address())])
@@ -204,7 +213,7 @@ def adamw_ema_step(
                 "adamw_ema_reader.cpp",
                 where,
                 READER,
-                accessors(p, stacked_grads[0]),
+                accessors(p, stacked_grads[0], settings, norm_sq),
                 common=reader_common,
                 runtime=runtime,
             ),
@@ -221,7 +230,6 @@ def adamw_ema_step(
                 where,
                 compute(full_sync=True, exact=exact_cbs),
                 (),
-                common=compute_common,
                 runtime=runtime,
             ),
         ],
@@ -234,6 +242,8 @@ def adamw_ema_step(
                 2: (FP32, 2),
                 3: (FP32, 2),
                 4: (FP32, 2),
+                5: (BF16, 1),
+                6: (FP32, 1),
                 16: (FP32, 2),
                 17: (FP32, 2),
                 18: (FP32, 2),
@@ -242,7 +252,7 @@ def adamw_ema_step(
             },
         ),
     )
-    tensors = [p, m, v, avg, *stacked_grads, *ordered_bf16]
+    tensors = [p, m, v, avg, *stacked_grads, *ordered_bf16, norm_sq, settings]
     ttnn.generic_op(tensors, program)
 
 

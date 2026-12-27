@@ -51,6 +51,9 @@ pub enum ReplayError {
     /// A move or surrender names a player who is not in the game.
     #[error("the replay names player {0}, who is not in the game")]
     Player(usize),
+    /// A self-play export cannot reproduce the recorded game.
+    #[error("invalid self-play recording: {0}")]
+    Recording(String),
     /// The map cannot start a game.
     #[error(transparent)]
     Setup(#[from] SetupError),
@@ -85,6 +88,79 @@ impl Replay {
             moves: game.moves().to_vec(),
             exits: game.exits().to_vec(),
         }
+    }
+
+    /// Reads a single self-play game exported by the recording SQL views.
+    /// Returns its explicit end tick, including waits after the last move.
+    ///
+    /// # Errors
+    /// Returns an error if the simulator cannot reproduce the events or result.
+    pub fn from_self_play(bytes: &[u8]) -> Result<(Self, u32), ReplayError> {
+        #[derive(serde::Deserialize)]
+        struct Recording {
+            game_id: String,
+            setup: Setup,
+            end_tick: u32,
+            winner: Option<usize>,
+            move_count: usize,
+            moves: Vec<Move>,
+            exits: Vec<(usize, u32)>,
+        }
+        let data: Recording =
+            serde_json::from_slice(bytes).map_err(|e| ReplayError::Recording(e.to_string()))?;
+        let grid = data.setup.grid;
+        // Bound allocations and playback before accepting an uploaded file.
+        if grid.width.saturating_mul(grid.height) > 65_536
+            || data.end_tick > 50_002
+            || data.setup.teams != [1, 2]
+            || !(0.1..=25.0).contains(&data.setup.speed)
+            || data
+                .setup
+                .cities
+                .iter()
+                .chain(&data.setup.neutrals)
+                .any(|c| !(0..=1_000_000).contains(&c.army))
+        {
+            return Err(ReplayError::Recording("unsupported map or duration".into()));
+        }
+        data.setup.validate()?;
+        if data.moves.len() != data.move_count
+            || data.moves.iter().any(|m| {
+                m.player >= 2
+                    || m.turn >= data.end_tick
+                    || m.start >= grid.size()
+                    || m.end >= grid.size()
+            })
+            || data.exits.iter().any(|&(p, t)| p >= 2 || t > data.end_tick)
+        {
+            return Err(ReplayError::Recording("invalid move or exit".into()));
+        }
+        let replay = Self {
+            id: data.game_id,
+            setup: data.setup,
+            moves: data.moves,
+            exits: data.exits,
+            usernames: vec!["P0".into(), "P1".into()],
+            colors: vec![0, 1],
+        };
+        let mut playback = replay.play();
+        for _ in 0..data.end_tick {
+            if playback.game().winning_team().is_some() {
+                return Err(ReplayError::Recording("end tick after victory".into()));
+            }
+            playback.tick();
+        }
+        while playback.surrender() {}
+        let game = playback.game();
+        if game.moves() != replay.moves
+            || game.exits() != replay.exits
+            || game.winning_team().map(|t| usize::from(t - 1)) != data.winner
+        {
+            return Err(ReplayError::Recording(
+                "events or winner disagree with simulation".into(),
+            ));
+        }
+        Ok((replay, data.end_tick))
     }
 
     /// Reads a `.gior` file.

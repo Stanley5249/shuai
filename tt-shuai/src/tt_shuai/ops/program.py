@@ -148,5 +148,10 @@ def buffers(
     ]
 
 
+def borrowed(index: int, tensor: ttnn.Tensor) -> Any:
+    """A circular buffer over the shards of `tensor`, so kernels use them without a copy."""
+    return ttnn.cb_descriptor_from_sharded_tensor(index, tensor)
+
+
 def all_cores(mesh: ttnn.MeshDevice) -> ttnn.CoreRangeSet:
     return cores(mesh)

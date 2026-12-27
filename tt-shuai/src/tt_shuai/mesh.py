@@ -29,6 +29,7 @@ class MeshContext:
         *,
         trace_region_size: int = 256_000_000,
         l1_small_size: int = 0,
+        queues: int = 1,
         device_ids: Sequence[int] | None = None,
     ) -> None:
         self.chips = chips
@@ -39,6 +40,7 @@ class MeshContext:
             kwargs: dict[str, Any] = {
                 "trace_region_size": trace_region_size,
                 "l1_small_size": l1_small_size,
+                "num_command_queues": queues,
             }
             if device_ids is not None:
                 kwargs["physical_device_ids"] = list(device_ids)
@@ -173,6 +175,26 @@ def cores(mesh: ttnn.MeshDevice) -> ttnn.CoreRangeSet:
     grid = mesh.compute_with_storage_grid_size()
     return ttnn.CoreRangeSet(
         [ttnn.CoreRange(ttnn.CoreCoord(0, 0), ttnn.CoreCoord(grid.x - 1, grid.y - 1))]
+    )
+
+
+def beside(tensor: ttnn.Tensor, columns: int) -> Any:
+    """Keeps an output of `columns` on the cores that hold the rows of a sharded `tensor`."""
+    if not tensor.is_sharded():
+        return DRAM
+    return row_shards(tensor.device(), int(tensor.padded_shape[-2]), columns)
+
+
+def row_shards(mesh: ttnn.MeshDevice, rows: int, columns: int) -> Any:
+    """L1 layout that gives every core an equal run of rows."""
+    grid = mesh.compute_with_storage_grid_size()
+    spec = ttnn.ShardSpec(
+        cores(mesh),
+        [rows // (grid.x * grid.y), columns],
+        ttnn.ShardOrientation.ROW_MAJOR,
+    )
+    return ttnn.MemoryConfig(
+        ttnn.TensorMemoryLayout.HEIGHT_SHARDED, ttnn.BufferType.L1, spec
     )
 
 

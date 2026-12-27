@@ -35,12 +35,15 @@ fn resumed_self_play_matches_an_uninterrupted_run() {
             .current_dir(dir.path())
             .env("TT_METAL_LOGS_PATH", dir.path().join("logs"))
             .env_remove("SHUAI_SNAPSHOTS")
+            .env_remove("SHUAI_RECORD")
             .env_remove("SHUAI_RESUME")
             .env("SHUAI_CHECKPOINT", format!("{name}.state"))
             .args(["self-play", "731", name, "3"])
             .stdout(Stdio::piped());
         if name == "resumed" {
-            command.env("SHUAI_RESUME", &first);
+            command
+                .env("SHUAI_RESUME", &first)
+                .env("SHUAI_RECORD", dir.path());
         }
         let mut run = command.spawn().unwrap();
         for line in BufReader::new(run.stdout.take().unwrap()).lines() {
@@ -51,6 +54,15 @@ fn resumed_self_play_matches_an_uninterrupted_run() {
             }
         }
         assert!(run.wait().unwrap().success());
+    }
+    for round in ["000002", "000003"] {
+        assert!(
+            dir.path()
+                .join("rounds")
+                .join(round)
+                .join("updates.parquet")
+                .is_file()
+        );
     }
     for suffix in [".state", ""] {
         let read = |name: &str| fs::read(dir.path().join(format!("{name}{suffix}"))).unwrap();

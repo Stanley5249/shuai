@@ -4,7 +4,7 @@ from typing import Any
 
 import ttnn
 
-from tt_shuai.mesh import BF16, allocate
+from tt_shuai.mesh import BF16, BFP8, allocate
 from tt_shuai.ops.program import (
     READER,
     TILE_BYTES,
@@ -12,19 +12,13 @@ from tt_shuai.ops.program import (
     accessors,
     addresses,
     all_cores,
+    borrowed,
     buffers,
     compute,
-    grid_cores,
     kernel,
 )
 from tt_shuai.shape import TILE
 
-SUM_CONFIG = ttnn.WormholeComputeKernelConfig(
-    math_fidelity=ttnn.MathFidelity.HiFi3,
-    math_approx_mode=False,
-    fp32_dest_acc_en=True,
-    packer_l1_acc=True,
-)
 # Conservative L1 budget for CBs (leaving margin for kernel binaries and runtime state).
 MAX_CB_BYTES = 1_200_000
 
@@ -35,7 +29,9 @@ def outer_product(
     *,
     out_dtype: Any = BF16,
 ) -> ttnn.Tensor:
-    """Computes `x^T @ grad` (`[1, 1, M, N]`) via L1-resident K-split Metalium kernel + reduction."""
+    """Computes `x^T @ grad` (`[1, 1, M, N]`) from a slice of rows on each core.
+
+    The cores send their partial tiles straight to the core that adds them up."""
     mesh = x.device()
     rows = int(x.shape[2])
     m_dim = int(x.shape[3])
@@ -47,50 +43,60 @@ def outer_product(
     k_tiles = rows // TILE
     m_tiles = m_dim // TILE
     n_tiles = n_dim // TILE
-    cores_list = grid_cores(mesh)
+    grid = mesh.compute_with_storage_grid_size()
+    # Neighbors in this order share no row or column, which spreads the traffic to a few owners.
+    cores_list = [
+        (x, (x + turn) % grid.y) for turn in range(grid.y) for x in range(grid.x)
+    ]
     num_cores = len(cores_list)
     parts = min(num_cores, k_tiles)
     # Assign each active core a contiguous chunk of K tile-rows.
     base, extra = divmod(k_tiles, parts)
     max_k = base + (1 if extra else 0)
 
-    # Check L1 CB footprint: cb_x (2*M_t) + cb_xt (max_k*M_t) + cb_g (max_k*N_t) + cb_out (8).
-    xt_dtype = BF16
-    cb_bytes = (
-        2 * m_tiles * TILE_BYTES[x.dtype]
-        + max_k * m_tiles * TILE_BYTES[xt_dtype]
-        + max_k * n_tiles * TILE_BYTES[grad.dtype]
-        + 8 * TILE_BYTES[out_dtype]
-    )
-    assert cb_bytes <= MAX_CB_BYTES, (
-        f"outer_product L1 CBs ({cb_bytes} B) exceed budget for ({rows}, {m_dim}, {n_dim})"
+    in_l1 = x.is_sharded() and grad.is_sharded()
+    tiles = m_tiles * n_tiles
+    # Every core adds up the partial tiles of its share of the sum, two at a time.
+    owned = -(-tiles // num_cores)
+    slots = parts + parts % 2
+    wide = next(n for n in (4, 3, 2, 1) if n_tiles % n == 0)
+
+    def sizes(turned: Any) -> dict[int, tuple[Any, int]]:
+        copies = {
+            0: (x.dtype, 2 * m_tiles),
+            1: (grad.dtype, max_k * n_tiles),
+        }
+        return (copies if not in_l1 else {}) | {
+            2: (turned, max_k * m_tiles),
+            3: (out_dtype, owned * slots),
+            16: (out_dtype, min(tiles, 8 * wide)),
+            17: (out_dtype, owned),
+        }
+
+    def footprint(turned: Any) -> int:
+        return sum(count * TILE_BYTES[kind] for kind, count in sizes(turned).values())
+
+    turned = BF16 if footprint(BF16) <= MAX_CB_BYTES else BFP8
+    assert footprint(turned) <= MAX_CB_BYTES, (
+        f"outer_product L1 CBs ({footprint(turned)} B) exceed budget for ({rows}, {m_dim}, {n_dim})"
     )
 
-    sub_m, sub_n = next(
-        (hm, hn)
-        for hm, hn in ((2, 2), (4, 1), (1, 4), (2, 1), (1, 2), (1, 1))
-        if m_tiles % hm == 0 and n_tiles % hn == 0
-    )
-
-    partials = allocate((parts, 1, m_dim, n_dim), out_dtype, mesh)
+    out = allocate((1, 1, m_dim, n_dim), out_dtype, mesh)
     where = all_cores(mesh)
 
     runtime: dict[tuple[int, int], list[int]] = {}
     k_cursor = 0
     for idx, core in enumerate(cores_list):
-        if idx < parts:
-            cnt = base + (1 if idx < extra else 0)
-            runtime[core] = [k_cursor, cnt, idx]
-            k_cursor += cnt
-        else:
-            runtime[core] = [0, 0, idx]
+        count = base + int(idx < extra) if idx < parts else 0
+        runtime[core] = [k_cursor, count, idx, len(range(idx, tiles, num_cores))]
+        k_cursor += count
 
-    cb_sizes: dict[int, tuple[Any, int]] = {
-        0: (x.dtype, 2 * m_tiles),
-        1: (grad.dtype, max_k * n_tiles),
-        2: (xt_dtype, max_k * m_tiles),
-        16: (out_dtype, 2 * sub_m * sub_n),
-    }
+    cbs = buffers(where, sizes(turned))
+    if in_l1:
+        cbs += [borrowed(0, x), borrowed(1, grad)]
+    places = [
+        mesh.worker_core_from_logical_core(ttnn.CoreCoord(*core)) for core in cores_list
+    ]
 
     program = ttnn.ProgramDescriptor(
         kernels=[
@@ -98,7 +104,7 @@ def outer_product(
                 "outer_reader.cpp",
                 where,
                 READER,
-                [m_tiles, n_tiles, *accessors(x, grad)],
+                [m_tiles, n_tiles, int(in_l1), parts, slots, *accessors(x, grad)],
                 common=addresses(x, grad),
                 runtime=runtime,
             ),
@@ -106,22 +112,20 @@ def outer_product(
                 "outer_writer.cpp",
                 where,
                 WRITER,
-                [m_tiles, n_tiles, sub_m, sub_n, *accessors(partials)],
-                common=addresses(partials),
+                [tiles, wide, slots, num_cores, *accessors(out)],
+                common=[*addresses(out), *(at.x << 16 | at.y for at in places)],
                 runtime=runtime,
             ),
             kernel(
                 "outer_compute.cpp",
                 where,
                 compute(ttnn.MathFidelity.HiFi2, fp32=True, approx=False),
-                [m_tiles, n_tiles, sub_m, sub_n],
+                [m_tiles, n_tiles, wide, slots],
                 runtime=runtime,
             ),
         ],
-        semaphores=[],
-        cbs=buffers(where, cb_sizes),
+        semaphores=[ttnn.SemaphoreDescriptor(0, ttnn.CoreType.WORKER, where, 0)],
+        cbs=cbs,
     )
-    ttnn.generic_op([x, grad, partials], program)
-    if parts == 1:
-        return partials
-    return ttnn.sum(partials, dim=0, keepdim=True, compute_kernel_config=SUM_CONFIG)
+    ttnn.generic_op([x, grad, out], program)
+    return out

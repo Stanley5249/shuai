@@ -13,6 +13,12 @@ void kernel_main() {
         return;
     }
 
+    constexpr uint32_t cb_apply = 6;
+    cb_wait_front(cb_apply, 1);
+    if (*reinterpret_cast<volatile tt_l1_ptr uint32_t*>(get_read_ptr(cb_apply)) == 0) {
+        return;
+    }
+
     const uint32_t p_addr = get_common_arg_val<uint32_t>(0);
     const uint32_t m_addr = get_common_arg_val<uint32_t>(1);
     const uint32_t v_addr = get_common_arg_val<uint32_t>(2);

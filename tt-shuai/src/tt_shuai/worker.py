@@ -5,20 +5,28 @@ EMA average, and AdamW moments resident on the Wormhole N300d mesh so training s
 zero weights or gradients across PCIe.
 """
 
+from collections.abc import Callable
 import dataclasses
+import json
 import os
 from pathlib import Path
+import queue
 import sys
+import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 import ttnn
 
-from tt_shuai.mesh import BF16, MeshContext, allocate, first, mapper
+from tt_shuai.mesh import BF16, DRAM, MeshContext, allocate, first, flight_span, mapper
 from tt_shuai.model import ShuaiModel
 from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
+from tt_shuai.stream import MOVE_WORDS, RIVAL_STRIDE, DreamMemory, Stream
+
+if TYPE_CHECKING:
+    from tt_shuai.diagnostics import Sample
 
 
 def _reply(message: str) -> None:
@@ -198,30 +206,43 @@ class _WorkerState:
         te = time.perf_counter_ns() if self.profile.enabled else 0
         ttnn.execute_trace(self.mesh, self.backward_trace, cq_id=0, blocking=False)
         to = time.perf_counter_ns() if self.profile.enabled else 0
+        samples: list[Sample] | None = [] if parts[4:] == ["stats"] else None
         norm = self.model.optimizer_step(
             self.stacked_grads,
             self.norm_sq,
             rate=rate,
             max_norm=max_norm,
             keep=keep,
+            samples=samples,
         )
         if self.profile.enabled:
             t_end = time.perf_counter_ns()
             self.profile.add("step.enqueue", to - te)
             self.profile.add("step.exec_and_opt", t_end - to)
             self.profile.add("step.total", t_end - t0)
-        return f"done {norm:.8g}"
+        reply = f"done {norm:.8g}"
+        if samples is not None:
+            reply += " " + json.dumps(samples, allow_nan=False, separators=(",", ":"))
+        return reply
 
     def dispatch(self, parts: list[str]) -> str:
         cmd = parts[0]
+        if cmd in {"answer", "learn", "step"} and len(parts) >= 6 and parts[-5] == "@":
+            run_id, attempt, training_round, step = parts[-4:]
+            with flight_span(
+                f"shuai.{cmd}",
+                int(training_round),
+                int(step),
+                int(attempt),
+                text=run_id,
+            ):
+                return self._execute(parts[:-5])
+        return self._execute(parts)
+
+    def _execute(self, parts: list[str]) -> str:
+        cmd = parts[0]
         reply = "done"
-        if cmd == "load":
-            self.model.load_weights(self.weights, reset_optimizer=False)
-        elif cmd == "init":
-            if len(parts) > 1:
-                self.model.keep = float(parts[1])
-            self.model.load_weights(self.weights, reset_optimizer=True)
-        elif cmd == "answer":
+        if cmd == "answer":
             self._run_forward("answer", self.answer_trace, self.answers)
         elif cmd == "learn":
             self._run_forward("learn", self.learn_trace, self.learned)
@@ -234,33 +255,159 @@ class _WorkerState:
             ttnn.execute_trace(self.mesh, self.backward_trace, cq_id=0, blocking=True)
             _unpack_stacked_grads(self.model, self.stacked_grads, self.gradient)
         else:
-            reply = self._dispatch_state(cmd, parts)
+            reply = _state(self.model, self.weights, parts)
         return reply
 
-    def _dispatch_state(self, cmd: str, parts: list[str]) -> str:
-        reply = "done"
-        if cmd == "use_average":
-            self.model.use_average()
-        elif cmd == "use_weights":
-            self.model.use_weights()
-        elif cmd == "export_average":
-            self.weights.copy_(self.model.read_average())
-        elif cmd == "export_weights":
-            self.weights.copy_(self.model.read_weights())
-        elif cmd == "save_checkpoint":
-            self.model.save_checkpoint(Path(" ".join(parts[1:])))
-        elif cmd == "load_checkpoint":
-            self.model.load_checkpoint(Path(" ".join(parts[1:])))
-            reply = f"done {self.model.steps}"
+
+def _state(model: ShuaiModel, weights: torch.Tensor, parts: list[str]) -> str:
+    """Runs the commands that move weights and optimizer state."""
+    cmd = parts[0]
+    if cmd == "init":
+        if len(parts) > 1:
+            model.keep = float(parts[1])
+        model.load_weights(weights, reset_optimizer=True)
+    elif cmd == "load":
+        model.load_weights(weights, reset_optimizer=False)
+    elif cmd == "use_average":
+        model.use_average()
+    elif cmd == "use_weights":
+        model.use_weights()
+    elif cmd == "export_average":
+        weights.copy_(model.read_average())
+    elif cmd == "export_weights":
+        weights.copy_(model.read_weights())
+    elif cmd == "save_checkpoint":
+        model.save_checkpoint(Path(" ".join(parts[1:])))
+    elif cmd == "load_checkpoint":
+        model.load_checkpoint(Path(" ".join(parts[1:])))
+        return f"done {model.steps}"
+    else:
+        raise ValueError(f"unknown worker command: {cmd}")
+    return "done"
+
+
+class _Waiter:
+    """Tells the trainer when the outputs of each half and the norm of each update are there.
+
+    It has a thread of its own, because the worker copies inputs of one half while the card
+    answers the other.
+    """
+
+    def __init__(self) -> None:
+        self.items: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        while (item := self.items.get()) is not None:
+            event, answer = item
+            ttnn.event_synchronize(event)
+            _reply(answer())
+
+    def add(self, event: Any, answer: Callable[[], str] = lambda: "done") -> None:
+        """Sends the reply once the event has passed, after all earlier replies."""
+        self.items.put((event, answer))
+
+    def close(self) -> None:
+        self.items.put(None)
+        self.thread.join()
+
+
+def _run_stream(stream: Stream, waiter: _Waiter, parts: list[str]) -> None:
+    """Runs one command. The waiter replies once per answered half and once per update."""
+    cmd, *args = parts
+    if cmd == "play":
+        waiter.add(stream.play(*map(int, args)))
+    elif cmd == "learn":
+        waiter.add(stream.learn(int(args[0])))
+    elif cmd == "backward":
+        if event := stream.backward(int(args[0])):
+            waiter.add(event)
+    elif cmd == "update":
+        samples: list[Sample] | None = [] if args[3:] == ["stats"] else None
+        rate, max_norm, keep = map(float, args[:3])
+        event = stream.update(rate, max_norm, keep, samples)
+
+        def answer() -> str:
+            reply = f"done {stream.read_norm():.8g}"
+            if samples is not None:
+                reply += " " + json.dumps(
+                    samples, allow_nan=False, separators=(",", ":")
+                )
+            return reply
+
+        waiter.add(event, answer)
+    else:
+        raise ValueError(f"unknown stream command: {cmd}")
+
+
+def _serve_stream(
+    mesh: ttnn.MeshDevice,
+    model: ShuaiModel,
+    ticks: int,
+    weights: torch.Tensor,
+    order: torch.Tensor,
+    *,
+    dream: DreamMemory | None,
+    rival: tuple[ShuaiModel, torch.Tensor] | None,
+    **shared: torch.Tensor,
+) -> None:
+    samples = (
+        "SHUAI_RECORD" in os.environ and os.getenv("SHUAI_GRADIENT_INTERVAL") != "0"
+    )
+    stream = Stream(
+        mesh,
+        model,
+        ticks,
+        order=order.view(torch.int32).numpy().view(np.uint32),
+        samples=samples,
+        dream=dream,
+        rival=rival,
+        **shared,
+    )
+    model.load_weights(weights, reset_optimizer=True)
+    # A thread gets the interpreter as soon as a call into TTNN returns.
+    sys.setswitchinterval(1e-5)
+    waiter = _Waiter()
+    _reply("ready")
+    busy = {"play", "learn", "backward", "update"}
+    for raw_line in sys.stdin:
+        parts = raw_line.split()
+        tag: list[str] = []
+        if len(parts) >= 6 and parts[-5] == "@":
+            parts, tag = parts[:-5], parts[-4:]
+        if not parts:
+            continue
+        if parts[0] == "load_rival" and rival is not None:
+            ttnn.synchronize_device(mesh)
+            rival[0].load_weights(weights)
+            _reply("done")
+        elif parts[0] not in busy:
+            _reply(_state(model, weights, parts))
+        elif tag:
+            run_id, attempt, training_round, step = tag
+            numbers = int(training_round), int(step), int(attempt)
+            with flight_span(f"shuai.{parts[0]}", *numbers, text=run_id):
+                _run_stream(stream, waiter, parts)
         else:
-            raise ValueError(f"unknown worker command: {cmd}")
-        return reply
+            _run_stream(stream, waiter, parts)
+    waiter.close()
+    ttnn.synchronize_device(mesh)
+    stream.release()
+    model.release()
+    if rival is not None:
+        rival[0].release()
 
 
 def main() -> None:
     path_str, boards_str, *sizes = sys.argv[1:]
     boards = int(boards_str)
-    shape = Shape(*map(int, sizes))
+    # A sixth size asks for a PPO stream with rounds of that many ticks. Three more give the ticks
+    # to imagine, the boards of each batch that do and the weight of their latent positions, and
+    # the last one asks for a rival.
+    shape = Shape(*map(int, sizes[:5]))
+    ticks, steps, dreamers, latent, has_rival = (*map(float, sizes[5:]), *[0.0] * 5)[:5]
+    ticks, steps, dreamers = int(ticks), int(steps), int(dreamers)
     size = shape.size()
     rows = boards * TOKENS
 
@@ -279,12 +426,49 @@ def main() -> None:
     inputs = part(torch.bfloat16, rows, INPUTS)
     outputs = part(torch.bfloat16, rows, OUTPUTS)
     slopes = part(torch.bfloat16, rows, OUTPUTS)
+    dream = None
+    if dreamers:
+        numbers = dreamers * TOKENS * sum(DreamMemory.columns(steps))
+        dream = DreamMemory(
+            steps,
+            dreamers,
+            moves=part(torch.int32, ticks, 2, steps * dreamers // 2 * MOVE_WORDS),
+            order=part(torch.int32, ticks * (steps + 1) * dreamers)
+            .numpy()
+            .view(np.uint32),
+            outputs=part(torch.bfloat16, numbers),
+            slopes=part(torch.bfloat16, numbers),
+            latent=latent,
+        )
+    rival_outputs = None
+    if has_rival:
+        rival_outputs = part(torch.bfloat16, rows // RIVAL_STRIDE, OUTPUTS)
     assert offset == mem.size
 
     chips = 2 if boards >= 2 and boards % 2 == 0 else 1
-    with MeshContext(chips=chips, trace_region_size=256_000_000) as mesh:
+    with MeshContext(
+        chips=chips, trace_region_size=256_000_000, queues=2 if ticks else 1
+    ) as mesh:
         model = ShuaiModel(mesh, shape, keep=0.995, with_optimizer=True)
         model.load_weights(weights, reset_optimizer=True)
+        if ticks:
+            rival = None
+            if rival_outputs is not None:
+                rival = ShuaiModel(mesh, shape, with_optimizer=False), rival_outputs
+                rival[0].load_weights(weights)
+            _serve_stream(
+                mesh,
+                model,
+                ticks,
+                weights,
+                gradient,
+                dream=dream,
+                rival=rival,
+                inputs=inputs,
+                outputs=outputs,
+                slopes=slopes,
+            )
+            return
 
         device_inputs = allocate(
             (1, 1, rows // chips, INPUTS), BF16, mesh, layout=ttnn.ROW_MAJOR_LAYOUT
@@ -310,17 +494,24 @@ def main() -> None:
         tape_holder: list[Any] = []
 
         def run_answer() -> ttnn.Tensor:
-            x = ttnn.tilize(device_inputs, use_multicore=True)
-            return ttnn.untilize(model.answer(x), use_multicore=True)
+            x = model.tiles(device_inputs)
+            return ttnn.untilize(
+                model.answer(x), use_multicore=True, memory_config=DRAM
+            )
 
         def run_learn() -> tuple[ttnn.Tensor, list[Any]]:
             tape: list[Any] = []
-            x = ttnn.tilize(device_inputs, use_multicore=True)
-            return ttnn.untilize(model.forward(x, tape), use_multicore=True), tape
+            x = model.tiles(device_inputs)
+            out = ttnn.untilize(
+                model.forward(x, tape), use_multicore=True, memory_config=DRAM
+            )
+            return out, tape
 
         def run_backward_reduce() -> tuple[list[ttnn.Tensor], ttnn.Tensor]:
-            g = ttnn.tilize(device_slopes, use_multicore=True)
-            grads = model.backward(list(tape_holder), g)
+            g = model.tiles(device_slopes)
+            grads = model.backward(
+                list(tape_holder), g, lambda: model.tiles(device_inputs)
+            )
             return model.reduce_and_norm(grads)
 
         # Warm up and compile EVERY program BEFORE capturing traces.
@@ -329,7 +520,17 @@ def main() -> None:
         tape_holder.clear()
         tape_holder.extend(_t0)
         _s0, _n0 = run_backward_reduce()
-        model.optimizer_step(_s0, _n0, rate=1e-4, max_norm=0.5, keep=0.995)
+        model.optimizer_step(
+            _s0,
+            _n0,
+            rate=1e-4,
+            max_norm=0.5,
+            keep=0.995,
+            samples=[]
+            if "SHUAI_RECORD" in os.environ
+            and os.getenv("SHUAI_GRADIENT_INTERVAL") != "0"
+            else None,
+        )
         model.use_average()
         model.use_weights()
         ttnn.synchronize_device(mesh)

@@ -47,13 +47,13 @@ def main() -> None:
         weights = random_weights(shape, seed=args.seed)
 
     gen = torch.Generator().manual_seed(args.seed + 1)
-    boards = torch.rand(4, TOKENS, INPUTS, generator=gen) * (
-        torch.rand(4, TOKENS, INPUTS, generator=gen) < 0.3
+    boards = torch.rand(16, TOKENS, INPUTS, generator=gen) * (
+        torch.rand(16, TOKENS, INPUTS, generator=gen) < 0.3
     )
 
     # CPU PyTorch reference timing
     cpu_results: dict[str, dict[str, float]] = {}
-    for batch in (1, 4):
+    for batch in (1, 4, 8, 16):
         for _ in range(3):
             forward_reference(shape, weights, boards[:batch])
         times: list[float] = []
@@ -66,12 +66,12 @@ def main() -> None:
     # TT single-chip timing
     tt_results: dict[str, dict[str, float]] = {}
     errors: dict[str, float] = {}
-    with MeshContext(chips=1, trace_region_size=64_000_000) as mesh:
+    with MeshContext(chips=1, trace_region_size=128_000_000) as mesh:
         t_init = time.perf_counter()
-        engine = InferenceEngine(mesh, shape, weights, max_batch=4)
+        engine = InferenceEngine(mesh, shape, weights, max_batch=16)
         startup_s = time.perf_counter() - t_init
 
-        for batch in (1, 4):
+        for batch in (1, 4, 8, 16):
             ref = forward_reference(shape, weights, boards[:batch])
             got = engine.infer(boards[:batch])
             errors[f"batch_{batch}_rel_l2"] = round(

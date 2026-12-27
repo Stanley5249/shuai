@@ -142,6 +142,11 @@ impl Host {
                     .map(|sandbox| self.show(sandbox));
             }
             Request::Open { file } => {
+                if file.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+                    let sandbox = Sandbox::open_self_play(&file, Arc::clone(&self.roster))
+                        .map_err(|error| error.to_string())?;
+                    return Ok(self.show(sandbox));
+                }
                 let replay = Replay::decode(&file).map_err(|error| error.to_string())?;
                 return Ok(self.show(Sandbox::open(&replay, Arc::clone(&self.roster))));
             }
@@ -409,6 +414,38 @@ mod tests {
         for field in ["armies", "terrain", "scores", "winning_team", "end"] {
             assert_eq!(replayed[field], last[field], "{field}");
         }
+    }
+
+    #[test]
+    fn self_play_preserves_trailing_waits_and_exports_standard_moves() {
+        let mut host = Host::default();
+        let setup: Setup = "A . . B".parse().unwrap();
+        let mut data = json!({
+            "game_id":"wait", "setup":setup, "end_tick":200, "winner":null, "move_count":0,
+            "moves":[], "exits":[]
+        });
+        let open = |game: &Value| json!({"type":"open","file":serde_json::to_vec(game).unwrap()});
+        ask(&mut host, &open(&data)).unwrap();
+        for tick in [200, 0, 123, 500] {
+            ask(&mut host, &json!({"type":"seek","turn":tick})).unwrap();
+            let view = ask(&mut host, &json!({"type":"view","viewer":null})).unwrap();
+            assert_eq!(view["end"], 200);
+            assert_eq!(view["turn"], tick.min(200));
+        }
+        data["move_count"] = json!(1);
+        ask(&mut host, &open(&data)).unwrap_err();
+        data["moves"] = json!([{"player":0,"start":0,"end":1,"half":false,"turn":4}]);
+        ask(&mut host, &open(&data)).unwrap();
+        let file = ask(&mut host, &json!({"type":"record"})).unwrap();
+        let bytes: Vec<u8> = serde_json::from_value(file).unwrap();
+        let replay = Replay::decode(&bytes).unwrap();
+        assert_eq!(replay.moves.len(), 1);
+        assert_eq!(replay.finish().turn(), 5);
+        data["winner"] = json!(1);
+        ask(&mut host, &open(&data)).unwrap_err();
+        data["winner"] = json!(null);
+        data["moves"][0]["player"] = json!(42);
+        ask(&mut host, &open(&data)).unwrap_err();
     }
 
     #[test]

@@ -18,6 +18,11 @@ name = "live_match"
 path = "examples/live_match/main.rs"
 test = true
 
+[[example]]
+name = "tt_arena"
+path = "examples/tt_arena.rs"
+test = true
+
 [dependencies]
 fastrand.workspace = true
 memmap2.workspace = true

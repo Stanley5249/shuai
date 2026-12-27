@@ -92,6 +92,7 @@ mod tests {
             layers: 0,
             heads: 1,
             hidden: 32,
+            dynamics: 0,
         };
         let mut optimizer = Optimizer::new(shape, vec![1.0; shape.size()], 0.9);
         for _ in 0..500 {

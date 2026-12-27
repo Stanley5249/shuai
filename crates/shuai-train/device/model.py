@@ -10,7 +10,7 @@ import torch
 import ttnn
 
 TOKENS = 64
-INPUTS = 320
+INPUTS = 512
 OUTPUTS = 96
 EPSILON = 1e-6
 

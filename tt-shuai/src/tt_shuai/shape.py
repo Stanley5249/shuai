@@ -10,8 +10,10 @@ from safetensors.torch import save_file
 import torch
 
 TOKENS = 64
-INPUTS = 320
+INPUTS = 512
 OUTPUTS = 96
+# What only learning and imagination read from a token: the opponent's moves, the board and the economy.
+FORESIGHT = 128
 EPSILON = 1e-6
 TILE = 32
 SEARCH_WEIGHTS = 24
@@ -25,13 +27,15 @@ class Shape:
     layers: int
     heads: int
     hidden: int
+    # Layers that turn a latent position and both moves into the next latent position.
+    dynamics: int = 0
 
     def matrices(self) -> list[tuple[str, int, int]]:
         """Names, rows, and columns in the exact order of `shuai_net::Shape::matrices`."""
         width, hidden = self.width, self.hidden
         layers = [
             (f"{layer}.{name}", rows, columns)
-            for layer in range(self.layers)
+            for layer in range(self.layers + self.dynamics)
             for name, rows, columns in (
                 ("attend", width, 3 * width),
                 ("join", width, width),
@@ -39,11 +43,19 @@ class Shape:
                 ("narrow", hidden, width),
             )
         ]
-        return [
+        base = [
             ("embed", INPUTS, width),
             ("place", TOKENS, width),
-            *layers,
+            *layers[: 4 * self.layers],
             ("answer", width, OUTPUTS),
+        ]
+        if not self.dynamics:
+            return base
+        return [
+            *base,
+            ("act", INPUTS, width),
+            *layers[4 * self.layers :],
+            ("foresee", width, FORESIGHT),
         ]
 
     def size(self) -> int:
@@ -78,7 +90,7 @@ def random_weights(shape: Shape, seed: int = 0) -> torch.Tensor:
     parts: list[torch.Tensor] = []
     for name, rows, columns in shape.matrices():
         last = name.rsplit(".", maxsplit=1)[-1]
-        if last in ("place", "answer"):
+        if last in ("place", "answer", "foresee"):
             gain = 0.1
         elif last in ("join", "narrow"):
             gain = 1.0 / math.sqrt(2.0 * shape.layers)
@@ -122,6 +134,7 @@ def load_safetensors(
             layers=int(meta["layers"]),
             heads=int(meta["heads"]),
             hidden=int(meta["hidden"]),
+            dynamics=int(meta.get("dynamics", 0)),
         )
         parts: list[torch.Tensor] = []
         for name, rows, columns in shape.matrices():
@@ -158,10 +171,13 @@ def save_safetensors(
     if search_weights is not None:
         matrices["search.weights"] = search_weights.float().contiguous()
     metadata = {
+        "format": "v2",
+        "inputs": str(INPUTS),
         "width": str(shape.width),
         "layers": str(shape.layers),
         "heads": str(shape.heads),
         "hidden": str(shape.hidden),
+        "dynamics": str(shape.dynamics),
     }
     save_file(matrices, str(partial), metadata=metadata)
     partial.replace(target)

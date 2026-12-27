@@ -113,7 +113,7 @@ def test_attn_fwd_and_bwd_match_fp32_reference(
 
 @pytest.mark.parametrize(
     ("m_dim", "n_dim"),
-    [(256, 768), (768, 256), (320, 256), (256, 96)],
+    [(256, 768), (768, 256), (512, 256), (256, 96)],
 )
 def test_outer_product_matches_fp32_reference(
     mesh: ttnn.MeshDevice,
@@ -126,7 +126,7 @@ def test_outer_product_matches_fp32_reference(
     g_h = torch.randn(rows, n_dim, generator=gen) * 0.5
     ref = x_h.T @ g_h
 
-    x_dtype = BF16 if m_dim == 320 else BFP8
+    x_dtype = BF16 if m_dim == 512 else BFP8
     g_dtype = BFP8 if n_dim == 768 else BF16
     x_dev = upload(mesh, x_h[None, None].to(torch.bfloat16), dtype=x_dtype)
     g_dev = upload(mesh, g_h[None, None].to(torch.bfloat16), dtype=g_dtype)

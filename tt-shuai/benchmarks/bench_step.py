@@ -25,7 +25,10 @@ def run_benchmark(
     warmup: int = 3,
     steps: int = 15,
     seed: int = 0,
+    gradient_interval: int = 0,
 ) -> dict[str, float | int]:
+    if not 0 <= gradient_interval <= steps:
+        raise ValueError("gradient interval must be between zero and steps")
     chips = int(mesh.get_num_devices())
     assert boards % chips == 0
     boards_per_chip = boards // chips
@@ -91,7 +94,13 @@ def run_benchmark(
 
     # Warm up all programs (including AdamW+EMA) BEFORE capturing traces.
     _out0, _stacked0, _norm0 = run_fwd_bwd_reduce()
-    model.optimizer_step(_stacked0, _norm0, rate=4e-4, max_norm=0.5)
+    model.optimizer_step(
+        _stacked0,
+        _norm0,
+        rate=4e-4,
+        max_norm=0.5,
+        samples=[] if gradient_interval else None,
+    )
     ttnn.synchronize_device(mesh)
     del _out0, _stacked0, _norm0
     model.load_weights(init, reset_optimizer=True)
@@ -110,18 +119,42 @@ def run_benchmark(
 
     # 3. Full train step: fwd_bwd_reduce trace + on-device AdamW+EMA+BF16 refresh
     opt_ms: list[float] = []
-    full_ms: list[float] = []
-    with flight_span("tt-pilot.phase", text="train_step"):
-        for _ in range(steps):
-            t0 = time.perf_counter()
+
+    def time_steps(interval: int) -> list[float]:
+        times = []
+        for step in range(1, steps + 1):
+            rows = [] if interval and step % interval == 0 else None
+            start = time.perf_counter()
             ttnn.execute_trace(mesh, bwd_trace, cq_id=0, blocking=False)
-            t_opt = time.perf_counter()
-            model.optimizer_step(stacked, norm_sq, rate=4e-4, max_norm=0.5)
+            model.optimizer_step(
+                stacked, norm_sq, rate=4e-4, max_norm=0.5, samples=rows
+            )
+            if rows is not None:
+                assert len(rows) == len(model.layout.entries)
+                json.dumps(rows, allow_nan=False, separators=(",", ":"))
             ttnn.synchronize_device(mesh)
-            t1 = time.perf_counter()
-            full_ms.append((t1 - t0) * 1e3)
-            # Isolated optimizer time measured right below.
-            _ = t_opt
+            times.append((time.perf_counter() - start) * 1e3)
+        return times
+
+    with flight_span("tt-pilot.phase", text="train_step"):
+        full_ms = time_steps(0)
+    comparison: dict[str, float | int] = {}
+    if gradient_interval:
+        baseline = model.read_weights()
+        model.load_weights(init, reset_optimizer=True)
+        ttnn.synchronize_device(mesh)
+        with flight_span("tt-pilot.phase", text="sampled_train_step"):
+            measured = time_steps(gradient_interval)
+        sampled = measured[gradient_interval - 1 :: gradient_interval]
+        if not torch.equal(baseline, model.read_weights()):
+            raise AssertionError("sampling changed FP32 master weights")
+        comparison = {
+            "gradient_interval": gradient_interval,
+            "samples": len(sampled),
+            "sample_step_ms": sum(sampled) / len(sampled),
+            "enabled_mean_ms": sum(measured) / steps,
+            "overhead_percent": 100 * (sum(measured) / sum(full_ms) - 1),
+        }
 
     # Isolated optimizer kernel time (warm)
     for _ in range(warmup):
@@ -134,7 +167,7 @@ def run_benchmark(
         opt_ms.append((time.perf_counter() - t0) * 1e3)
 
     final_w_norm = float(model.read_weights().square().mean().item())
-    del bwd_out, stacked, norm_sq
+    del bwd_out
     ttnn.release_trace(mesh, bwd_trace)
     free(x_dev, g_dev)
     model.release()
@@ -143,6 +176,7 @@ def run_benchmark(
         return sum(xs) / len(xs)
 
     summary = {
+        **comparison,
         "boards": boards,
         "chips": chips,
         "seed": seed,
@@ -201,6 +235,7 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=15)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--chips", type=int, default=2)
+    parser.add_argument("--gradient-interval", type=int, default=0)
     args = parser.parse_args()
 
     with MeshContext(chips=args.chips, trace_region_size=256_000_000) as mesh:
@@ -210,6 +245,7 @@ def main() -> None:
             warmup=args.warmup,
             steps=args.steps,
             seed=args.seed,
+            gradient_interval=args.gradient_interval,
         )
     print(json.dumps(summary, indent=2))
 

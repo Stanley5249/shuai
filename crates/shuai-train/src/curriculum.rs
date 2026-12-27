@@ -74,7 +74,15 @@ pub fn build_game(tier: Tier, rng: &mut Rng) -> (Setup, u32, Game, [usize; 2], u
             let warmup = if rng.f32() < 0.30 { rng.u32(2..=12) } else { 0 };
             (setup, warmup)
         }
-        Tier::Full => (random_map(&[1, 2], rng.u64((1 << 32)..)), 0),
+        Tier::Full => {
+            let mut setup = random_map(&[1, 2], rng.u64((1 << 32)..));
+            // `random_map` places general 0 first and constrains general 1 away from it, pushing
+            // general 1 slightly closer to edges; swap seats with 50% probability for symmetry.
+            if rng.bool() {
+                setup.generals.swap(0, 1);
+            }
+            (setup, 0)
+        }
     };
     let mut game = Game::new(&setup).expect("curriculum maps are valid");
     for _ in 0..warmup {

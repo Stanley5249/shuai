@@ -6,13 +6,20 @@ import pytest
 import torch
 import ttnn
 
-from tt_shuai.mesh import BF16, FP32, MeshContext, first, gather_host, upload
+from tt_shuai.mesh import BF16, DRAM, FP32, MeshContext, first, gather_host, upload
 from tt_shuai.model import ShuaiModel
-from tt_shuai.ops.optimizer import StateLayout, adamw_ema_step, state_to_bf16
+from tt_shuai.ops.optimizer import (
+    StateLayout,
+    adamw_ema_step,
+    state_to_bf16,
+    step_settings,
+)
 from tt_shuai.reference import (
     OptimizerConfig,
     ReferenceOptimizer,
     forward_backward_reference,
+    imagine_reference,
+    represent_reference,
 )
 from tt_shuai.shape import (
     DEFAULT_SHAPE,
@@ -24,6 +31,7 @@ from tt_shuai.shape import (
     random_weights,
     unflatten_weights,
 )
+from tt_shuai.stream import DreamMemory
 
 pytestmark = pytest.mark.device
 
@@ -62,7 +70,6 @@ def test_adamw_ema_kernel_matches_cpu_reference(mesh: ttnn.MeshDevice):
         rate = 1e-3 * step
         max_norm = 0.5
         ref_norm = ref.step(grad_bf16, rate=rate, max_norm=max_norm)
-        cut = min(1.0, max_norm / max(ref_norm, 1e-12))
 
         grad_mats = unflatten_weights(shape, grad_bf16)
         stacked_grads = []
@@ -80,11 +87,13 @@ def test_adamw_ema_kernel_matches_cpu_reference(mesh: ttnn.MeshDevice):
             avg=avg,
             stacked_grads=stacked_grads,
             weights_bf16=w_bf16,
-            config=cfg,
-            step=step,
-            rate=rate,
-            cut=cut,
-            keep=0.95,
+            norm_sq=upload(mesh, torch.full((1, 1, 1, 1), ref_norm**2), dtype=FP32),
+            settings=upload(
+                mesh,
+                step_settings(cfg, step=step, rate=rate, max_norm=max_norm, keep=0.95),
+                dtype=ttnn.uint32,
+                layout=ttnn.ROW_MAJOR_LAYOUT,
+            ),
         )
 
     got_p = layout.unpack_host(first(p))
@@ -97,18 +106,22 @@ def test_adamw_ema_kernel_matches_cpu_reference(mesh: ttnn.MeshDevice):
     assert (got_m - ref.first).norm() / ref.first.norm() < 1e-4
     assert (got_v - ref.second).norm() / ref.second.norm() < 1e-3
 
-    # Verify BF16 working weights match `p` converted to BF16.
+    # Verify BF16 working weights match `p` converted to BF16 (allowing 1-ULP midpoint tie differences).
     p_mats = unflatten_weights(shape, got_p)
     for name, mat in p_mats.items():
-        got_w = first(w_bf16[name]).float()[0, 0]
-        assert torch.allclose(got_w, mat.to(torch.bfloat16).float(), atol=1e-6)
+        got_w = first(w_bf16[name]).to(torch.bfloat16)[0, 0]
+        exp_w = mat.to(torch.bfloat16)
+        ulp_diff = (got_w.view(torch.int16) - exp_w.view(torch.int16)).abs()
+        assert int(ulp_diff.max().item()) <= 1
 
     # Verify `state_to_bf16` switches active BF16 weights to `avg`.
     state_to_bf16(layout, avg, w_bf16)
     avg_mats = unflatten_weights(shape, got_avg)
     for name, mat in avg_mats.items():
-        got_w = first(w_bf16[name]).float()[0, 0]
-        assert torch.allclose(got_w, mat.to(torch.bfloat16).float(), atol=1e-6)
+        got_w = first(w_bf16[name]).to(torch.bfloat16)[0, 0]
+        exp_w = mat.to(torch.bfloat16)
+        ulp_diff = (got_w.view(torch.int16) - exp_w.view(torch.int16)).abs()
+        assert int(ulp_diff.max().item()) <= 1
 
 
 def test_full_model_forward_backward_multistep_and_resume(
@@ -217,4 +230,154 @@ def test_full_model_forward_backward_multistep_and_resume(
     assert torch.equal(v_res, v_cont)
 
     model2.release()
+    model.release()
+
+
+def test_l1_layout_matches_the_reference_and_replays(mesh: ttnn.MeshDevice):
+    """Checks the sharded pass, and that a replayed trace repeats its own first answers."""
+    shape = Shape(width=128, layers=6, heads=4, hidden=384)
+    boards = 1024
+    init = random_weights(shape, seed=3)
+    gen = torch.Generator().manual_seed(8)
+    inputs = torch.rand(boards, TOKENS, INPUTS, generator=gen)
+    inputs = (inputs * (inputs > 0.7)).bfloat16()
+    slopes = (torch.randn(boards, TOKENS, OUTPUTS, generator=gen) / boards).bfloat16()
+
+    def send(tensor: torch.Tensor) -> ttnn.Tensor:
+        rows = tensor.reshape(2, 1, boards // 2 * TOKENS, -1)
+        return upload(mesh, rows, layout=ttnn.ROW_MAJOR_LAYOUT, shard=0)
+
+    model = ShuaiModel(mesh, shape, with_optimizer=False)
+    model.load_weights(init)
+    x, g = send(inputs), send(slopes)
+    assert model.tiles(x).is_sharded()
+
+    def run() -> tuple[ttnn.Tensor, ttnn.Tensor, list[ttnn.Tensor]]:
+        tape: list[object] = []
+        answer = ttnn.to_memory_config(model.answer(model.tiles(x)), DRAM)
+        out = ttnn.to_memory_config(model.forward(model.tiles(x), tape), DRAM)
+        grads = model.backward(tape, model.tiles(g), lambda: model.tiles(x))
+        return answer, out, model.reduce_and_norm(grads)[0]
+
+    def read(tensors: list[ttnn.Tensor]) -> list[torch.Tensor]:
+        return [torch.stack([p.float() for p in gather_host(t)]) for t in tensors]
+
+    answer, out, stacked = run()
+    first_run = read([answer, out, *stacked])
+    del answer, out, stacked
+    ref_out, ref_grads = forward_backward_reference(
+        shape, init, inputs.float(), slopes.float()
+    )
+    assert torch.equal(first_run[0], first_run[1])
+    got = first_run[0].reshape(ref_out.shape)
+    assert (got - ref_out).norm() / ref_out.norm() < 0.035
+    for group, grads in zip(model.layout.groups, first_run[2:], strict=True):
+        assert torch.equal(grads[0], grads[1])
+        ref = torch.cat([ref_grads[name] for name in group.names])
+        error = (grads[0].reshape(ref.shape) - ref).norm() / ref.norm()
+        assert error < 0.15, f"gradient error {error:.4f} at width {group.columns}"
+
+    trace = ttnn.begin_trace_capture(mesh, cq_id=0)
+    answer, out, stacked = run()
+    ttnn.end_trace_capture(mesh, trace, cq_id=0)
+    for _ in range(3):
+        ttnn.execute_trace(mesh, trace, cq_id=0, blocking=True)
+    for before, after in zip(first_run, read([answer, out, *stacked]), strict=True):
+        assert torch.equal(before, after)
+    ttnn.release_trace(mesh, trace)
+    model.release()
+
+
+def test_matrix_statistics_match_fp32_state(mesh: ttnn.MeshDevice):
+    shape = DEFAULT_SHAPE
+    model = ShuaiModel(mesh, shape, keep=0.995)
+    initial = random_weights(shape, seed=41)
+    initial[: INPUTS * shape.width] = 0
+    model.load_weights(initial, reset_optimizer=True)
+    gen = torch.Generator().manual_seed(45)
+    gradients = {}
+    for name, rows, columns in shape.matrices():
+        grad = torch.randn((1, 1, rows, columns), generator=gen).bfloat16()
+        grad[:, :, ::3, ::2] = 0
+        if name == "place":
+            grad.zero_()
+        gradients[name] = upload(mesh, grad, dtype=BF16)
+    stacked, norm_sq = model.reduce_and_norm(gradients)
+    samples = []
+    norm = model.optimizer_step(
+        stacked, norm_sq, rate=0.001, max_norm=0.5, samples=samples
+    )
+    updated = model.read_weights()
+    assert len(samples) == len(shape.matrices())
+    energy = 0.0
+    for row in samples:
+        name = row["matrix"]
+        start, end = shape.spans()[name]
+        old = initial[start:end]
+        grad = first(gradients[name]).float() * 2
+        assert row["gradient_l2"] == pytest.approx(grad.norm().item(), rel=0.002)
+        assert row["max_abs"] == grad.abs().max().item()
+        assert row["zero_ratio"] == pytest.approx(
+            (grad == 0).float().mean().item(), abs=1e-6
+        )
+        if old.norm().item():
+            ratio = (updated[start:end] - old).norm() / old.norm()
+            assert row["update_ratio"] == pytest.approx(ratio.item(), rel=0.002)
+        else:
+            assert row["update_ratio"] is None
+        energy += row["gradient_l2"] ** 2
+    assert energy**0.5 == pytest.approx(norm, rel=0.002)
+    model.release()
+
+
+def test_imagined_steps_match_the_reference(mesh: ttnn.MeshDevice):
+    """Checks the unrolled dynamics against autograd, with weights that several steps share."""
+    shape = Shape(width=128, layers=2, heads=4, hidden=384, dynamics=1)
+    boards, steps, pull = 256, 3, 40.0
+    init = random_weights(shape, seed=5)
+    gen = torch.Generator().manual_seed(6)
+    inputs = torch.rand(boards, TOKENS, INPUTS, generator=gen)
+    inputs = (inputs * (inputs > 0.7)).bfloat16()
+    moves = [
+        (torch.rand(boards, TOKENS, INPUTS, generator=gen) > 0.99).bfloat16()
+        for _ in range(steps)
+    ]
+    slopes = [
+        (torch.randn(boards, TOKENS, columns, generator=gen) / boards).bfloat16()
+        for columns in DreamMemory.columns(steps)
+    ]
+
+    def send(tensor: torch.Tensor) -> ttnn.Tensor:
+        rows = tensor.reshape(2, 1, boards // 2 * TOKENS, -1)
+        return upload(mesh, rows, layout=ttnn.ROW_MAJOR_LAYOUT, shard=0)
+
+    futures = [inputs.roll(k + 1, dims=0) for k in range(steps)]
+    model = ShuaiModel(mesh, shape, with_optimizer=False)
+    model.load_weights(init)
+    x, acts, g = send(inputs), list(map(send, moves)), list(map(send, slopes))
+    goals = [model.represent(model.tiles(send(future))) for future in futures]
+    tape: list[object] = []
+    outs = model.imagine(model.tiles(x), lambda k: model.tiles(acts[k]), steps, tape)
+    grads = model.imagine_backward(
+        tape,
+        g,
+        lambda: model.tiles(x),
+        lambda k: model.tiles(acts[k]),
+        goals=goals,
+        pull=pull,
+    )
+    assert not tape
+    ref_goals = [represent_reference(shape, init, future) for future in futures]
+    ref_outs, ref_grads = imagine_reference(
+        shape, init, inputs, moves, slopes, goals=ref_goals, pull=pull
+    )
+    for place, (out, ref) in enumerate(zip(outs, ref_outs, strict=True)):
+        got = torch.cat([part.float() for part in gather_host(out)]).reshape(ref.shape)
+        error = (got - ref).norm() / ref.norm()
+        assert error < 0.05, f"output {place} differs by {error:.4f}"
+    assert grads.keys() == ref_grads.keys()
+    for name, ref in ref_grads.items():
+        got = sum(part.float() for part in gather_host(grads[name])).reshape(ref.shape)
+        error = (got - ref).norm() / ref.norm()
+        assert error < 0.15, f"gradient of {name} differs by {error:.4f}"
     model.release()
