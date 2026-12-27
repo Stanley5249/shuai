@@ -201,6 +201,14 @@ impl Observer {
         self.enemy_home
     }
 
+    /// Returns whether a player holds the other's general.
+    ///
+    /// A live game still sends the view after its last turn.
+    #[must_use]
+    pub fn is_decided(&self) -> bool {
+        !self.is_mine(self.home) || self.enemy_home.is_some_and(|home| self.is_mine(home))
+    }
+
     /// Returns the legally inferred opponent city count from public score increments.
     #[must_use]
     pub fn inferred_enemy_cities(&self) -> f32 {
@@ -1100,6 +1108,25 @@ mod tests {
         observer.update(&view);
         assert_eq!(observer.home, setup.generals[1]);
         assert_eq!(observer.enemy_home(), Some(setup.generals[0]));
+    }
+
+    #[test]
+    fn a_taken_general_decides_the_game() {
+        let setup = random_map(&[1, 2], 3);
+        let mut view = Game::new(&setup).unwrap().view(0, false);
+        let mut observer = Observer::new(&view, Frame::new(setup.grid).unwrap()).unwrap();
+        assert!(!observer.is_decided());
+        for (owner, decided) in [(1, false), (0, true)] {
+            view.turn += 1;
+            view.generals[1] = Some(setup.generals[1]);
+            view.terrain[setup.generals[1]] = Terrain::Player(owner);
+            observer.update(&view);
+            assert_eq!(observer.is_decided(), decided);
+        }
+        view.terrain[setup.generals[1]] = Terrain::Player(1);
+        view.terrain[setup.generals[0]] = Terrain::Player(1);
+        observer.update(&view);
+        assert!(observer.is_decided());
     }
 
     #[test]

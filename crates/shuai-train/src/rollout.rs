@@ -444,7 +444,9 @@ impl Side {
             .collect();
         choices.sort_by(|a, b| b.chance.total_cmp(&a.chance));
         let most = choices[0].chance;
-        choices.truncate(settings.candidates);
+        // No position to play forward agrees with a game that is over.
+        let is_decided = self.seat.observer.is_decided();
+        choices.truncate(if is_decided { 1 } else { settings.candidates });
         choices.retain(|choice| choice.chance >= most * settings.least);
         if !settings.takes_advice && settings.plans == 0.0 {
             return choices;
