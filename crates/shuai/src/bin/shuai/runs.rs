@@ -41,7 +41,7 @@ pub enum Kind {
     Play,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Input {
     pub path: PathBuf,
     pub sha256: String,
@@ -96,6 +96,14 @@ pub struct Metric<'a> {
     pub opponent: &'a str,
     pub name: &'a str,
     pub value: f64,
+}
+
+/// What a duel writes to `finish.json` after its last game.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Finish {
+    /// Whether a file of `Info::files` was another one at the end, so that nobody can tell which
+    /// games it played.
+    pub inputs_changed: bool,
 }
 
 /// A new folder of a run.
@@ -168,11 +176,11 @@ impl Run {
     }
 }
 
-/// Hashes this program and the weights of its bots.
+/// Hashes this program and the files of its bots.
 pub fn inputs(specs: &[Spec]) -> Result<Vec<Input>> {
     let mut paths = vec![std::env::current_exe().into_diagnostic()?];
     for spec in specs {
-        paths.extend(spec.weights()?);
+        paths.extend(spec.files()?);
     }
     hash(paths)
 }
@@ -195,8 +203,8 @@ pub fn replays() -> Result<PathBuf> {
     Ok(shuai_store::directory()?.join("replays"))
 }
 
-/// Reads `run.json` and the games of a finished run.
-pub fn read(folder: &Path) -> Result<(Info, Vec<Game>)> {
+/// Reads `run.json`, the games and `finish.json` of a finished duel.
+pub fn read(folder: &Path) -> Result<(Info, Vec<Game>, Finish)> {
     let read = |name| {
         let path = folder.join(name);
         let text = fs::read_to_string(&path).into_diagnostic();
@@ -206,5 +214,7 @@ pub fn read(folder: &Path) -> Result<(Info, Vec<Game>)> {
     let games = (read("games.jsonl")?.lines())
         .map(serde_json::from_str)
         .collect::<Result<_, _>>();
-    Ok((info, games.into_diagnostic()?))
+    let finish = read("finish.json").wrap_err("the run did not finish")?;
+    let finish = serde_json::from_str(&finish).into_diagnostic()?;
+    Ok((info, games.into_diagnostic()?, finish))
 }

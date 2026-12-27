@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde_json::{Value, json};
@@ -122,6 +123,12 @@ impl Spec {
         }
         let networks = shuai_store::directory()?.join("networks");
         Ok(Some(networks.join(path).with_extension("safetensors")))
+    }
+
+    /// Returns every file that decides how this bot plays, besides this program.
+    pub fn files(&self) -> Result<Vec<PathBuf>> {
+        let trainer = (self.policy == Policy::Rollout).then(trainer).transpose()?;
+        Ok(self.weights()?.into_iter().chain(trainer).collect())
     }
 
     /// Returns a short name for the other players.
@@ -277,6 +284,7 @@ impl Player {
                     .into_diagnostic()
                     .wrap_err_with(|| format!("no `shuai-train serve` answers at {address}"))?;
                 server.set_nodelay(true).into_diagnostic()?;
+                (server.set_read_timeout(Some(ANSWER_TIMEOUT))).into_diagnostic()?;
                 Box::new(Remote(BufReader::new(server)))
             }
         })
@@ -326,6 +334,9 @@ impl Remote {
     }
 }
 
+/// How long one answer may take, even when many games share the card.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Without answers the bot would only wait, and its losses would look like real ones.
 const GONE: &str = "the server of the rollout bot answers";
 
@@ -339,15 +350,20 @@ impl Bot for Remote {
     }
 }
 
+/// Returns the program that searches on the card, which is beside this one.
+fn trainer() -> Result<PathBuf> {
+    let name = format!("shuai-train{}", std::env::consts::EXE_SUFFIX);
+    let program = std::env::current_exe().into_diagnostic()?;
+    Ok(program.with_file_name(name))
+}
+
 /// A `shuai-train serve` that stops when this is dropped.
 struct Process(Child);
 
 impl Process {
     /// Starts the server, and returns its address once it is ready.
     fn start(spec: &Spec) -> Result<(Self, String)> {
-        let program = std::env::current_exe()
-            .into_diagnostic()?
-            .with_file_name(format!("shuai-train{}", std::env::consts::EXE_SUFFIX));
+        let program = trainer()?;
         let weights = spec.weights()?.expect("the served policy starts nothing");
         let mut child = Command::new(&program)
             .arg("serve")

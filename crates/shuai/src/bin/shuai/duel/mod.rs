@@ -18,9 +18,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 
-use crate::bot::Spec;
+use crate::bot::{Policy, Spec};
 use crate::device::Device;
-use crate::runs::{self, Game, Input, Kind, Outcome, Run, Schedule};
+use crate::runs::{self, Finish, Game, Input, Kind, Outcome, Run, Schedule};
 
 const MAX_TURNS: u32 = 2000;
 /// How long the processes may take to start, on top of the longest game.
@@ -83,6 +83,11 @@ impl Contender {
             Self::Program(path) => runs::hash([path.clone()]),
             Self::Bot(spec) => runs::inputs(std::slice::from_ref(spec)),
         }
+    }
+
+    /// Tells whether another process decides the moves, with weights that nobody recorded.
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Bot(spec) if spec.policy == Policy::Served)
     }
 
     /// Returns a short name for the folder of the run.
@@ -150,11 +155,16 @@ pub async fn run(args: Args) -> Result<()> {
         eprintln!("Generated maps are for development only.");
     }
     let files = hash(&contenders)?;
+    if sample.is_some() && contenders.iter().any(Contender::is_unknown) {
+        return Err(miette!(
+            "a formal duel records what plays, and `served:` hides it, so use `rollout:`"
+        ));
+    }
     let run = Run::create(
         Kind::Duel,
         &format!("duel-{}-{}", contenders[0].name(), contenders[1].name()),
         contenders.iter().map(ToString::to_string).collect(),
-        files,
+        files.clone(),
         Schedule {
             device: Some(args.device.name().to_owned()),
             seed: Some(args.seed.into()),
@@ -196,10 +206,8 @@ pub async fn run(args: Args) -> Result<()> {
     while let Some(game) = games.join_next().await {
         game.into_diagnostic()??;
     }
-    let (info, _) = runs::read(&run.folder)?;
-    if hash(&contenders)? != info.files {
-        return Err(miette!("a program or its weights changed during the run"));
-    }
+    let inputs_changed = hash(&contenders)? != files;
+    run.write("finish.json", &Finish { inputs_changed })?;
     audit(&run.folder)
 }
 
@@ -304,8 +312,11 @@ impl Group {
     async fn stop(&mut self) {
         #[cfg(unix)]
         if let Some(id) = self.0.id().and_then(|id| i32::try_from(id).ok()) {
+            #[expect(unsafe_code, reason = "the standard library cannot stop a group")]
             // SAFETY: The call takes no pointers, and the group belongs to this child.
-            unsafe { libc::kill(-id, libc::SIGKILL) };
+            unsafe {
+                libc::kill(-id, libc::SIGKILL)
+            };
         }
         // It may have stopped by itself.
         let _ = self.0.kill().await;

@@ -26,7 +26,10 @@ fn interval(pair_wins: &[u32]) -> (u32, u32) {
 }
 
 pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
-    let (info, mut games) = runs::read(folder)?;
+    let (info, mut games, finish) = runs::read(folder)?;
+    if finish.inputs_changed {
+        return Err("a program or its weights changed during the run".into());
+    }
     let schedule = info.schedule;
     let first_seed = u32::try_from(schedule.seed.ok_or("missing seed")?)?;
     let pairs = usize::try_from(schedule.games.ok_or("missing number of games")?)? / 2;
