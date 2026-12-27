@@ -252,9 +252,9 @@ impl Drop for Card {
 
 /// Returns the Python of `SHUAI_PYTHON` or of the environment in `python/`, ready for TTNN.
 fn python() -> Result<Command> {
-    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python");
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
-        let bundled = project.join(".pixi/envs/default/bin/python");
+        let bundled = project.join(".pixi/envs/tt/bin/python");
         if bundled.is_file() {
             bundled.display().to_string()
         } else {
@@ -265,7 +265,7 @@ fn python() -> Result<Command> {
     let program = (words.next()).ok_or_else(|| miette!("SHUAI_PYTHON is empty"))?;
     let mut command = Command::new(program);
     command.args(words);
-    let mut sources = project.join("src").into_os_string();
+    let mut sources = project.join("python/src").into_os_string();
     if let Some(others) = std::env::var_os("PYTHONPATH") {
         sources.push(":");
         sources.push(others);
@@ -281,9 +281,10 @@ fn python() -> Result<Command> {
         let library = prefix.join("lib");
         let ttnn = library.join("python3.12/site-packages/ttnn");
         if ttnn.is_dir() {
-            set_default("LD_LIBRARY_PATH", &library);
             set_default("TT_METAL_HOME", &ttnn);
             set_default("TT_METAL_RUNTIME_ROOT", &ttnn);
+            // The environment of OpenVINO may have set another one.
+            command.env("LD_LIBRARY_PATH", &library);
         }
     }
     Ok(command)

@@ -121,8 +121,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
-        let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../python/.pixi/envs/default/bin/python");
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.pixi/envs/tt/bin/python");
         if bundled.is_file() {
             bundled.display().to_string()
         } else {

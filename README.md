@@ -83,7 +83,7 @@ cargo add --git https://github.com/Stanley5249/shuai shuai-client
 
 ## Train a network
 
-Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment in `python/` with `pixi install` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
+Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment with `pixi install -e tt` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
 
 ```sh
 out=$(mktemp -d)

@@ -27,7 +27,9 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `--device tt` runs inference on one Wormhole chip through `tt-shuai` (`cpu` is the reference).
 
-For TT changes, work in `python/`. Run `pixi run check` and, on an available N300d, `pixi run pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
+`pyproject.toml` declares the environments of OpenVINO (the default), `tt` and `verus`.
+
+After changing `python/`, run `pixi run check` and, on an available N300d, `pixi run -e tt pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
 
 ### Accounts
 

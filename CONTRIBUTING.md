@@ -7,7 +7,7 @@
 
 ## Check a change
 
-Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for checks, tests, API docs and [cargo-deny](https://embarkstudios.github.io/cargo-deny/). On Linux, switch to `python/` and run `pixi run fmt` and `pixi run check`.
+Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for checks, tests, API docs and [cargo-deny](https://embarkstudios.github.io/cargo-deny/). After changing `python/`, run `pixi run fmt` and `pixi run check` on Linux.
 
 To investigate an intermittent failure, run `just test-targets --stress-count 10`. Leave retries off so you can see each failure.
 
@@ -17,7 +17,7 @@ Read the [UI guide](docs/ui.md) before changing controls or styles. Run `just de
 
 ## Changing the bot
 
-Read the [architecture guide](docs/architecture.md) for session and gameplay ownership. After changing the rules of the opening planner, run `pixi run --manifest-path tools/verus/pixi.toml verus`. It needs [Pixi](https://pixi.sh/latest/installation/), which installs the prover into `tools/verus/.pixi`. Run `cargo test --release -p shuai-cpsat --features solver -- --ignored --nocapture` too. It takes a few minutes to [look for better openings](crates/shuai-cpsat/README.md) with CP-SAT. The [decisions](docs/decisions.md) explain the trade-offs.
+Read the [architecture guide](docs/architecture.md) for session and gameplay ownership. After changing the rules of the opening planner, run `pixi run verus`. It needs [Pixi](https://pixi.sh/latest/installation/), which installs the prover too. Run `cargo test --release -p shuai-cpsat --features solver -- --ignored --nocapture` too. It takes a few minutes to [look for better openings](crates/shuai-cpsat/README.md) with CP-SAT. The [decisions](docs/decisions.md) explain the trade-offs.
 
 When reducing code size, list any theorems you would remove and get approval first. The Shuai size targets are 10,000 lines of code, 6,000 of proofs (including proof conditions) and 4,300 of tests, excluding blanks and comments.
 

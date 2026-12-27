@@ -66,8 +66,7 @@ _fmt-rust *args:
     cargo fmt --all {{ args }}
 
 _fmt-python *args:
-    uvx ruff@latest format --quiet {{ args }} python
-    uvx ruff@latest format --quiet --config python/pyproject.toml {{ args }} scripts
+    uvx ruff@latest format --quiet {{ args }} python scripts
 
 _oxfmt *args:
     bunx oxfmt@latest {{ args }}
@@ -79,8 +78,7 @@ _clippy *args:
     cargo clippy --quiet --workspace --all-targets {{ args }} -- -D warnings
 
 _ruff *args:
-    uvx ruff@latest check --quiet {{ args }} python
-    uvx ruff@latest check --quiet --config python/pyproject.toml {{ args }} scripts
+    uvx ruff@latest check --quiet {{ args }} python scripts
 
 _tombi:
     uvx tombi@latest lint --quiet --error-on-warnings
