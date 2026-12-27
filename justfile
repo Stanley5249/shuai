@@ -15,28 +15,28 @@ fix: fmt (_clippy "--fix" "--allow-dirty" "--allow-staged") (_eslint "--fix") (_
 [parallel]
 check: (_fmt-rust "--check") (_oxfmt "--check") (_just-fmt "--check") lint typecheck
 
-# Lint Rust, the lab and the server.
+# Lint Rust and the page.
 [parallel]
 lint: _clippy _eslint _stylelint
 
-# Check Svelte and server types.
-[parallel]
-typecheck: _typecheck-web _typecheck-server
+# Check the types of the page.
+[working-directory("web")]
+typecheck:
+    bun run svelte-check --fail-on-warnings --output human
 
 # Run workspace tests, doctests and web tests.
 test: test-targets test-docs test-web
 
-# Run checks, tests, the lab build and API docs.
-ci: check test _build-web _gen-docs
+# Run checks, tests and API docs.
+ci: check test _gen-docs
 
-# Run the lab with hot reload and a local server.
+# Run the command line with the current page, as in `just shuai play networks/shuai.safetensors`.
+shuai *args: build-web
+    cargo run --quiet --release --bin shuai -- {{ args }}
+
+# Serve the page with hot reload, beside a server on port 8080.
 [parallel]
 dev: _dev-server _dev-web
-
-# Serve the built lab and bot rooms on http://127.0.0.1:8080.
-[working-directory("web")]
-prod: _build-web
-    bun server/main.ts
 
 # Run Rust targets with optional nextest flags.
 test-targets *args:
@@ -46,10 +46,16 @@ test-targets *args:
 test-docs:
     cargo test --quiet --workspace --doc
 
-# Test the lab and local Socket.IO server.
+# Test the page, also in a browser. Run `bunx playwright install chromium` in web/ once.
 [working-directory("web")]
-test-web: _build-wasm
+test-web: build-web
     bun test --only-failures
+    bun tests/layout.ts
+
+# Build the page that `shuai play` and `shuai serve` show.
+[working-directory("web")]
+build-web:
+    bun run vite build --logLevel warn
 
 # Build API docs and reject warnings.
 [env("RUSTDOCFLAGS", "-D warnings")]
@@ -76,25 +82,9 @@ _eslint *args:
 _stylelint *args:
     bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0 {{ args }}
 
-[working-directory("web")]
-_typecheck-web:
-    bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings --output human
-
-[working-directory("web")]
-_typecheck-server:
-    bun run tsc -p tsconfig.server.json
-
-[working-directory("web")]
-_dev-server: _build-wasm
-    bun --watch server/main.ts
+_dev-server:
+    cargo run --quiet --bin shuai -- serve
 
 [working-directory("web")]
 _dev-web:
     bun run vite
-
-[working-directory("web")]
-_build-web: _build-wasm
-    bun run vite build --logLevel warn
-
-_build-wasm:
-    cargo build --quiet --release --target wasm32-unknown-unknown -p shuai-sim-wasm

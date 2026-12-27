@@ -45,13 +45,13 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument(
-        "--arena", type=Path, default=Path("target/release/examples/arena")
+        "--shuai", type=Path, default=Path("target/release/shuai")
     )
     parser.add_argument("--seed", type=int, default=721043)
     parser.add_argument("--pairs", type=int, default=10)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument(
-        "--policy", default="standard", help="Candidate policy, e.g. hybrid[sims=32]"
+        "--policy", default="standard", help="Candidate policy, e.g. rollout[games=64]"
     )
     parser.add_argument(
         "--prior",
@@ -83,7 +83,7 @@ def main():
         "revision": subprocess.check_output(
             ["git", "rev-parse", "HEAD"], text=True
         ).strip(),
-        "binary": digest(args.arena),
+        "binary": digest(args.shuai),
         "candidate": digest(args.candidate),
         "policy": args.policy,
         "opponents": opponents,
@@ -107,9 +107,11 @@ def main():
         with path.with_suffix(".log").open("w") as log:
             subprocess.run(
                 [
-                    args.arena,
+                    args.shuai,
+                    "arena",
                     first,
                     opponent,
+                    "--games",
                     str(2 * args.pairs),
                     "--seed",
                     str(args.seed),
@@ -131,11 +133,11 @@ def main():
         print(label, *(counts[key] for key in "WLD"), flush=True)
     if (
         digest(args.candidate) != config["candidate"]
-        or digest(args.arena) != config["binary"]
+        or digest(args.shuai) != config["binary"]
         or panel(args.archive) != opponents
         or any(digest(path) != prior_hashes[key] for key, path in prior.items())
     ):
-        raise ValueError("Weights or arena changed during the run")
+        raise ValueError("Weights or program changed during the run")
     for label, counts in [("all", total), ("without-v22-R10", mature)]:
         print(
             label,

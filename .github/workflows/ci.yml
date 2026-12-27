@@ -93,25 +93,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
         working-directory: web
-      - run: cargo build --locked --release --target wasm32-unknown-unknown -p shuai-sim-wasm
       - run: bun run eslint . --max-warnings 0
         working-directory: web
       - if: ${{ !cancelled() }}
         run: bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0
         working-directory: web
       - if: ${{ !cancelled() }}
-        run: bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings
-        working-directory: web
-      - if: ${{ !cancelled() }}
-        run: bun run tsc -p tsconfig.server.json
-        working-directory: web
-      - if: ${{ !cancelled() }}
-        run: bun run vite build
+        run: bun run svelte-check --fail-on-warnings
         working-directory: web
       - if: ${{ !cancelled() }}
         run: bun test
+        working-directory: web
+      - if: ${{ !cancelled() }}
+        run: bunx playwright install --with-deps chromium && bun tests/layout.ts
         working-directory: web

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts one of the pinned older revisions of Human.exe for `scripts/duels`.
+# Starts one of the pinned older revisions of Human.exe for `shuai duel`.
 set -eu
 adapter=$(cd "$(dirname "$0")" && pwd)/human_past.py
 case $GENERALS_IO_ENDPOINT in http://127.0.0.1:*) ;; *) exit 1 ;; esac
