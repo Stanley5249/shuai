@@ -30,9 +30,13 @@ test: test-targets test-docs test-web
 # Run checks, tests and API docs.
 ci: check test _gen-docs
 
-# Run the command line with the current page, as in `just shuai play networks/shuai.safetensors`.
+# Run the command line with the current page, as in `just shuai play V4800`.
 shuai *args: build-web
     cargo run --quiet --release --bin shuai -- {{ args }}
+
+# Query every run on this computer, as in `just sql "FROM scores"`.
+sql query="FROM scores":
+    uv run --quiet scripts/sql.py {{ quote(query) }}
 
 # Serve the page with hot reload, beside a server on port 8080.
 [parallel]
