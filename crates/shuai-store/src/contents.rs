@@ -45,18 +45,21 @@ pub enum Setting {
     Account,
     /// The bot that plays.
     Bot,
+    /// Where the networks run.
+    Device,
     /// The room on this computer.
     Room,
 }
 
 impl Setting {
-    pub const ALL: [Self; 3] = [Self::Account, Self::Bot, Self::Room];
+    pub const ALL: [Self; 4] = [Self::Account, Self::Bot, Self::Device, Self::Room];
 
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Self::Account => "account",
             Self::Bot => "bot",
+            Self::Device => "device",
             Self::Room => "room",
         }
     }

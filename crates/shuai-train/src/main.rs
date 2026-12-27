@@ -32,7 +32,6 @@ mod profile;
 mod rollout;
 mod seat;
 mod sparse;
-mod team;
 mod tune_search;
 
 use std::error::Error;
@@ -187,7 +186,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["compare", first, second] => compare::compare(&python, first, second),
         ["rollout", weights, seed, pairs, settings @ ..] => {
             let [first, second] =
-                [0, 1].map(|side| rollout::Settings::parse(settings.get(side).unwrap_or(&"")));
+                [0, 1].map(|side| shuai_search::Settings::parse(settings.get(side).unwrap_or(&"")));
             let rival = settings.get(2).map(|path| load(path)).transpose()?;
             rollout::measure(
                 &python,
@@ -218,7 +217,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             &python,
             &load(weights)?,
             address,
-            rollout::Settings::parse(settings.first().unwrap_or(&""))?,
+            shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
         ["tune-search", first, output, seed, generations] => tune_search::tune(
             first,

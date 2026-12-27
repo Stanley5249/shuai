@@ -9,9 +9,11 @@ use shuai_net::Shape;
 
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
 use crate::library::{self, Example, Reader, Record};
-use crate::loss::{Lesson, logits, softmax};
+use crate::loss::{Lesson, logits};
 use crate::optimizer::Optimizer;
 use crate::save;
+use crate::seat::Labels;
+use shuai_search::softmax;
 
 /// Games that are read at the same time. A batch takes one turn from some of them, so the
 /// boards of a batch have little in common.

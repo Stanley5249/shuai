@@ -13,19 +13,28 @@ categories = ["games"]
 name = "shuai"
 path = "src/bin/shuai/main.rs"
 
+[features]
+default = ["openvino", "tt"]
+# Runs networks on Intel GPUs and faster on processors. It loads the library when a bot asks for it
+openvino = ["dep:shuai-openvino"]
+# Runs networks on a Tenstorrent card, on Linux only
+tt = ["dep:memmap2"]
+
 [dependencies]
 jiff.workspace = true
 clap.workspace = true
 fastrand.workspace = true
 futures-util.workspace = true
 libc.workspace = true
-memmap2.workspace = true
+memmap2 = { workspace = true, optional = true }
 miette = { workspace = true, features = ["fancy"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 shuai-client.workspace = true
 shuai-net.workspace = true
+shuai-openvino = { workspace = true, optional = true }
+shuai-search.workspace = true
 shuai-server.workspace = true
 shuai-sim.workspace = true
 shuai-store.workspace = true

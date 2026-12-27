@@ -1,7 +1,7 @@
 //! The replay files of one folder, with those of the official server behind it.
 
-use std::io;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
@@ -31,6 +31,49 @@ pub fn save(folder: &Path, replay: &Replay) -> io::Result<()> {
     )
 }
 
+/// Tells whether an ID cannot name another path. All servers use IDs of these characters.
+fn is_safe(id: &str) -> bool {
+    let is_safe = |byte: u8| byte.is_ascii_alphanumeric() || b"_-".contains(&byte);
+    !id.is_empty() && id.bytes().all(is_safe)
+}
+
+fn thoughts_path(folder: &Path, id: &str) -> PathBuf {
+    folder.join(id).with_extension("thoughts.jsonl")
+}
+
+/// Adds what a bot thinks at one turn to the record of its game, which the page shows with the
+/// replay `id`. Several bots may write to the same record.
+///
+/// # Errors
+/// Returns an error if the ID is not valid or the file cannot be written.
+pub fn keep_thoughts(folder: &Path, id: &str, player: i64, thoughts: &Value) -> io::Result<()> {
+    if !is_safe(id) {
+        return Err(io::Error::other("the server sent an invalid replay ID"));
+    }
+    let mut thoughts = thoughts.clone();
+    // Most tiles get far less than what the page draws.
+    for chance in thoughts["general"].as_array_mut().into_iter().flatten() {
+        let number = chance.as_f64().unwrap_or(0.0);
+        *chance = json!((number * 1000.0).round() / 1000.0);
+    }
+    std::fs::create_dir_all(folder)?;
+    let file =
+        (std::fs::OpenOptions::new().create(true).append(true)).open(thoughts_path(folder, id));
+    // One write keeps the lines of two processes apart.
+    file?.write_all(format!("{}\n", json!([player, thoughts])).as_bytes())
+}
+
+/// Reads what bots thought in a game, as pairs of a player and its thoughts.
+pub async fn thoughts(folder: &Path, id: &str) -> Vec<Value> {
+    let Ok(text) = tokio::fs::read_to_string(thoughts_path(folder, id)).await else {
+        return Vec::new();
+    };
+    // A bot that was stopped may leave half a line.
+    (text.lines())
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
 /// Lists the newest replays, without files that cannot be played.
 pub fn list(folder: &Path) -> io::Result<Vec<Entry>> {
     let mut files = Vec::new();
@@ -58,26 +101,30 @@ pub fn list(folder: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries.collect())
 }
 
-/// Reads a local replay, or else one of the official server. Returns `None` for an unknown ID.
+/// Reads a local replay, or else one of the official server, which it keeps for the list.
+/// Returns `None` for an unknown ID.
 pub async fn read(folder: &Path, id: &str) -> Result<Option<Vec<u8>>, reqwest::Error> {
-    // Both servers use IDs of these characters, so no ID can name another path.
-    let is_safe = |byte: u8| byte.is_ascii_alphanumeric() || b"_-".contains(&byte);
-    if id.is_empty() || !id.bytes().all(is_safe) {
+    if !is_safe(id) {
         return Ok(None);
     }
-    if let Ok(file) = tokio::fs::read(folder.join(id).with_extension(EXTENSION)).await {
+    let path = folder.join(id).with_extension(EXTENSION);
+    if let Ok(file) = tokio::fs::read(&path).await {
         return Ok(Some(file));
     }
     let reply = reqwest::get(format!("{OFFICIAL}/{id}.{EXTENSION}")).await?;
     if !reply.status().is_success() {
         return Ok(None);
     }
-    Ok(Some(reply.bytes().await?.to_vec()))
+    let file = reply.bytes().await?.to_vec();
+    if let Err(error) = tokio::fs::write(&path, &file).await {
+        tracing::warn!(%error, id, "could not keep a replay of the official server");
+    }
+    Ok(Some(file))
 }
 
 /// Plays a replay, or a recorded game of self-play, and returns every turn as a spectator
 /// would have seen it.
-pub fn play(file: &[u8]) -> Result<Value, shuai_sim::replay::ReplayError> {
+pub fn play(file: &[u8], thoughts: &[Value]) -> Result<Value, shuai_sim::replay::ReplayError> {
     let is_self_play = file.trim_ascii_start().starts_with(b"{");
     let (replay, end) = if is_self_play {
         Replay::from_self_play(file)?
@@ -99,5 +146,6 @@ pub fn play(file: &[u8]) -> Result<Value, shuai_sim::replay::ReplayError> {
         "colors": replay.colors,
         "teams": replay.setup.teams,
         "updates": turns,
+        "thoughts": thoughts,
     }))
 }

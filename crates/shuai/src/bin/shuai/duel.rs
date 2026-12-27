@@ -18,9 +18,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 
-use crate::bot::{Policy, Spec};
-use crate::device::Device;
+use crate::device::{Compute, ComputeArgs, Device};
 use crate::runs::{self, Finish, Game, Input, Kind, Outcome, Run, Schedule};
+use crate::spec::{Policy, Spec};
 
 const MAX_TURNS: u32 = 2000;
 /// How long the processes may take to start, on top of the longest game.
@@ -45,8 +45,8 @@ pub struct Args {
     /// How many games to play at the same time.
     #[arg(long, default_value_t = 1)]
     jobs: usize,
-    #[arg(long, value_enum, default_value_t = Device::Cpu)]
-    device: Device,
+    #[command(flatten)]
+    compute: ComputeArgs,
 }
 
 /// Who plays a side.
@@ -78,10 +78,10 @@ impl fmt::Display for Contender {
 
 impl Contender {
     /// Hashes the files whose change would make the run invalid.
-    fn files(&self) -> Result<Vec<Input>> {
+    fn files(&self, device: Device) -> Result<Vec<Input>> {
         match self {
             Self::Program(path) => runs::hash([path.clone()]),
-            Self::Bot(spec) => runs::inputs(std::slice::from_ref(spec)),
+            Self::Bot(spec) => runs::inputs(std::slice::from_ref(spec), device),
         }
     }
 
@@ -101,13 +101,14 @@ impl Contender {
     }
 
     /// Starts a new process that joins the room.
-    fn start(&self, url: &str, room: &str, user: &str, device: Device) -> Result<Child> {
+    fn start(&self, url: &str, room: &str, user: &str, compute: Compute) -> Result<Child> {
         let mut command = match self {
             Self::Program(path) => Command::new(fs::canonicalize(path).into_diagnostic()?),
             Self::Bot(spec) => {
                 let mut command = Command::new(std::env::current_exe().into_diagnostic()?);
                 command.args(["join", &spec.to_string(), "--at", url, "--room", room]);
-                command.args(["--device", device.name()]);
+                command.args(["--device", compute.device.name()]);
+                command.args(["--cpu-threads", &compute.threads.to_string()]);
                 command
             }
         };
@@ -127,9 +128,9 @@ impl Contender {
     }
 }
 
-fn hash([first, second]: &[Contender; 2]) -> Result<Vec<Input>> {
-    let mut files = first.files()?;
-    files.extend(second.files()?);
+fn hash([first, second]: &[Contender; 2], device: Device) -> Result<Vec<Input>> {
+    let mut files = first.files(device)?;
+    files.extend(second.files(device)?);
     Ok(files)
 }
 
@@ -154,7 +155,8 @@ pub async fn run(args: Args) -> Result<()> {
     if sample.is_none() {
         eprintln!("Generated maps are for development only.");
     }
-    let files = hash(&contenders)?;
+    let compute = args.compute.or(Device::Cpu);
+    let files = hash(&contenders, compute.device)?;
     if sample.is_some() && contenders.iter().any(Contender::is_unknown) {
         return Err(miette!(
             "a formal duel records what plays, and `served:` hides it, so use `rollout:`"
@@ -166,7 +168,7 @@ pub async fn run(args: Args) -> Result<()> {
         contenders.iter().map(ToString::to_string).collect(),
         files.clone(),
         Schedule {
-            device: Some(args.device.name().to_owned()),
+            device: Some(compute.device.name().to_owned()),
             seed: Some(args.seed.into()),
             games: Some(2 * u64::from(args.pairs)),
             pool: sample.as_ref().map(|sample: &Sample| sample.sha256.clone()),
@@ -192,7 +194,7 @@ pub async fn run(args: Args) -> Result<()> {
             let contenders = contenders.clone();
             games.spawn(async move {
                 let _job = jobs.acquire_owned().await.into_diagnostic()?;
-                let played = play(&contenders, seat, setup, &run.folder, args.device).await;
+                let played = play(&contenders, seat, setup, &run.folder, compute).await;
                 let game = record(&contenders[1], seed, seat, played);
                 println!(
                     "seed {seed}, seat {seat}: {:?} {}",
@@ -206,7 +208,7 @@ pub async fn run(args: Args) -> Result<()> {
     while let Some(game) = games.join_next().await {
         game.into_diagnostic()??;
     }
-    let inputs_changed = hash(&contenders)? != files;
+    let inputs_changed = hash(&contenders, compute.device)? != files;
     run.write("finish.json", &Finish { inputs_changed })?;
     audit(&run.folder)
 }
@@ -250,7 +252,7 @@ async fn play(
     seat: usize,
     setup: Setup,
     folder: &Path,
-    device: Device,
+    compute: Compute,
 ) -> Result<shuai_server::Outcome> {
     let timing = Timing::default();
     let limit = START_TIMEOUT + timing.pre_game + timing.turn * MAX_TURNS;
@@ -277,7 +279,7 @@ async fn play(
     for (player, user) in players.iter().enumerate() {
         // The first contender takes `seat`, and the second one the other seat.
         let contender = &contenders[usize::from(player != seat)];
-        children.push(Group(contender.start(&url, &room, user, device)?));
+        children.push(Group(contender.start(&url, &room, user, compute)?));
     }
     let [first, second] = &mut children[..] else {
         unreachable!("a duel has two players");

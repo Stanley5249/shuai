@@ -10,11 +10,12 @@ mod device;
 mod duel;
 mod join;
 mod runs;
+mod spec;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
 use shuai_server::{Config, Server, Timing};
@@ -22,9 +23,9 @@ use shuai_store::{Setting, Store};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
-use crate::bot::Spec;
-use crate::device::Device;
+use crate::device::{Compute, ComputeArgs, Device};
 use crate::join::{At, DEFAULT_ROOM, Entry};
+use crate::spec::Spec;
 
 const DEFAULT_PORT: u16 = 8080;
 
@@ -58,7 +59,7 @@ enum Command {
     /// Manage the generals.io accounts of the bots.
     #[command(subcommand)]
     Account(account::Command),
-    /// Show the defaults, or change one: the account, bot or room.
+    /// Show the defaults, or change one: the account, bot, device or room.
     Config {
         setting: Option<Setting>,
         #[arg(requires = "setting")]
@@ -83,8 +84,8 @@ struct PlayArgs {
     bots: Vec<Spec>,
     #[arg(long)]
     room: Option<String>,
-    #[arg(long, value_enum, default_value_t = Device::Cpu)]
-    device: Device,
+    #[command(flatten)]
+    compute: ComputeArgs,
     #[command(flatten)]
     server: ServeArgs,
 }
@@ -106,8 +107,8 @@ struct JoinArgs {
     /// Stop after this many matches.
     #[arg(long)]
     matches: Option<std::num::NonZeroU32>,
-    #[arg(long, value_enum, default_value_t = Device::Cpu)]
-    device: Device,
+    #[command(flatten)]
+    compute: ComputeArgs,
 }
 
 fn main() -> Result<()> {
@@ -155,7 +156,7 @@ async fn online(command: Command) -> Result<()> {
                 None => default_bot().await?,
             };
             let entry = Entry::new(args.at, args.room, args.matches, user_id);
-            join::run(&[bot], &entry, args.device, &shutdown).await?;
+            join::run(&[bot], &entry, compute(args.compute).await?, &shutdown).await?;
         }
         Command::Play(args) => {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
@@ -174,7 +175,10 @@ async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
     if let (Some(setting), Some(value)) = (setting, value) {
         if setting == Setting::Bot {
             let bot: Spec = value.parse().map_err(|error| miette!("{error}"))?;
-            runs::inputs(&[bot])?;
+            runs::inputs(&[bot], Device::Cpu)?;
+        }
+        if setting == Setting::Device {
+            device(&value)?;
         }
         return store.set(setting, &value).await;
     }
@@ -188,6 +192,25 @@ async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
     Ok(())
 }
 
+fn device(name: &str) -> Result<Device> {
+    Device::from_str(name, false).map_err(|_| {
+        let known: Vec<_> = (Device::value_variants().iter())
+            .map(|device| device.name())
+            .collect();
+        miette!("`{name}` is not one of {}", known.join(", "))
+    })
+}
+
+/// Fills in the default device.
+async fn compute(args: ComputeArgs) -> Result<Compute> {
+    let default = match args.device {
+        Some(device) => device,
+        None => (Store::open().await?.setting(Setting::Device).await?)
+            .map_or(Ok(Device::Cpu), |name| device(&name))?,
+    };
+    Ok(args.or(default))
+}
+
 async fn default_bot() -> Result<Spec> {
     (Store::open().await?.setting(Setting::Bot).await?)
         .ok_or_else(|| miette!("name a bot, or choose a default with `shuai config bot <bot>`"))?
@@ -196,6 +219,7 @@ async fn default_bot() -> Result<Spec> {
 }
 
 async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
+    let compute = compute(args.compute).await?;
     let bots = if args.bots.is_empty() {
         vec![default_bot().await?]
     } else {
@@ -225,7 +249,7 @@ async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
         None,
         None,
     );
-    let joining = join::run(&bots, &entry, args.device, shutdown);
+    let joining = join::run(&bots, &entry, compute, shutdown);
     println!("Open {page}");
     open_page(&page);
     joining.await

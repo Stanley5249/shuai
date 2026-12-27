@@ -19,6 +19,7 @@ safetensors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shuai-net.workspace = true
+shuai-search.workspace = true
 shuai-sim.workspace = true
 tempfile.workspace = true
 tracing.workspace = true

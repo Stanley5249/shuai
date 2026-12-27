@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use shuai_net::{Answer, CELLS, HORIZONS, OUTPUTS, PASS, RESOURCES, TOKENS};
+use shuai_search::{sigmoid, softmax_in_place};
 
 use crate::bf16::Bf16;
 use crate::device::BOARD_OUTPUTS;
@@ -186,36 +187,6 @@ impl Lesson {
             *target = (slope * share).into();
         }
     }
-}
-
-pub fn sigmoid(logit: f32) -> f32 {
-    1.0 / (1.0 + (-logit).exp())
-}
-
-pub fn softmax_in_place(logits: &mut [f32]) {
-    let most = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    if !most.is_finite() {
-        logits.fill(0.0);
-        return;
-    }
-    let mut sum = 0.0_f32;
-    for logit in logits.iter_mut() {
-        let p = (*logit - most).exp();
-        *logit = p;
-        sum += p;
-    }
-    if sum > 0.0 {
-        let inv = 1.0 / sum;
-        for prob in logits.iter_mut() {
-            *prob *= inv;
-        }
-    }
-}
-
-pub fn softmax(logits: &[f32]) -> Vec<f32> {
-    let mut chances = logits.to_vec();
-    softmax_in_place(&mut chances);
-    chances
 }
 
 /// Returns the logits of some actions.

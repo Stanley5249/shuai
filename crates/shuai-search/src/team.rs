@@ -11,8 +11,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Longer than the card needs for a pass, so that threads only sleep between phases.
+/// How long threads wait on their cores for the next job. It is longer than the card needs for a
+/// pass, so that they only sleep between phases.
 const PATIENCE: Duration = Duration::from_millis(20);
+/// How long they wait when other threads want the same cores.
+const SHORT_PATIENCE: Duration = Duration::from_micros(50);
 
 type Job = &'static (dyn Fn(usize) + Sync);
 
@@ -48,12 +51,12 @@ impl Shared {
     }
 
     /// Runs on every helper until the team ends.
-    fn help(&self) {
+    fn help(&self, patience: Duration) {
         let mut seen = 0;
         loop {
             let start = Instant::now();
             while self.turn.load(Ordering::Acquire) == seen {
-                if start.elapsed() > PATIENCE {
+                if start.elapsed() > patience {
                     let job = self.job.lock().expect("jobs run outside the lock");
                     drop(
                         self.wake
@@ -84,6 +87,7 @@ pub struct Cores {
 
 impl Cores {
     /// Leaves `spare` of the cores that this process may use to other threads.
+    #[must_use]
     pub fn split(spare: usize) -> Self {
         let mut team = allowed_cores();
         let others = team.split_off(team.len().saturating_sub(spare).max(1));
@@ -108,19 +112,21 @@ pub struct Team {
 
 impl Team {
     /// Starts a thread on each core of the team but the first, which the caller takes.
+    #[must_use]
     pub fn on(cores: &Cores) -> Self {
-        let team = Self::start(cores.team.iter().skip(1).map(|&core| Some(core)));
+        let helpers = cores.team.iter().skip(1).map(|&core| Some(core));
+        let team = Self::start(helpers, PATIENCE);
         stay_on(&cores.team[..1]);
         team
     }
 
     /// Starts a team of `threads`, one of which is the caller, on any cores.
-    #[cfg(test)]
+    #[must_use]
     pub fn new(threads: usize) -> Self {
-        Self::start((1..threads).map(|_| None))
+        Self::start((1..threads).map(|_| None), SHORT_PATIENCE)
     }
 
-    fn start(helpers: impl Iterator<Item = Option<usize>>) -> Self {
+    fn start(helpers: impl Iterator<Item = Option<usize>>, patience: Duration) -> Self {
         let shared = Arc::new(Shared::default());
         let helpers = helpers
             .map(|core| {
@@ -129,7 +135,7 @@ impl Team {
                     if let Some(core) = core {
                         stay_on(&[core]);
                     }
-                    shared.help();
+                    shared.help(patience);
                 })
             })
             .collect();
@@ -165,6 +171,9 @@ impl Team {
     }
 
     /// Maps the items on all threads and keeps their order.
+    ///
+    /// # Panics
+    /// Panics if `map` panics, after the other threads have stopped.
     pub fn map<T: Send, R: Send>(
         &mut self,
         items: impl IntoIterator<Item = T>,
@@ -202,6 +211,7 @@ impl Drop for Team {
 }
 
 /// Lets the calling thread run only on cores that nothing else wants.
+#[cfg(target_os = "linux")]
 pub fn run_when_idle() {
     // SAFETY: All bytes of the parameter may be zero, and the call only reads it.
     #[expect(unsafe_code, reason = "the standard library has no scheduling classes")]
@@ -212,6 +222,7 @@ pub fn run_when_idle() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn allowed_cores() -> Vec<usize> {
     // SAFETY: A set of zeros is valid, and the call writes at most its size.
     #[expect(unsafe_code, reason = "the standard library does not list cores")]
@@ -229,6 +240,7 @@ fn allowed_cores() -> Vec<usize> {
     if cores.is_empty() { vec![0] } else { cores }
 }
 
+#[cfg(target_os = "linux")]
 fn stay_on(cores: &[usize]) {
     // SAFETY: A set of zeros is valid, and `allowed_cores` only lists cores that fit.
     #[expect(unsafe_code, reason = "the standard library cannot bind threads")]
@@ -241,6 +253,19 @@ fn stay_on(cores: &[usize]) {
         let _ = libc::sched_setaffinity(0, size_of_val(&set), &raw const set);
     }
 }
+
+/// Other systems place threads well enough by themselves.
+#[cfg(not(target_os = "linux"))]
+pub fn run_when_idle() {}
+
+#[cfg(not(target_os = "linux"))]
+fn allowed_cores() -> Vec<usize> {
+    let count = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    (0..count).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stay_on(_cores: &[usize]) {}
 
 #[cfg(test)]
 mod tests {

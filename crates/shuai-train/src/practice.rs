@@ -16,14 +16,15 @@ use shuai_sim::opening::{Opening, ROUND};
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
-use crate::compare::{play_all, push};
+use crate::compare::play_all;
 use crate::curriculum::{Tier, build_game, sample_tier};
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
-use crate::loss::{Lesson, Truth, logits, sigmoid, softmax};
+use crate::loss::{Lesson, Truth, logits};
 use crate::optimizer::Optimizer;
 use crate::profile::{RoundProfile, TableTiming};
 use crate::save;
-use crate::seat::{Seat, encode_observer};
+use crate::seat::{Labels, Seat, encode_observer};
+use shuai_search::{sigmoid, softmax, tick_with_moves};
 
 mod checkpoint;
 pub(crate) mod recording;
@@ -348,27 +349,6 @@ fn start_reader(episode: &Episode, rng: &mut Rng) -> (Game, Seat, usize) {
         0
     };
     replay_to(episode, game, seat, offset)
-}
-
-/// Pushes both players' moves, ticks the simulator, and returns each player's actually executed
-/// attack (filtering out simultaneous-capture drops so `Observer::moved` stays faithful).
-pub(super) fn tick_with_moves(game: &mut Game, chosen: [Option<Attack>; 2]) -> [Option<Attack>; 2] {
-    let before = game.moves().len();
-    for (player, attack) in chosen.into_iter().enumerate() {
-        push(game, player, attack);
-    }
-    game.tick();
-    let mut executed = [None; 2];
-    for step in &game.moves()[before..] {
-        if step.player < 2 {
-            executed[step.player] = Some(Attack {
-                start: step.start,
-                end: step.end,
-                half: step.half,
-            });
-        }
-    }
-    executed
 }
 
 fn replay_to(

@@ -143,7 +143,7 @@ mod tests {
     use super::*;
     use crate::device::HALF;
     use crate::seat::{Seat, encode_observer};
-    use crate::team::Team;
+    use shuai_search::Team;
 
     fn seat_after(ticks: usize, seed: u64) -> Seat {
         let mut game = Game::new(&random_map(&[1, 2], seed)).unwrap();

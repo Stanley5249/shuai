@@ -8,9 +8,10 @@ use miette::{IntoDiagnostic, Result, miette};
 use shuai_sim::prelude::{Attack, Bot, Game, Replay, Terrain, View, random_map};
 
 use crate::DEFAULT_PORT;
-use crate::bot::{Player, Policy, Spec};
-use crate::device::Device;
+use crate::bot::Player;
+use crate::device::{ComputeArgs, Device};
 use crate::runs::{self, Kind, Metric, Run, Schedule};
+use crate::spec::{Policy, Spec};
 
 const MAX_TURNS: u32 = 2000;
 /// How many lost or drawn games to keep for the page.
@@ -28,8 +29,8 @@ pub struct Args {
     /// The seed of the first map.
     #[arg(long, default_value_t = 0)]
     seed: u64,
-    #[arg(long, value_enum, default_value_t = Device::Cpu)]
-    device: Device,
+    #[command(flatten)]
+    compute: ComputeArgs,
     /// How many games to play at the same time.
     #[arg(long)]
     threads: Option<usize>,
@@ -60,28 +61,30 @@ struct Side {
 }
 
 pub fn run(args: &Args) -> Result<()> {
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let mut specs = vec![args.first.clone()];
     specs.extend(args.opponents.iter().cloned());
-    let asks_card = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
-    let threads = args.threads.unwrap_or(match args.device {
-        // Each decision fills a batch of the card by itself.
-        _ if specs.iter().any(asks_card) => 8,
-        Device::Cpu => cores,
-        Device::Tt => 64,
+    let searches = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
+    let compute = args.compute.or(Device::Cpu);
+    let threads = args.threads.unwrap_or(if specs.iter().any(searches) {
+        // Each decision fills a batch by itself.
+        8
+    } else if compute.device.is_processor() {
+        compute.threads
+    } else {
+        64
     });
     let threads = threads
         .min(usize::try_from(args.games).unwrap_or(usize::MAX))
         .max(1);
-    let players = Player::load(&specs, args.device, threads)?;
+    let players = Player::load(&specs, compute, threads, false)?;
     let names: Vec<_> = specs.iter().map(Spec::username).collect();
     let run = Run::create(
         Kind::Arena,
         &format!("arena-{}", names.join("-")),
         specs.iter().map(ToString::to_string).collect(),
-        runs::inputs(&specs)?,
+        runs::inputs(&specs, compute.device)?,
         Schedule {
-            device: Some(args.device.name().to_owned()),
+            device: Some(compute.device.name().to_owned()),
             seed: Some(args.seed),
             games: Some(args.games),
             pool: None,
@@ -208,7 +211,7 @@ fn play(players: [&Player; 2], first_seed: u64, number: u64) -> Result<Outcome> 
     let mut game = Game::new(&setup).into_diagnostic()?;
     let mut bots = Vec::new();
     for index in order {
-        bots.push(players[index].start(|_| {})?);
+        bots.push(players[index].start(|_, _| {})?);
     }
     let mut sides = [Side::default(), Side::default()];
     while game.winning_team().is_none() && game.turn() < MAX_TURNS {

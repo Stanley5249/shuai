@@ -12,9 +12,10 @@ use shuai_net::{
 
 use crate::bf16::Bf16;
 use crate::device::{BOARD_OUTPUTS, BOARDS, CHIPS, DreamPlan, MOVE_WORDS};
-use crate::loss::{Lesson, softmax_in_place};
+use crate::loss::Lesson;
 use crate::ppo::{Decision, Source};
-use crate::team::Team;
+use shuai_search::Team;
+use shuai_search::softmax_in_place;
 
 const BOARD_FORESIGHT: usize = TOKENS * FORESIGHT;
 /// The numbers that all tokens share lie before the entries, in pairs.
@@ -351,7 +352,7 @@ fn look(
         let is_mine = now[slot] > 0.0;
         let (mine, army) = (sight.mine(slot), sight.army(slot));
         slope[Foresight::mine_output(slot)] =
-            board_share * (crate::loss::sigmoid(mine) - f32::from(u8::from(is_mine)));
+            board_share * (shuai_search::sigmoid(mine) - f32::from(u8::from(is_mine)));
         slope[Foresight::army_output(slot)] = board_share * (army - now[slot]);
         let is_right = (mine > 0.0) == is_mine;
         score.tiles += 1.0;

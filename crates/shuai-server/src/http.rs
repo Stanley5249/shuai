@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::spawn_blocking;
 use tower_http::services::{ServeDir, ServeFile};
@@ -61,15 +62,17 @@ async fn open(State(folder): State<Arc<PathBuf>>, Path(id): Path<String>) -> Ans
             "There is no replay with this ID.".to_owned(),
         )
     };
-    play(file.ok_or_else(missing)?).await
+    let file = file.ok_or_else(missing)?;
+    let thoughts = replays::thoughts(&folder, &id).await;
+    play(file, thoughts).await
 }
 
 async fn upload(file: Bytes) -> Answer {
-    play(file.into()).await
+    play(file.into(), Vec::new()).await
 }
 
-async fn play(file: Vec<u8>) -> Answer {
-    let turns = spawn_blocking(move || replays::play(&file)).await;
+async fn play(file: Vec<u8>, thoughts: Vec<Value>) -> Answer {
+    let turns = spawn_blocking(move || replays::play(&file, &thoughts)).await;
     let turns = (turns.map_err(internal)?).map_err(|error| {
         let text = format!("This replay cannot be played: {error}.");
         (StatusCode::UNPROCESSABLE_ENTITY, text)

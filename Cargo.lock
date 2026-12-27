@@ -931,7 +931,10 @@ version = "0.11.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75847ee931171ade8f5ed56a733d210d192a925283b9f32a7cff9d50cd82fe47"
 dependencies = [
+ "anstream",
+ "anstyle",
  "env_filter",
+ "jiff 1.1.1",
  "log",
 ]
 
@@ -1662,14 +1665,28 @@ version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
- "jiff-core",
- "jiff-static",
+ "jiff-core 0.1.8",
+ "jiff-static 0.2.46",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core 1.1.1",
+ "jiff-static 1.1.1",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
 ]
 
 [[package]]
@@ -1682,15 +1699,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "jiff-static"
 version = "0.2.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
 dependencies = [
- "jiff-core",
+ "jiff-core 0.1.8",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core 1.1.1",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2116,6 +2154,37 @@ name = "openssl-probe"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
+name = "openvino"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbb0926562e058f75a3b4c8f9244298f25c5a66c9501d29c002fa64c238e7d8c"
+dependencies = [
+ "openvino-finder",
+ "openvino-sys",
+]
+
+[[package]]
+name = "openvino-finder"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c170f1c9687398a51db24389e45c94aa4e292241ce6ebb7d9a09d354f65545a"
+dependencies = [
+ "cfg-if",
+ "log",
+]
+
+[[package]]
+name = "openvino-sys"
+version = "0.11.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b19d78502aca6919fded1d1c7af3d0feef7737dcd42d998298ec69a99e485cb5"
+dependencies = [
+ "env_logger",
+ "libloading",
+ "openvino-finder",
+]
 
 [[package]]
 name = "option-ext"
@@ -3009,7 +3078,7 @@ dependencies = [
  "clap",
  "fastrand",
  "futures-util",
- "jiff",
+ "jiff 0.2.46",
  "libc",
  "memmap2",
  "miette",
@@ -3018,6 +3087,8 @@ dependencies = [
  "sha2",
  "shuai-client",
  "shuai-net",
+ "shuai-openvino",
+ "shuai-search",
  "shuai-server",
  "shuai-sim",
  "shuai-store",
@@ -3059,6 +3130,30 @@ dependencies = [
  "safetensors",
  "shuai-sim",
  "thiserror",
+]
+
+[[package]]
+name = "shuai-openvino"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "openvino",
+ "shuai-net",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "shuai-search"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "libc",
+ "serde",
+ "serde_json",
+ "shuai-net",
+ "shuai-sim",
+ "tracing",
 ]
 
 [[package]]
@@ -3121,6 +3216,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shuai-net",
+ "shuai-search",
  "shuai-sim",
  "tempfile",
  "tracing",

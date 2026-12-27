@@ -13,6 +13,8 @@ publish = false
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
 shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
 shuai-net = { path = "./crates/shuai-net", version = "0.1.0" }
+shuai-openvino = { path = "./crates/shuai-openvino", version = "0.1.0" }
+shuai-search = { path = "./crates/shuai-search", version = "0.1.0" }
 shuai-server = { path = "./crates/shuai-server", version = "0.1.0" }
 shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
 shuai-store = { path = "./crates/shuai-store", version = "0.1.0" }
@@ -73,6 +75,8 @@ lz-str = "0.2"
 # The network
 matrixmultiply = "0.3"
 memmap2 = "0.9"
+# Loads the OpenVINO library when it starts, so building needs none
+openvino = { version = "0.11", features = ["runtime-linking"] }
 rayon = "1"
 safetensors = "0.8"
 tempfile = "3"

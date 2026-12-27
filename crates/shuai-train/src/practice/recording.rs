@@ -573,7 +573,9 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::practice::{PolicyTarget, push};
+    use shuai_search::push;
+
+    use crate::practice::PolicyTarget;
     use parquet::file::reader::{FileReader, SerializedFileReader};
 
     fn rows(path: &Path) -> i64 {

@@ -9,7 +9,7 @@ use shuai_net::{PASS, SIDE};
 use shuai_sim::prelude::*;
 
 use crate::loss::Truth;
-use crate::seat::Seat;
+use crate::seat::{Labels, Seat};
 
 /// The turn by which every player who takes part has moved.
 const STARTED: u32 = 30;

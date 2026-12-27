@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
 pub use game::Outcome;
+pub use replays::keep_thoughts;
 
 /// How the server behaves.
 #[derive(Debug)]

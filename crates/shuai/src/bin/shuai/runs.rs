@@ -11,7 +11,8 @@ use miette::{IntoDiagnostic, Result, WrapErr};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::bot::Spec;
+use crate::device::Device;
+use crate::spec::Spec;
 
 /// What a run was, in `run.json`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -177,10 +178,10 @@ impl Run {
 }
 
 /// Hashes this program and the files of its bots.
-pub fn inputs(specs: &[Spec]) -> Result<Vec<Input>> {
+pub fn inputs(specs: &[Spec], device: Device) -> Result<Vec<Input>> {
     let mut paths = vec![std::env::current_exe().into_diagnostic()?];
     for spec in specs {
-        paths.extend(spec.files()?);
+        paths.extend(spec.files(device)?);
     }
     hash(paths)
 }

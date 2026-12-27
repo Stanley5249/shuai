@@ -1,11 +1,13 @@
 //! Connects bots to a room.
 
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use miette::{IntoDiagnostic, Result, miette};
 use serde_json::Value;
 use shuai::prelude::*;
+use shuai_client::prelude::GameStartData;
 use shuai_store::{Setting, Store};
 use sioc::prelude::*;
 use tokio::runtime::Handle;
@@ -13,9 +15,10 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::DEFAULT_PORT;
-use crate::bot::{Player, Spec};
-use crate::device::Device;
+use crate::bot::Player;
+use crate::device::Compute;
 use crate::runs::{self, Game, Kind, Outcome, Run, Schedule};
+use crate::spec::Spec;
 
 pub const GENERALS: &str = "https://ws.generals.io";
 
@@ -109,16 +112,55 @@ struct BotThoughts {
     thoughts: Value,
 }
 
+/// Keeps what a bot thinks beside the replay of a game that the page can show.
+struct Journal {
+    folder: PathBuf,
+    replay: String,
+    player: i64,
+}
+
+impl Journal {
+    /// Returns `None` for a game that has no replay for the page.
+    fn of(at: &At, start: &GameStartData) -> Result<Option<Self>> {
+        let Some(replay) = &start.replay_id else {
+            return Ok(None);
+        };
+        if matches!(at, At::Other(_)) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            folder: runs::replays()?,
+            replay: replay.clone(),
+            player: start.player_index.into(),
+        }))
+    }
+
+    fn write(&self, thoughts: &Value) {
+        let Self {
+            folder,
+            replay,
+            player,
+        } = self;
+        if let Err(error) = shuai_server::keep_thoughts(folder, replay, *player, thoughts) {
+            // The game matters more than its record.
+            tracing::warn!(%error, "could not keep what the bot thinks");
+        }
+    }
+}
+
 /// Plays with every bot until shutdown, or until all have played their matches.
 pub async fn run(
     specs: &[Spec],
     entry: &Entry,
-    device: Device,
+    compute: Compute,
     shutdown: &CancellationToken,
 ) -> Result<()> {
     // The device can take seconds to load, which would block the server of `play`.
     let owned = specs.to_vec();
-    let players = tokio::task::spawn_blocking(move || Player::load(&owned, device, owned.len()));
+    let players = tokio::task::spawn_blocking(move || {
+        let games = owned.len();
+        Player::load(&owned, compute, games, true)
+    });
     let players = players.await.into_diagnostic()??;
     let run = matches!(entry.at, At::Generals)
         .then(|| {
@@ -127,9 +169,9 @@ pub async fn run(
                 Kind::Play,
                 &format!("play-{}", names.join("-")),
                 specs.iter().map(ToString::to_string).collect(),
-                runs::inputs(specs)?,
+                runs::inputs(specs, compute.device)?,
                 Schedule {
-                    device: Some(device.name().to_owned()),
+                    device: Some(compute.device.name().to_owned()),
                     ..Schedule::default()
                 },
             )
@@ -164,7 +206,12 @@ async fn connect(
         .run(async |context: MatchContext<'_>| {
             let sender = is_local.then(|| context.tx.clone());
             let runtime = Handle::current();
-            let bot = player.start(move |thoughts| {
+            let journal = Journal::of(&entry.at, &context.start)?;
+            let bot = player.start(move |turn, mut thoughts| {
+                thoughts["turn"] = turn.into();
+                if let Some(journal) = &journal {
+                    journal.write(&thoughts);
+                }
                 // Bots decide on a thread that may block.
                 if let Some(sender) = &sender
                     && let Err(error) = runtime.block_on(sender.emit(BotThoughts { thoughts }))
@@ -201,6 +248,10 @@ async fn connect(
             }
             if let Some(run) = run {
                 run.add_game(&game)?;
+                if let Some(id) = &game.replay {
+                    println!("Replay: https://generals.io/replays/{id}");
+                    println!("With the thoughts: http://127.0.0.1:{DEFAULT_PORT}/replays/{id}");
+                }
             }
             ending.map(|_| ())
         })

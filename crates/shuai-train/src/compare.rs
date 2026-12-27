@@ -8,7 +8,8 @@ use crate::bf16::Bf16;
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Device};
 use crate::load;
 use crate::loss::logits;
-use crate::seat::Seat;
+use crate::seat::{Labels, Seat};
+use shuai_search::push;
 
 const MOST_TURNS: u32 = 1500;
 
@@ -92,13 +93,6 @@ pub fn play_all(
         }
     }
     Ok(tally)
-}
-
-pub fn push(game: &mut Game, player: usize, attack: Option<Attack>) {
-    if let Some(attack) = attack {
-        let index = i64::from(game.turn());
-        game.push_attack(player, attack, index);
-    }
 }
 
 /// Returns the move that the network likes best.
