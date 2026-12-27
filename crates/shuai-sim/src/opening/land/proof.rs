@@ -1,6 +1,6 @@
 //! Why a land misses no tile that an opening can use. Only Verus reads this.
 
-use super::super::bound::proof::{is_side, is_sound};
+use super::super::bound::proof::is_side;
 use super::super::proof::*;
 use super::*;
 

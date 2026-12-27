@@ -6,7 +6,7 @@
 use super::super::bound::{plays::*, proof::is_sound};
 use super::super::divide::proof::amount;
 use super::super::land::{Land, proof::*};
-use super::super::proof::{Map, captures, *};
+use super::super::proof::*;
 use super::*;
 
 verus! {
