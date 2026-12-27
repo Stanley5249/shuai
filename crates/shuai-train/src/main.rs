@@ -10,7 +10,7 @@
 //! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent] [its weights]
 //! shuai-train bank <weights> <seed> <games> <output folder> <settings>
 //! shuai-train track <weights> <seed> <games> <last turn> <settings>...
-//! shuai-train trial <width | depth> <weights> <seed> <games> <positions of each player>
+//! shuai-train trial <width | depth | games> <weights> <seed> <games> <positions of each player>
 //! shuai-train serve <weights> <address> [settings]
 //! ```
 //!

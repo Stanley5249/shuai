@@ -70,6 +70,14 @@ const DEPTH: [Selector; 7] = [
     plain("cool3", 1024, 16, 0.02),
     plain("small", 64, 24, 0.02),
 ];
+/// Whether more games help when their mean counts for more.
+const GAMES: [Selector; 5] = [
+    plain("live", 512, 16, 0.03),
+    plain("g64", 64, 16, 0.02),
+    plain("g512", 512, 16, 0.02),
+    plain("g1024", 1024, 16, 0.02),
+    plain("g1536", 1536, 16, 0.02),
+];
 
 /// Times that each selector chooses, from other games.
 const DRAWS: usize = 8;
@@ -114,6 +122,16 @@ impl Selector {
     }
 }
 
+/// Returns the selectors for a question, and the worlds that each move needs.
+fn settle(question: &str) -> Result<(&'static [Selector], usize), Box<dyn Error>> {
+    match question {
+        "width" => Ok((&WIDTH, 768)),
+        "depth" => Ok((&DEPTH, 512)),
+        "games" => Ok((&GAMES, 768)),
+        _ => Err("the question must be width, depth or games".into()),
+    }
+}
+
 /// Prints for each position how often each selector takes each move, and what the moves are worth.
 ///
 /// Moves that all selectors agree on are not judged, because no difference can come from them.
@@ -125,11 +143,7 @@ pub fn run(
     positions: usize,
     question: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let (selectors, worlds) = match question {
-        "width" => (&WIDTH[..], 768),
-        "depth" => (&DEPTH[..], 512),
-        _ => return Err("the question must be width or depth".into()),
-    };
+    let (selectors, worlds) = settle(question)?;
     let most = |value: fn(&Selector) -> usize| selectors.iter().map(value).max().unwrap_or(0);
     let least = (selectors.iter().map(|one| one.least)).fold(1.0, f32::min);
     let limits = Sizes {
