@@ -33,12 +33,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just
+          tool: just,lychee
       - run: cargo fmt --all --check
       - if: ${{ !cancelled() }}
         run: bunx oxfmt@latest --check
       - if: ${{ !cancelled() }}
         run: just --fmt --check
+      - if: ${{ !cancelled() }}
+        run: git ls-files '*.md' | xargs lychee --offline --include-fragments --no-progress
 
   lint:
     timeout-minutes: 20
@@ -71,9 +73,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --locked --workspace --all-targets
+      # The training card has drivers only for Linux.
+      - run: cargo nextest run --locked --workspace --all-targets ${{ runner.os == 'Windows' && '--exclude shuai-train' || '' }}
       - if: ${{ !cancelled() }}
-        run: cargo test --locked --workspace --doc
+        run: cargo test --locked --workspace --doc ${{ runner.os == 'Windows' && '--exclude shuai-train' || '' }}
 
   # See docs/architecture.md for the opening planner proof.
   prove:

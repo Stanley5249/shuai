@@ -252,6 +252,10 @@ fn openings_on_generated_maps_are_optimal() {
     });
 }
 
+/// Verus cannot read what serde derives for `Grid`. This makes it ignore the derived code instead
+/// of trusting it, so a proof that needed that code would fail.
+const DERIVES: &str = "#[cfg_attr(verus_only, verus_verify, verifier::external_derive)]";
+
 /// `docs/architecture.md` names the functions outside the proof. They only give advice, so they
 /// must not promise anything, and no proof may skip a step.
 #[test]
@@ -267,7 +271,7 @@ fn the_proof_trusts_nothing_of_ours() {
                 left_out += 1;
                 let next = lines.peek().unwrap();
                 assert!(!next.contains("verus_spec"), "{place} promises something");
-            } else {
+            } else if line != DERIVES {
                 for escape in [
                     "external",
                     "assume(",
