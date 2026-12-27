@@ -94,6 +94,7 @@ Use [paired Socket.IO games](docs/evaluation.md#test-a-frozen-candidate) for ext
 
 ## Resources
 
+- [Research ideas and open questions](docs/ideas/README.md)
 - [Game rules and observations](docs/game.md)
 - [How Shuai plays](docs/architecture.md#bots)
 - [Lab controls and styling](docs/ui.md)

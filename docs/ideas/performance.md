@@ -1,0 +1,58 @@
+# Where should the next millisecond go?
+
+[Research index](README.md) | [Measurements](../experiments/2026-12-26-throughput.md) | [Flight queries](../evaluation.md#match-a-training-update-to-a-tt-flight)
+
+A card can process many games per second and still return one move too late. Measure one live game, several concurrent games and training separately. The objective for search is a better move delivered before the next 500 ms tick.
+
+## How much time is safe to spend?
+
+**Open.** Measure from receiving the update to sending the order. Record server arrival evidence separately. Include queueing, encoding, inference, simulation, scheduling and transport. Start near a 300 ms local budget and reserve time for observed jitter. A client-side timer cannot prove server acceptance.
+
+Use the slowest recent batch plus a margin to decide if another fits. Keep a policy fallback even if the first batch stalls. Log p50, p95, p99, worst time, deadline misses and actual late orders. Test one game before filling both chips with concurrent matches. Keep other CPU work off the live host. [Earlier timing](../experiments/2026-12-27-rollout-search.md) changed with concurrency.
+
+## Can simulation overlap inference?
+
+**Open.** While the N300d evaluates one batch, let the CPU advance an independent one. Compare splitting a batch across chips with giving each chip its own stream. A large batch amortizes submission costs but delays tree updates. Measure completed search rounds, repeated leaves and overrides that improve decisions at the same deadline.
+
+Give each shared buffer a clear owner until the device signals completion. Avoid overwriting a saved forward pass before backward. Trace stalls at host barriers, Python command handling, device waits and readback. A second queue helps only if work can overlap. Leave cores for the worker and slow openings. Test pinning and a small worker pool against the default scheduler before choosing machine-specific settings.
+
+## Which host work can disappear?
+
+**Open.** Split the tick into observing, encoding, ranking, simulation and new games. Look at the slowest worker too. A rare opening can hold up a whole batch. Compare a pool of prepared openings with planning on demand. Check map diversity and random streams when reusing work.
+
+- Reuse flat scratch arrays for candidate ranking and pruning. Skip a defensive distance map when no threat can enter its range.
+- For narrow boards, pack each row into bits and advance a BFS frontier with shifts and masks. Check edges and obstacles against scalar BFS. Keep a wide-board path.
+- Compare SIMD within a board with SIMD across boards. Include packing, branching and remainder work. Compare disjoint cache-aligned writes with the original layout to isolate false sharing.
+- Encode directly into the shared slot to remove a copy. Verify strides, lifetimes and the cost of waiting for the slot. Compare whole rounds before keeping unsafe or hardware-specific code.
+
+## Would a different host interface help?
+
+**Open.** The Rust trainer and Python worker map the same bytes at potentially different addresses. Pass offsets, shapes and ownership across that boundary. Keep network I/O responsive while a bounded CPU pool advances games. Measure an empty command, a real transfer and a full tick independently.
+
+Compare CPU inference for one board with batched inference on the card. If maintaining custom CPU math is costly, try the same frozen network in ONNX Runtime, Candle or Burn. Include export, startup, WebAssembly compatibility and agreement on borderline moves. Embedding Python with PyO3 or calling TT-Metal from native code is worth testing if dispatch dominates after batching. Neither removes the device transfer by itself. Keep a CPU reference and test startup, cancellation, worker exit and checkpoint recovery before replacing the process boundary.
+
+## Should the card own more of a game?
+
+**Parked.** Reopen when a trace shows that moving expanded features or simulation dominates the tick. First send compact board data and expand observations on device. Then consider keeping many games resident, applying movements, fog and production there. Match the Rust simulator tick by tick, including ties, hidden views and terminal states. Measure transfer savings after synchronization and host decisions.
+
+The [optimizer already lives on the card](../decisions.md#keep-optimizer-state-on-the-tenstorrent-card). Compare fused reduction, clipping, AdamW and moving-average updates with the CPU reference. Before writing custom kernels for attention or gradients, identify the expensive operation, tensor shapes, layout conversions and device idle gaps. Check precision on multiple seeds, forward scores and backward gradients. A faster kernel can still slow a full round.
+
+## Where does a training update wait?
+
+**Open.** Trace both halves of a batch. If the host waits to read the second output before writing the first gradient, try submitting the ready gradient first. If clipping waits for a scalar norm, compute the reduction and clip on the device and report the norm afterward. Compare whole updates as well as the sum of kernel times.
+
+Reuse transposed weights within one update. Check local memory at the largest rows per core used by PPO, imitation and self-play. A smaller batch can make an allocation failure disappear while changing the workload. For a precision change, locate the first differing tensor on fixed inputs and repeat the run before diagnosing a race.
+
+## How do we detect a fast but incorrect run?
+
+**Answered for the known failure.** A [two-model test](../experiments/2026-12-26-throughput.md#why-did-one-model-win-every-game) once favored whichever weights occupied the first slot. Reverse the load order, swap seats, compare both outputs with CPU and exercise different shapes. Recreate traces when their buffers change. Include reloading and shutdown tests so a warm benchmark cannot hide stale weights.
+
+For throughput comparisons keep maps, moves, precision, update count and work per batch fixed. Check that the next optimizer update after resume matches a continuous run. A run that skips batches, changes a schedule or silently falls back to CPU answers a different question.
+
+## Can we reproduce a diagnosis from the data?
+
+**Open.** Link each run, attempt, round and optimizer step to the relevant host and device spans. Keep operation names, tensor shapes, sampling interval, query and input revision. Replaying the query should recover the same denominator. A round can emit many rows. Group by round before averaging its duration. Missing samples are unknown, never zero. Compare trace-on and trace-off time for the same work.
+
+Use [recorded self-play](../evaluation.md#inspect-self-play) to join decisions, games and updates in DuckDB over Parquet. Keep raw time series separate from small summaries. Compare compression and selective column reads before changing storage. Account lookup and recovery have different requirements from scanning millions of decisions.
+
+Sample matrix norms and inspect the policy, critic, belief and encoder separately. Compare the reconstructed norm with the optimizer's norm. Display clipping, skipped epochs and truncations next to throughput. For a suspicious step, follow the query to a flight timeline and the corresponding replay. An operation graph with tensor shapes on its edges can explain an unexpected conversion.

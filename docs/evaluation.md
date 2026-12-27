@@ -4,7 +4,7 @@ Run [the rules checks](game.md#evidence) before measuring strength. A game recor
 
 ## Before training
 
-Look up the question in [past experiments](experiments/README.md). State the baseline, what you expect to change and which result would rule out the idea. Query existing recordings first. Check the denominator, missing games and whether the runs used the same training schedule.
+Find the [research question](ideas/README.md) and check [past experiments](experiments/README.md). State the baseline, what you expect to change and which result would rule out the idea. Query existing recordings first. Check the denominator, missing games and whether the runs used the same training schedule.
 
 Run the cheapest test that could change the decision. Replay a position, transform an input or compare search budgets with fixed weights. If the question requires learning, start with a short matched run. Before a long run, explain what remains unknown and how the result will determine the next change.
 

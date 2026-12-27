@@ -17,6 +17,7 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 | Did clipping, discount or prior changes help? | [Training schedules](2026-12-26-search.md#were-the-training-runs-comparable) |
 | Does Shuai attack after finding the general? How often does it split an army? | [Self-play queries](2026-12-26-self-play.md) |
 | Are gradients small? Can Shuai locate an unseen general? | [Training metrics](2026-12-26-self-play.md#what-can-the-gradients-tell-us) and [hidden positions](2026-12-26-spatial-symmetry.md#does-averaging-help) |
+| Does averaging views buy strength on different checkpoints? | [View and weight averaging](2026-12-27-view-averaging.md) |
 | Does the same position get the same move after rotation or translation? | [Spatial symmetry](2026-12-26-spatial-symmetry.md) |
 
 ## Reproduce the December 26 measurements
@@ -37,4 +38,4 @@ The [checksums](2026-12-26-self-play/SHA256SUMS) identify the source archive, ru
 
 Use `YYYY-MM-DD-topic.md` for a result that changes a choice or rules out a tempting approach. Give the question, comparison, result and decision. Link the query, command or small output beside the claim. Use a matching directory only when needed. Keep weights, replays and raw traces outside Git.
 
-Add a question to this index. When new evidence changes an answer, link the records and preserve the original conditions and measurements. A missing artifact limits what others can verify. Label such results as reported.
+Add a question to this index. Update the [related idea](../ideas/README.md#how-to-maintain-the-index) with the conclusion, its limits and a link here. Include failed approaches when the result changes what to try next. When new evidence changes an answer, link the records and preserve the original conditions and measurements. A missing artifact limits what others can verify. Label such results as reported.
