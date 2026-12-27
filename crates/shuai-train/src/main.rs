@@ -7,7 +7,8 @@
 //! shuai-train ppo <seed> <output> <rounds> [first weights]
 //! shuai-train practice <weights> <output> [minutes]
 //! shuai-train compare <first weights> <second weights>
-//! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent]
+//! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent] [its weights]
+//! shuai-train bank <weights> <seed> <games> <output folder> <settings>
 //! shuai-train serve <weights> <address> [settings]
 //! ```
 //!
@@ -191,14 +192,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["rollout", weights, seed, pairs, settings @ ..] => {
             let [first, second] =
                 [0, 1].map(|side| rollout::Settings::parse(settings.get(side).unwrap_or(&"")));
+            let rival = settings.get(2).map(|path| load(path)).transpose()?;
             rollout::measure(
                 &python,
                 &load(weights)?,
                 seed.parse()?,
                 pairs.parse()?,
                 [first?, second?],
+                rival.as_ref(),
             )
         }
+        ["bank", weights, seed, games, folder, settings] => rollout::fill_bank(
+            &python,
+            &load(weights)?,
+            seed.parse()?,
+            games.parse()?,
+            Path::new(folder),
+            settings,
+        ),
         ["serve", weights, address, settings @ ..] => rollout::serve(
             &python,
             &load(weights)?,

@@ -5,6 +5,8 @@
 //! estimate at their ends corrects the policy's own choice, so better weights also give a
 //! better search.
 
+mod bank;
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
@@ -16,8 +18,8 @@ use fastrand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
-    Answer, Belief, Network, OpeningPlan, OpeningStep, PASS, Plan, Strategy, Thoughts, plans,
-    tactical_move,
+    Answer, Belief, Network, OpeningPlan, OpeningStep, PASS, Plan, Strategy, Style, Thoughts,
+    plans, tactical_move,
 };
 use shuai_sim::prelude::*;
 
@@ -41,6 +43,10 @@ const SHARPNESS: f32 = 4.0;
 /// Without games to play forward, a side takes its first candidate. That is the policy's
 /// favorite, or the move of the hand-written strategy with `takes_advice`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each setting changes one thing"
+)]
 pub struct Settings {
     /// Games to play per decision at least, over all candidates. Fewer sides at once play more,
     /// because the card always answers whole batches.
@@ -51,6 +57,9 @@ pub struct Settings {
     phases: usize,
     /// Moves that stay after the first phase.
     finalists: usize,
+    /// Next moves to compare for each finalist, or 0 to let the policy go on. All worlds share
+    /// them, because the player cannot tell the worlds apart.
+    forks: usize,
     /// Ticks that each game plays.
     depth: usize,
     /// How much win estimate outweighs one nat of the policy.
@@ -62,6 +71,10 @@ pub struct Settings {
     takes_advice: bool,
     /// Whether games that try the strategy's move also follow the strategy afterwards.
     follows_advice: bool,
+    /// The [`Style`] of the strategy.
+    patience: f32,
+    strike: f32,
+    watch: f32,
     /// How much growth in land, army and cities counts next to a win. The network's win
     /// estimate notices small differences poorly.
     growth: f32,
@@ -70,6 +83,8 @@ pub struct Settings {
     plans: f32,
     /// Whether to start from the true position, which bounds what a better belief can win.
     knows_all: bool,
+    /// Whether every candidate also meets the same luck in the same world.
+    shares_luck: bool,
     /// Milliseconds to spend on a decision. More phases follow while another one fits.
     budget: u32,
 }
@@ -84,14 +99,19 @@ impl Default for Settings {
             candidates: 8,
             phases: 2,
             finalists: 3,
+            forks: 0,
             depth: 16,
             temperature: 0.03,
             least: 0.003,
             takes_advice: true,
             follows_advice: true,
+            patience: 1.0,
+            strike: 0.0,
+            watch: 0.0,
             growth: 0.0,
             plans: 0.3,
             knows_all: false,
+            shares_luck: false,
             budget: 0,
         }
     }
@@ -141,11 +161,18 @@ struct Branch {
     forced: Option<(usize, Option<Attack>)>,
     /// How the side that searches goes on.
     guide: (usize, Guide),
-    rng: Rng,
+    /// The moves that follow the forced one, last first.
+    next: Vec<Option<Attack>>,
+    /// What the policy thinks of the next move, if a fork may follow.
+    menu: Option<Vec<(Option<Attack>, f32)>>,
+    /// Each player has separate luck, so that games with the same seed differ by their moves only.
+    luck: [Rng; 2],
     /// The weight of growth, and the lead of player 0 at the start.
     growth: (f32, f32),
     /// The win estimate of player 0, from -1 to 1, plus growth.
     value: f32,
+    /// Earlier values, for a study of the depth.
+    trail: Vec<f32>,
 }
 
 impl Branch {
@@ -156,7 +183,11 @@ impl Branch {
         }
         let forced = self.forced.take();
         let moves = [0, 1].map(|player| match forced {
-            Some((side, attack)) if side == player => attack,
+            Some((side, attack)) if side == player => {
+                // The draw keeps the luck of candidates aligned.
+                self.luck[player].f32();
+                attack
+            }
             _ => {
                 let seat = &self.seats[player];
                 if self.guide.0 == player {
@@ -178,8 +209,25 @@ impl Branch {
                     }
                 }
                 let actions = seat.actions();
+                let is_next = self.guide.0 == player && forced.is_none();
+                if is_next
+                    && let Some(attack) = self.next.pop()
+                    && attack.is_none_or(|attack| seat.observer.can_play(attack))
+                {
+                    self.luck[player].f32();
+                    return attack;
+                }
                 let chances = move_chances(board(outputs, player), &actions, sharpness);
-                let mut rest = self.rng.f32();
+                if is_next && self.menu.as_ref().is_some_and(Vec::is_empty) {
+                    let frame = seat.observer.frame();
+                    self.menu = Some(
+                        (actions.iter().zip(&chances))
+                            .filter(|&(_, &chance)| chance > 0.01)
+                            .map(|(&action, &chance)| (frame.attack(action.into()), chance))
+                            .collect(),
+                    );
+                }
+                let mut rest = self.luck[player].f32();
                 let choice = chances.iter().position(|&chance| {
                     rest -= chance;
                     rest < 0.0
@@ -223,9 +271,18 @@ struct Card {
     stream: Stream,
     team: Team,
     tick: usize,
+    /// How long the host had nothing to do but wait for answers.
+    waited: Duration,
 }
 
 impl Card {
+    fn wait(&mut self) -> Result<(), Box<dyn Error>> {
+        let clock = Instant::now();
+        self.stream.wait()?;
+        self.waited += clock.elapsed();
+        Ok(())
+    }
+
     /// Returns the outputs for each seat.
     fn answer(&mut self, seats: &[&Seat]) -> Result<Vec<Vec<Bf16>>, Box<dyn Error>> {
         let mut answers = Vec::with_capacity(seats.len());
@@ -237,7 +294,7 @@ impl Card {
             });
             self.stream.play(self.tick % SLOTS, 0, &places)?;
             self.tick += 1;
-            self.stream.wait()?;
+            self.wait()?;
             let outputs = self.stream.turn(0).0;
             answers.extend(
                 (outputs.chunks(BOARD_OUTPUTS))
@@ -264,7 +321,7 @@ impl Card {
             }
             for tick in 0..=depth {
                 for (half, branches) in halves.iter_mut().enumerate() {
-                    self.stream.wait()?;
+                    self.wait()?;
                     if tick == depth {
                         let outputs = self.stream.turn(half).0;
                         let boards = outputs.as_chunks::<{ 2 * BOARD_OUTPUTS }>().0;
@@ -320,6 +377,8 @@ struct Choice {
     attack: Option<Attack>,
     guide: Guide,
     chance: f32,
+    /// The next moves after this one with their chances, and the games of each and their sum.
+    forks: Vec<(Option<Attack>, f32, [f32; 2])>,
     /// The win estimates of its games: how many, their sum, and the sum of their squares.
     games: f32,
     sum: f32,
@@ -332,6 +391,7 @@ impl Choice {
             attack,
             guide: Guide::Policy,
             chance,
+            forks: Vec::new(),
             games: 0.0,
             sum: 0.0,
             squares: 0.0,
@@ -342,14 +402,47 @@ impl Choice {
         self.sum / self.games.max(1.0)
     }
 
+    /// Returns what choosing the next move by its games adds to following the policy.
+    fn fork_gain(&self, temperature: f32) -> f32 {
+        let played = || (self.forks.iter()).filter(|(_, _, [games, _])| *games > 0.0);
+        let average = |weigh: &dyn Fn(f32, f32) -> f32| {
+            let (mut sum, mut weights) = (0.0, 0.0);
+            for &(_, chance, [games, total]) in played() {
+                let weight = weigh(chance, total / games);
+                sum += weight * total / games;
+                weights += weight;
+            }
+            sum / weights
+        };
+        let Some(most) = (played().map(|(_, _, [games, sum])| sum / games)).reduce(f32::max) else {
+            return 0.0;
+        };
+        average(&|chance, mean| chance * ((mean - most) / temperature).exp())
+            - average(&|chance, _| chance)
+    }
+
     fn error(&self) -> f32 {
         let games = self.games.max(1.0);
         ((self.squares / games - self.mean().powi(2)).max(0.0) / games).sqrt()
     }
 
     fn worth(&self, temperature: f32) -> f32 {
-        self.chance.max(1e-9).ln() + self.mean() / temperature
+        self.chance.max(1e-9).ln() + (self.mean() + self.fork_gain(temperature)) / temperature
     }
+}
+
+/// Returns the likeliest next moves over all worlds, which the player cannot tell apart.
+fn menu(games: &[Branch], count: usize) -> Vec<(Option<Attack>, f32, [f32; 2])> {
+    let mut moves: Vec<(Option<Attack>, f32, [f32; 2])> = Vec::new();
+    for (attack, chance) in games.iter().filter_map(|game| game.menu.as_ref()).flatten() {
+        match moves.iter_mut().find(|(other, ..)| other == attack) {
+            Some((_, sum, _)) => *sum += chance,
+            None => moves.push((*attack, *chance, [0.0; 2])),
+        }
+    }
+    moves.sort_by(|a, b| b.1.total_cmp(&a.1));
+    moves.truncate(count);
+    moves
 }
 
 /// A complete position, and what each player knows in it.
@@ -403,7 +496,12 @@ impl Side {
         Self {
             seat,
             settings,
-            strategy: Strategy::default(),
+            strategy: Strategy::new(Style {
+                patience: settings.patience,
+                strike: settings.strike,
+                watch: settings.watch,
+                ..Style::default()
+            }),
             opening,
             plan: None,
             rng,
@@ -509,6 +607,45 @@ impl Side {
     }
 }
 
+impl Side {
+    /// Starts a game for each choice in each world, choice by choice.
+    fn branches(&mut self, worlds: &[World], choices: &[Choice]) -> Vec<Branch> {
+        let player = self.seat.player;
+        let shared: Vec<[u64; 2]> = (worlds.iter())
+            .map(|_| [0, 1].map(|_| self.rng.u64(..)))
+            .collect();
+        let mut branches = Vec::with_capacity(worlds.len() * choices.len());
+        for choice in choices {
+            // The forks of a choice meet the same worlds too.
+            let forks = choice.forks.len().max(1);
+            for index in 0..worlds.len() {
+                let (world, shared) = (&worlds[index / forks], shared[index / forks]);
+                let seeds = if self.settings.shares_luck {
+                    shared
+                } else {
+                    [0, 1].map(|_| self.rng.u64(..))
+                };
+                branches.push(Branch {
+                    game: world.game.clone(),
+                    seats: world.seats.clone(),
+                    forced: Some((player, choice.attack)),
+                    guide: (player, choice.guide.clone()),
+                    next: (choice.forks.get(index % forks))
+                        .map(|fork| fork.0)
+                        .into_iter()
+                        .collect(),
+                    menu: (self.settings.forks > 0 && choice.forks.is_empty()).then(Vec::new),
+                    luck: seeds.map(Rng::with_seed),
+                    growth: (self.settings.growth, lead(&world.game)),
+                    value: 0.0,
+                    trail: Vec::new(),
+                });
+            }
+        }
+        branches
+    }
+}
+
 /// A turn to search, with the network's outputs and the moves to compare.
 type Job<'a, 'b> = (&'a mut Turn<'b>, &'a [Bf16], &'a mut Vec<Choice>);
 
@@ -535,8 +672,29 @@ impl Searcher {
                 stream,
                 team: Team::on(&cores),
                 tick: 0,
+                waited: Duration::ZERO,
             },
         })
+    }
+
+    /// Keeps the weights of an opponent on the card for [`Self::use_rival`].
+    fn load_rival(&mut self, own: &Network, rival: &Network) -> Result<(), Box<dyn Error>> {
+        if own.shape() != rival.shape() {
+            return Err("both networks need the same shape".into());
+        }
+        // The average of the optimizer has no other use here.
+        let device = self.card.stream.device();
+        device.init_optimizer(rival.weights(), 0.998)?;
+        device.load(own.weights())
+    }
+
+    fn use_rival(&mut self, is_rival: bool) -> Result<(), Box<dyn Error>> {
+        let device = self.card.stream.device();
+        if is_rival {
+            device.use_average()
+        } else {
+            device.use_weights()
+        }
     }
 
     /// Returns the moves for all turns.
@@ -545,6 +703,7 @@ impl Searcher {
         turns: &mut [Turn<'_>],
     ) -> Result<Vec<Option<Attack>>, Box<dyn Error>> {
         let clock = Instant::now();
+        let waited = self.card.waited;
         let mut moves: Vec<Option<Choice>> = (turns.iter_mut())
             .map(|turn| turn.side.quick_choice(&turn.view))
             .collect();
@@ -574,6 +733,8 @@ impl Searcher {
         let budget = settings().map(|one| one.budget).min().unwrap_or(0);
         let budget = Duration::from_millis(budget.into());
         let mut slowest = Duration::ZERO;
+        let asked = clock.elapsed();
+        let mut played = 0;
         for phase in 0.. {
             let next = clock.elapsed() + slowest.mul_f32(PHASE_MARGIN);
             if phase >= phases && next >= budget {
@@ -582,7 +743,18 @@ impl Searcher {
             let start = Instant::now();
             self.compare(turns, &open, &answers, &mut searches, phase)?;
             slowest = slowest.max(start.elapsed());
+            played += 1;
         }
+        tracing::debug!(
+            turns = turns.len(),
+            searches = searches.len(),
+            phases = played,
+            asked_us = asked.as_micros(),
+            slowest_us = slowest.as_micros(),
+            waited_us = self.card.waited.saturating_sub(waited).as_micros(),
+            total_us = clock.elapsed().as_micros(),
+            "decided"
+        );
         for (place, choices) in searches {
             let index = open[place];
             let side = &mut *turns[index].side;
@@ -655,19 +827,7 @@ impl Searcher {
                     .count();
             }
             // Every choice meets the same worlds, so that their luck cancels out.
-            let mut branches = Vec::with_capacity(worlds.len() * choices.len());
-            for choice in choices.iter() {
-                branches.extend(worlds.iter().map(|world| Branch {
-                    game: world.game.clone(),
-                    seats: world.seats.clone(),
-                    forced: Some((turn.side.seat.player, choice.attack)),
-                    guide: (turn.side.seat.player, choice.guide.clone()),
-                    rng: Rng::with_seed(turn.side.rng.u64(..)),
-                    growth: (settings.growth, lead(&world.game)),
-                    value: 0.0,
-                }));
-            }
-            branches
+            turn.side.branches(&worlds, choices)
         });
         let sizes: Vec<usize> = started.iter().map(Vec::len).collect();
         let mut branches: Vec<Branch> = started.into_iter().flatten().collect();
@@ -689,7 +849,21 @@ impl Searcher {
                 -1.0
             };
             let each = size / choices.len();
+            let forks = turns[open[*place]].side.settings.forks;
             for (choice, games) in choices.iter_mut().zip(own.chunks(each.max(1))) {
+                if !choice.forks.is_empty() {
+                    // These games did not follow the policy, so they only count for their fork.
+                    let count = choice.forks.len();
+                    for (index, game) in games.iter().enumerate() {
+                        let [played, sum] = &mut choice.forks[index % count].2;
+                        *played += 1.0;
+                        *sum += sign * game.value;
+                    }
+                    continue;
+                }
+                if forks > 0 {
+                    choice.forks = menu(games, forks);
+                }
                 choice.games += games.len() as f32;
                 choice.sum += games.iter().map(|game| sign * game.value).sum::<f32>();
                 choice.squares += games
@@ -703,6 +877,8 @@ impl Searcher {
 }
 
 struct Match {
+    /// The seed of its map.
+    map: u64,
     truth: World,
     /// The side with the first settings is first.
     sides: [Side; 2],
@@ -745,6 +921,36 @@ impl Curves {
     }
 }
 
+/// Checks that switching networks on the card gives the answers of the network loaded alone.
+fn check_rival(
+    searcher: &mut Searcher,
+    own: &Network,
+    rival: &Network,
+    seed: u64,
+) -> Result<(), Box<dyn Error>> {
+    let starts: Vec<Start> = (0..8).map(|i| Start::new(seed + i, 1.0, 0.0)).collect();
+    let seats: Vec<&Seat> = starts.iter().flat_map(|start| &start.seats).collect();
+    let bits = |answers: Vec<Vec<Bf16>>| -> Vec<u16> {
+        answers.iter().flatten().map(|n| n.to_bits()).collect()
+    };
+    let mut alone = Vec::new();
+    for network in [own, rival] {
+        (searcher.card.stream.device()).init_optimizer(network.weights(), 0.998)?;
+        alone.push(bits(searcher.card.answer(&seats)?));
+    }
+    searcher.load_rival(own, rival)?;
+    for is_rival in [false, true, false] {
+        searcher.use_rival(is_rival)?;
+        if bits(searcher.card.answer(&seats)?) != alone[usize::from(is_rival)] {
+            return Err("switching networks changed the answers".into());
+        }
+    }
+    if own.weights() != rival.weights() && alone[0] == alone[1] {
+        return Err("both networks answer the same".into());
+    }
+    Ok(())
+}
+
 /// Plays `pairs` maps twice between two ways to decide with the same weights.
 ///
 /// Games start after the planned opening, as in training. `SHUAI_TURNS` stops them early, to
@@ -755,9 +961,13 @@ pub fn measure(
     seed: u64,
     pairs: usize,
     settings: [Settings; 2],
+    rival: Option<&Network>,
 ) -> Result<(), Box<dyn Error>> {
     let limit = std::env::var("SHUAI_TURNS").map_or(Ok(u32::MAX), |turns| turns.parse())?;
     let mut searcher = Searcher::start(python, network)?;
+    if let Some(rival) = rival {
+        check_rival(&mut searcher, network, rival, seed)?;
+    }
     let mut matches: Vec<Match> = (0..2 * pairs)
         .map(|number| {
             let start = Start::new(seed + number as u64 / 2, 1.0, 0.0);
@@ -770,6 +980,7 @@ pub fn measure(
                 )
             });
             Match {
+                map: seed + number as u64 / 2,
                 truth: World {
                     game: start.game,
                     seats: start.seats,
@@ -783,12 +994,10 @@ pub fn measure(
     let mut score = [0; 3];
     let mut curves = Curves::default();
     while matches.iter().any(|one| !one.is_over()) {
-        let mut turns: Vec<Turn<'_>> = Vec::new();
-        for one in &mut matches {
-            if one.is_over() {
-                continue;
-            }
-            for side in &mut one.sides {
+        let ticking = Instant::now();
+        let mut turns: [Vec<Turn<'_>>; 2] = Default::default();
+        for one in matches.iter_mut().filter(|one| !one.is_over()) {
+            for (turns, side) in turns.iter_mut().zip(&mut one.sides) {
                 turns.push(Turn {
                     view: one.truth.game.view(side.seat.player, false),
                     side,
@@ -796,14 +1005,26 @@ pub fn measure(
                 });
             }
         }
-        let count = turns.len();
-        let ticking = Instant::now();
-        let moves = searcher.decide(&mut turns)?;
+        let [mut own, mut others] = turns;
+        let count = 2 * own.len();
+        let moves = if rival.is_some() {
+            let own = searcher.decide(&mut own)?;
+            searcher.use_rival(true)?;
+            let others = searcher.decide(&mut others)?;
+            searcher.use_rival(false)?;
+            [own, others]
+        } else {
+            let games = own.len();
+            own.append(&mut others);
+            let mut own = searcher.decide(&mut own)?;
+            let others = own.split_off(games);
+            [own, others]
+        };
         let seconds = ticking.elapsed().as_secs_f32();
         let running = matches.iter_mut().filter(|one| !one.is_over());
-        for (one, moves) in running.zip(moves.as_chunks::<2>().0) {
+        for (one, moves) in running.zip(moves[0].iter().zip(&moves[1])) {
             let mut by_player = [None; 2];
-            for (side, &attack) in one.sides.iter().zip(moves) {
+            for (side, &attack) in one.sides.iter().zip([moves.0, moves.1]) {
                 by_player[side.seat.player] = attack;
             }
             let executed = tick_with_moves(&mut one.truth.game, by_player);
@@ -828,7 +1049,7 @@ pub fn measure(
                 let name = ["win", "loss", "draw"][outcome];
                 println!(
                     "{}",
-                    json!({"outcome": name,
+                    json!({"outcome": name, "map": one.map,
                     "player": one.sides[0].seat.player, "turns": one.truth.game.turn(),
                     "score": score, "report": one.sides[0].report,
                     "seconds": clock.elapsed().as_secs_f32(), "last_tick_s": seconds, "last_turns": count})
@@ -843,6 +1064,8 @@ pub fn measure(
     );
     Ok(())
 }
+
+pub use bank::fill as fill_bank;
 
 /// A request to move, and where to send the answer.
 struct Request {
@@ -949,4 +1172,80 @@ fn talk(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn branch(menu: Vec<(Option<Attack>, f32)>) -> Branch {
+        let start = Start::new(3, 1.0, 0.0);
+        Branch {
+            game: start.game,
+            seats: start.seats,
+            forced: None,
+            guide: (0, Guide::Policy),
+            next: Vec::new(),
+            menu: Some(menu),
+            luck: [0, 1].map(Rng::with_seed),
+            growth: (0.0, 0.0),
+            value: 0.0,
+            trail: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_menu_mixes_the_worlds_that_look_the_same() {
+        let [a, b] = [1, 2].map(|end| {
+            Some(Attack {
+                start: 0,
+                end,
+                half: false,
+            })
+        });
+        let games = [
+            branch(vec![(a, 0.9), (b, 0.1)]),
+            branch(vec![(None, 0.7), (b, 0.3)]),
+        ];
+        let found: Vec<_> = menu(&games, 2).iter().map(|fork| fork.0).collect();
+        assert_eq!(found, [a, None]);
+    }
+
+    #[test]
+    fn a_fork_only_gains_from_a_difference_between_next_moves() {
+        let mut choice = Choice::new(None, 1.0);
+        assert!(choice.fork_gain(0.03).abs() < 1e-6);
+        choice.forks = vec![(None, 0.8, [4.0, 0.4]), (None, 0.2, [4.0, 0.4])];
+        assert!(choice.fork_gain(0.03).abs() < 1e-6);
+        choice.forks[1].2 = [4.0, 1.2];
+        let gain = choice.fork_gain(0.03);
+        // The likely move is worth 0.1, the other one 0.3 and their mix 0.14.
+        assert!(gain > 0.15 && gain < 0.16, "{gain}");
+    }
+
+    #[test]
+    fn choices_meet_the_same_worlds_and_forks_share_them() {
+        let start = Start::new(5, 1.0, 0.0);
+        let mut settings = Settings::parse("shares_luck=true").unwrap();
+        settings.forks = 2;
+        let mut side = Side::new(start.seats[0].clone(), settings, None, Rng::with_seed(1));
+        let worlds: Vec<World> = (0..4)
+            .map(|index| {
+                let mut start = Start::new(5 + index, 1.0, 0.0);
+                start.game.tick();
+                World {
+                    game: start.game,
+                    seats: start.seats,
+                }
+            })
+            .collect();
+        let mut choices = [Choice::new(None, 0.5), Choice::new(None, 0.5)];
+        choices[1].forks = vec![(None, 0.5, [0.0; 2]), (None, 0.5, [0.0; 2])];
+        let mut branches = side.branches(&worlds, &choices);
+        let mut draw = |index: usize| branches[index].luck[0].f32().to_bits();
+        let draws: Vec<u32> = (0..8).map(&mut draw).collect();
+        assert_eq!(draws[4..6], [draws[0]; 2]);
+        assert_eq!(draws[6..8], [draws[1]; 2]);
+        assert_ne!(draws[0], draws[1]);
+    }
 }
