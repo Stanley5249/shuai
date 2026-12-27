@@ -34,7 +34,7 @@ Each row changes one setting from the same first weights. The score belongs to t
 | Do the economy and dynamics lessons help? | Both against neither, 1,000 rounds each | 328-272 |
 | Also at equal time? | 750 rounds with them against 1,000 without, 16 minutes each | 294-306 |
 
-The lessons help per round but make each round 35% longer, so they gain nothing per hour. Nobody has tested the economy lesson alone, which costs almost no time.
+The lessons help per round but make each round 35% longer, so they gain nothing per hour. The [economy-only follow-up](2026-12-27-search-controls.md#did-predicting-resources-alone-improve-play) found no gain from keeping the lesson during further training from E500.
 
 ## Which bug held the league back?
 
@@ -65,7 +65,7 @@ The imagined positions follow the real ones. With the moves given, the imagined 
 | V4800, 8 ticks, samples hidden positions       |        48-28, stopped early |
 | V4800, 16 ticks, samples hidden positions      |                       59-21 |
 
-So the critic is good enough to search with. The learned dynamics lose the difference between moves, and hidden positions cost part of the rest. More dynamics layers are untested.
+So the critic is good enough to search with. The learned dynamics lose the difference between moves, and hidden positions cost part of the rest. The [three-layer follow-up](2026-12-27-search-controls.md#did-deeper-dynamics-distinguish-moves) also missed the ranking threshold.
 
 With 64 simulations, latent search on V4800 also got 94-106 against the same network.
 
@@ -94,7 +94,9 @@ The live results of E500 and R500 were read during the day. They prompted one id
 
 Keep training by self-play from the result alone. It gave the largest and most consistent gains, and 4,800 rounds take about 95 minutes. Leave latent search closed until its dynamics can tell moves apart.
 
-These runs come next, in this order. Each one decides whether the following ones are worth it.
+The [follow-up controls](2026-12-27-search-controls.md) cover the larger live sample, fresh rollout maps, the economy loss and deeper dynamics. The long run remains separate.
+
+The original plan used these rules. The follow-up increased the sample sizes and changed the order.
 
 | Run | What it decides | Rule |
 | --- | --- | --- |

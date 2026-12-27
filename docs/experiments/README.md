@@ -20,6 +20,8 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 | Does averaging views buy strength on different checkpoints? | [View and weight averaging](2026-12-27-view-averaging.md) |
 | Does the same position get the same move after rotation or translation? | [Spatial symmetry](2026-12-26-spatial-symmetry.md) |
 
+See [V4800 follow-up controls](2026-12-27-search-controls.md) for the 200-game live check, exact rollouts, economy-only training and deeper dynamics.
+
 ## Reproduce the December 26 measurements
 
 The date identifies the review of several runs. The v2 experiments used a separate build from the ladder runner. The commands below extract v2 into a temporary directory so they work without switching branches. Run them from the repository root in Bash. Set `runs` to the local archive or a verified copy.

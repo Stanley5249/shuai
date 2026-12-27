@@ -47,6 +47,6 @@ Test the following separately on the same positions.
 
 ## Can a longer imagined path stay useful?
 
-**Open.** Begin with short unrolls. Compare one and three transition layers. Gradually replace real intermediate features with predicted features, discount distant errors or teach a jump over a quiet path together with its duration. Test each change separately.
+**Open.** Begin with short unrolls. [Adding two transition layers](../experiments/2026-12-27-search-controls.md#did-deeper-dynamics-distinguish-moves) did not meet the ranking threshold. Gradually replace real intermediate features with predicted features, discount distant errors or teach a jump over a quiet path together with its duration. Test each change separately.
 
 For consistency training, encode the real later view and hold that target fixed during the update. Match the imagined features to it. Compare with matching only the critic's prediction. A hidden opponent may lead to several valid observations. Penalizing every departure from one realized future can erase that uncertainty. Judge by [move ranking](search.md#should-the-network-simulate-the-future) before running a larger tree.

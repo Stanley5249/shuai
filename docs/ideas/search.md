@@ -8,9 +8,11 @@ A speed-1 tick lasts 500 ms. Start with a legal policy move, improve it while ti
 
 **Open.** Freeze the weights, opening, candidate moves and opponent pool. Compare no search, then the same selector with 100, 200 and 400 ms ceilings. Use the same maps and swap seats. Check actual elapsed time and completed simulations. A larger ceiling can leave the work unchanged if a second batch never fits.
 
-The [V4800 comparison](../experiments/2026-12-27-latent-economy.md) found a gain against itself with exact rules. Against Human.exe, both versions won 25 of 40 games. Those scores leave room for a smaller effect. First reproduce the internal gain on fresh maps. Then check whether extra time helps against different policies.
+The [V4800 comparison](../experiments/2026-12-27-latent-economy.md) found a gain against itself with exact rules. Against Human.exe, both versions won 25 of 40 games. Those scores leave room for a smaller effect.
 
 Log how often search changes the first choice. At those positions, replay both moves with fresh continuations. Keep the samples used to choose a move separate from the samples used to judge it. Otherwise a lucky rollout can win both comparisons.
+
+The [fresh rollout comparison](../experiments/2026-12-27-search-controls.md#did-exact-rollouts-help-on-new-maps) confirmed the internal gain. Compare budgets and opponents next.
 
 ## Which positions deserve more time?
 
@@ -49,6 +51,8 @@ A new defender on the planned route can invalidate a whole [gather and strike](s
 **Parked.** In latent MCTS an encoder turns the player's history into features. A learned transition predicts the next features given moves. A policy proposes actions and a value head scores a leaf without playing to the end. This avoids running the rules inside the tree, but a small error can change which branch wins.
 
 On V4800, latent search won 94 games and lost 106 against the same network alone. [Move comparisons](../experiments/2026-12-27-latent-economy.md) show why tile accuracy is a poor gate. Reopen when predicted differences between actions at depth four correlate above 0.3 with the critic after five real ticks on held-out positions. Even then, require a paired match. Try the [diagnostics](representation.md) before spending more time on the tree.
+
+The [three-layer test](../experiments/2026-12-27-search-controls.md#did-deeper-dynamics-distinguish-moves) missed the threshold. Increasing depth alone has no support from that comparison.
 
 ## Should we keep a beam of plans?
 

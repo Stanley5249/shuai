@@ -4,7 +4,7 @@ Start with a question. Each page explains the idea, what could go wrong and a te
 
 ## Where to start
 
-Can Shuai use more of a 500 ms tick to play better? Hold the network fixed. Compare the current policy and [parallel rollouts](search.md#how-should-we-divide-a-batch) on fresh map pairs. If rollouts help, compare them with a shallow tree at the same deadline. If the ranking fails, check [which worlds were sampled](belief.md#how-many-possible-boards-do-we-need) and [which moves lost their value](representation.md#where-does-the-difference-between-actions-disappear) before training a larger model.
+Can Shuai use more of a 500 ms tick to play better? Hold the network fixed. [Parallel rollouts](../experiments/2026-12-27-search-controls.md) beat the same policy on fresh development maps. Compare them with a [shallow tree](search.md#how-should-we-divide-a-batch) at the same deadline. If the ranking fails, check [which worlds were sampled](belief.md#how-many-possible-boards-do-we-need) and [which moves lost their value](representation.md#where-does-the-difference-between-actions-disappear) before training a larger model.
 
 | Topic | Questions to explore |
 | --- | --- |

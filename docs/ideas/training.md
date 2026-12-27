@@ -32,7 +32,9 @@ Branch a position into buying the city, gathering and expanding. Share hidden sa
 
 One alternative is to drop resource labels entirely and train a world model from observation histories, actions and outcomes. Compare what its frozen features remember about production with the explicitly supervised version. Test both on decisions that trade troops for future income.
 
-The [joint economy and dynamics test](../experiments/2026-12-27-latent-economy.md) improved the score per round but cost more time. Isolate the economy loss. Compare both equal rounds and equal elapsed time across training seeds. Good predictions alone do not justify paying for the head.
+The [joint economy and dynamics test](../experiments/2026-12-27-latent-economy.md) improved the score per round but cost more time. Compare both equal rounds and equal elapsed time across training seeds. Good predictions alone do not justify paying for the head.
+
+The [economy-only comparison](../experiments/2026-12-27-search-controls.md#did-predicting-resources-alone-improve-play) found no gain at nearly equal cost when continuing from E500. Its shared features had already learned the economy. Leave the loss off for that continuation. To test whether it helps learn those features in the first place, compare matched runs from random weights.
 
 ## Can a stronger search teach a cheaper policy?
 
