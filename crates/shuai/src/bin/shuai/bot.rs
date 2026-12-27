@@ -5,7 +5,7 @@ mod remote;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use miette::{IntoDiagnostic, Result, WrapErr};
+use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shuai_net::{Evaluator, Network, Shuai, Style};
@@ -85,6 +85,16 @@ impl Player {
                     .wrap_err_with(|| format!("{} does not fit this program", path.display()))?;
                 networks.push((path, Arc::new(network)));
             }
+        }
+        let card_searches = specs
+            .iter()
+            .filter(|spec| spec.policy == Policy::Rollout && device.searches_elsewhere());
+        let card_searches = card_searches.count();
+        if card_searches > 0 && card_searches + networks.len() > 1 {
+            return Err(miette!(
+                "a search on {} needs the whole card, so no other bot can use it. Start the bots in two commands with `shuai join`, each with its own `--device`",
+                device.name()
+            ));
         }
         let evaluators = compute.open(&networks, games)?;
         (specs.iter())

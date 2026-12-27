@@ -229,8 +229,8 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - `planned[views=24]:<weights>` averages the policy over turned and shifted views of the map.
 - `standard:` uses the planned opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 - `standard[growth=1.6,watch=14]:<weights>` plays the strategy in another `Style`.
-- `rollout[games=64,depth=16]:<weights>` starts `shuai-train serve` with these settings and asks it for each move. `served:<address>` asks one that already runs.
-- `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms. Give it weights without dynamics.
+- `rollout[games=64,depth=16]:<weights>` searches with these settings on `--device`. On `tt` it starts `shuai-train serve` and asks it for each move, and no other bot can share the card. `served:<address>` asks one that already runs.
+- `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms.
 - `cargo run --release -p shuai-train -- trial <width | depth | games> <weights> <seed> <games> <positions>` judges fixed searches on the same positions, without matches. Use it to [reject a search idea](experiments/2026-12-27-search-budget.md#how-did-we-judge-a-move) before a match.
 
 ## Freeze a ladder map pool

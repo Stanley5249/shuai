@@ -30,14 +30,40 @@ This starts a server on your computer, connects the bot and opens the page in yo
 
 Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Put `V4800.safetensors` in its `networks` folder and the name `V4800` is enough. After `cargo shuai config bot V4800`, `just prod` builds the page and plays against it.
 
-| Bot                       | How it plays                                                       |
-| ------------------------- | ------------------------------------------------------------------ |
-| `V4800`                   | The most likely move of the network. The same as `raw:V4800`       |
-| `planned:V4800`           | The network with a planned opening and tactical checks             |
-| `standard:V4800`          | Adds a hand-written strategy, which only helps weaker networks     |
-| `rollout[games=64]:V4800` | Plays likely moves forward on a Tenstorrent card before it decides |
+| Bot              | How it plays                                                   |
+| ---------------- | -------------------------------------------------------------- |
+| `V4800`          | The most likely move of the network. The same as `raw:V4800`   |
+| `planned:V4800`  | The network with a planned opening and tactical checks         |
+| `standard:V4800` | Adds a hand-written strategy, which only helps weaker networks |
+| `rollout:V4800`  | Plays likely moves forward before it decides. The strongest    |
 
-The page also lists saved replays and opens `.gior` files and replay IDs from generals.io. `--device tt` moves the network to one Wormhole chip.
+The page also lists saved replays and opens `.gior` files and replay IDs from generals.io. Replays of games that a bot played from this computer also show its thoughts, move by move.
+
+## Choose a device
+
+`--device` picks where the networks run, and `cargo shuai config device <name>` keeps the choice.
+
+| Device         | What it needs                                                       |
+| -------------- | ------------------------------------------------------------------- |
+| `cpu`          | Nothing else. Too slow for `rollout`                                |
+| `openvino`     | Runs on an Intel GPU and the processor together. Best for `rollout` |
+| `openvino-gpu` | An Intel GPU. Leaves the processor free for other work              |
+| `openvino-cpu` | Any x86-64 processor                                                |
+| `tt`           | A Tenstorrent Wormhole card on Linux                                |
+
+[Pixi](https://pixi.sh) installs OpenVINO and runs a command with it.
+
+```sh
+pixi run cargo shuai play rollout:V4800 --device openvino
+```
+
+Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone plays 64 short games per move and starts no new batch after 150 ms.
+
+```sh
+pixi run cargo shuai play "rollout[games=32]:V4800" --device openvino --cpu-threads 4
+```
+
+To build without either kind of hardware, pass `--no-default-features` to Cargo. `-F openvino` and `-F tt` add them back.
 
 ## Play at generals.io
 
@@ -47,10 +73,10 @@ The bot needs its own account. A username is permanent.
 cargo shuai account add "My Bot"
 cargo shuai account register "My Bot"
 cargo shuai config account "My Bot"
-cargo shuai join --at generals
+pixi run cargo shuai join rollout:V4800 --at generals --room my-room --device openvino
 ```
 
-Open the room URL from the log with your player account. `--room <id>` stays in one room. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
+Open the room URL from the log with your player account and press Force Start. Without `--room`, each match gets a new room. `--matches <n>` stops after that many. After a match, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
 
 Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before it disconnects. A lost connection ends the session. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 

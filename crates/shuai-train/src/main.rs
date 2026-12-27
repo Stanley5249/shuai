@@ -186,10 +186,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["rollout", weights, seed, pairs, settings @ ..] => {
             let [first, second] =
                 [0, 1].map(|side| shuai_search::Settings::parse(settings.get(side).unwrap_or(&"")));
-            let rival = settings.get(2).map(|path| load(path)).transpose()?;
+            let rival = settings.get(2).map(|path| load_answers(path)).transpose()?;
             rollout::measure(
                 &python,
-                &load(weights)?,
+                &load_answers(weights)?,
                 seed.parse()?,
                 pairs.parse()?,
                 [first?, second?],
@@ -198,7 +198,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         ["bank", weights, seed, games, folder, settings] => rollout::fill_bank(
             &python,
-            &load(weights)?,
+            &load_answers(weights)?,
             seed.parse()?,
             games.parse()?,
             Path::new(folder),
@@ -206,7 +206,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         ["trial", question, weights, seed, games, positions] => rollout::try_selectors(
             &python,
-            &load(weights)?,
+            &load_answers(weights)?,
             seed.parse()?,
             games.parse()?,
             positions.parse()?,
@@ -214,7 +214,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         ["serve", weights, address, settings @ ..] => rollout::serve(
             &python,
-            &load(weights)?,
+            &load_answers(weights)?,
             address,
             shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
@@ -222,6 +222,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             "use export-replay, imitate, self-play, ppo, practice, compare, rollout, bank, trial or serve".into(),
         ),
     }
+}
+
+/// Loads what a search needs. It moves the real game forward, so it never imagines.
+fn load_answers(path: &str) -> Result<Network, Box<dyn Error>> {
+    Ok(load(path)?.without_dynamics())
 }
 
 fn load(path: &str) -> Result<Network, Box<dyn Error>> {

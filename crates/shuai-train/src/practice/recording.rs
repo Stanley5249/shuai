@@ -364,7 +364,9 @@ impl Recorder {
     pub(crate) fn open(root: PathBuf, start: usize, config: &Value) -> Result<Self> {
         let rounds = root.join("rounds");
         fs::create_dir_all(&rounds)?;
+        // Windows cannot lock a handle opened only for appending.
         let lock = File::options()
+            .read(true)
             .create(true)
             .append(true)
             .open(root.join(".lock"))?;

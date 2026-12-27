@@ -39,7 +39,7 @@ pub struct Settings {
     pub takes_advice: bool,
     /// Whether games that try the strategy's move also follow the strategy afterwards.
     pub follows_advice: bool,
-    /// The [`Style`] of the strategy.
+    /// The `Style` of the strategy.
     pub patience: f32,
     pub strike: f32,
     pub watch: f32,

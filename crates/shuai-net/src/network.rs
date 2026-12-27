@@ -216,6 +216,16 @@ impl Network {
         )
     }
 
+    /// Returns the part of the network that answers, without its dynamics.
+    #[must_use]
+    pub fn without_dynamics(&self) -> Self {
+        let shape = Shape {
+            dynamics: 0,
+            ..self.shape
+        };
+        Self::new(shape, self.weights[..shape.size()].to_vec())
+    }
+
     /// Returns the network's shape.
     #[must_use]
     pub fn shape(&self) -> Shape {
@@ -666,6 +676,15 @@ mod tests {
         assert_eq!(loaded.shape(), SMALL);
         assert_eq!(network.forward(&inputs), loaded.forward(&inputs));
         Network::decode(&network.encode()[..100]).unwrap_err();
+    }
+
+    #[test]
+    fn a_network_without_dynamics_is_the_one_before_them() {
+        let network = Network::random(SMALL, &mut Rng::with_seed(3));
+        let imagining = network.with_dynamics(1, &mut Rng::with_seed(4));
+        let answering = imagining.without_dynamics();
+        assert_eq!(answering.shape(), network.shape());
+        assert_eq!(answering.weights(), network.weights());
     }
 
     #[test]

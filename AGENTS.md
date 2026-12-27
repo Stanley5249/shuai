@@ -25,11 +25,11 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 
 The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack, `shuai=trace` adds every event, and `sioc=trace` adds packet kinds and lengths, without contents. `cargo run --example attack_probe --` records the JSON of each event and command. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Log errors where they are handled, not where they are propagated.
 
-`--device tt` runs inference on one Wormhole chip through `tt-shuai` (`cpu` is the reference).
+`--device` picks where networks run, and `cpu` is the reference. The OpenVINO devices need `pixi run`. `tt` runs inference on Wormhole through `tt-shuai`.
 
 `pyproject.toml` declares the environments of OpenVINO (the default), `tt` and `verus`.
 
-After changing `python/`, run `pixi run check` and, on an available N300d, `pixi run -e tt pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state.
+After changing `python/`, run `pixi run -e tt check` and, on an available N300d, `pixi run -e tt pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state.
 
 ### Accounts
 
