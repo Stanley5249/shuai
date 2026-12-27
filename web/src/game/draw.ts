@@ -1,7 +1,25 @@
 import { FOG, FOG_OBSTACLE, MOUNTAIN, neighbors } from "./board.ts";
-import type { Cursor } from "./cursor.ts";
-import type { Attack, Thoughts, View } from "./sim.ts";
+import type { Attack, Cursor } from "./cursor.ts";
+import type { Frame } from "./frame.ts";
 import { BOARD } from "./theme.ts";
+
+/** What a bot reports about its last decision. */
+export type Thoughts = {
+  turn: number;
+  /** The chance that the bot wins. */
+  win: number;
+  /** How likely each tile is to hold the general of the opponent. */
+  general: number[];
+  /** The best moves. No attack means to wait. */
+  moves: { attack: Attack | null; chance: number }[];
+};
+
+/** What lies over the board. */
+export type Marks = {
+  cursor?: Cursor | undefined;
+  queue?: Attack[];
+  thoughts?: Thoughts[];
+};
 
 /** Where the map's top left corner is on the canvas, and how wide a tile is. */
 export type Camera = { x: number; y: number; cell: number };
@@ -13,9 +31,13 @@ const ICONS = {
       "M16 8a1.5 1.5 0 1 1 .01 0M25 11a1.5 1.5 0 1 1 .01 0",
   ),
   city: new Path2D(
-    "M7 27V13H10V16H13V8H15V10H17V8H19V16H22V13H25V27ZM14 27V22a2 2 0 0 1 4 0V27M15 13H17",
+    "M7 27V17H10V13H13V10a3 3 0 0 1 6 0V13H22V17H25V27H19V24a3 3 0 0 0-6 0V27ZM16 7V5",
   ),
   mountain: new Path2D("M5 25L13 9L19 21M17 17L20 13L27 25"),
+  /** Something under the fog that armies cannot cross, which can be a city. */
+  unknown: new Path2D(
+    "M5 25L13 9L19 21M17 17L20 13L27 25M17.5 7.5a2 2 0 1 1 3 1.7q-1 .6-1 1.8M19.5 12.6v.4",
+  ),
 };
 
 const ARROWS = [
@@ -31,7 +53,7 @@ const SHOWN_CHANCE = 0.02;
 
 type Sets = { cities: Set<number>; generals: Set<number>; reachable: Set<number> };
 
-function background(board: View, tile: number, colors: string[], sets: Sets): string {
+function background(board: Frame, tile: number, colors: string[], sets: Sets): string {
   const terrain = board.terrain[tile] ?? FOG;
   if (terrain >= 0) return colors[terrain] ?? BOARD.empty;
   if (terrain === FOG || terrain === FOG_OBSTACLE) return BOARD.fog;
@@ -39,9 +61,10 @@ function background(board: View, tile: number, colors: string[], sets: Sets): st
   return sets.cities.has(tile) || board.armies[tile] ? BOARD.neutral : BOARD.empty;
 }
 
-function icon(board: View, tile: number, sets: Sets): Path2D | undefined {
+function icon(board: Frame, tile: number, sets: Sets): Path2D | undefined {
   const terrain = board.terrain[tile];
-  if (terrain === MOUNTAIN || terrain === FOG_OBSTACLE) return ICONS.mountain;
+  if (terrain === MOUNTAIN) return ICONS.mountain;
+  if (terrain === FOG_OBSTACLE) return ICONS.unknown;
   if (sets.generals.has(tile)) return ICONS.crown;
   return sets.cities.has(tile) ? ICONS.city : undefined;
 }
@@ -61,7 +84,7 @@ function line(cell: number): number {
 
 function drawTile(
   context: CanvasRenderingContext2D,
-  board: View,
+  board: Frame,
   tile: number,
   colors: string[],
   cell: number,
@@ -91,7 +114,7 @@ function drawTile(
 
 function drawArrow(
   context: CanvasRenderingContext2D,
-  board: View,
+  board: Frame,
   { start, end }: Pick<Attack, "start" | "end">,
   color: string,
   scale = 1,
@@ -112,7 +135,7 @@ function drawArrow(
 type At = (tile: number, draw: () => void) => void;
 
 /** Draws where the general may be, and the best moves as arrows that grow with their chance. */
-function drawThoughts(context: CanvasRenderingContext2D, board: View, thoughts: Thoughts, at: At) {
+function drawThoughts(context: CanvasRenderingContext2D, board: Frame, thoughts: Thoughts, at: At) {
   for (const [tile, chance] of thoughts.general.entries()) {
     if (chance < SHOWN_CHANCE) continue;
     at(tile, () => {
@@ -131,12 +154,13 @@ function drawThoughts(context: CanvasRenderingContext2D, board: View, thoughts: 
 
 function drawOrders(
   context: CanvasRenderingContext2D,
-  board: View,
+  board: Frame,
+  queue: Attack[],
   cursor: Cursor | undefined,
   cell: number,
   at: At,
 ) {
-  for (const { start, end } of board.queues.flat()) {
+  for (const { start, end } of queue) {
     at(start, () => drawArrow(context, board, { start, end }, BOARD.mark));
   }
 
@@ -152,15 +176,15 @@ function drawOrders(
 /** Draws the board, and what lies over it, on a canvas of device pixels. */
 export function drawBoard(
   context: CanvasRenderingContext2D,
-  board: View,
+  board: Frame,
   colors: string[],
-  { cursor, thoughts }: { cursor: Cursor | undefined; thoughts: Thoughts | undefined },
+  { cursor, queue = [], thoughts = [] }: Marks,
   camera: Camera,
 ) {
   const sets: Sets = {
     cities: new Set(board.cities),
     reachable: new Set(cursor ? neighbors(board, cursor.tile) : []),
-    generals: new Set(board.generals.filter((tile): tile is number => tile !== null)),
+    generals: new Set(board.generals),
   };
   // Whole pixels leave no seams between tiles.
   const [x, y, cell] = [camera.x, camera.y, camera.cell].map(Math.round) as [
@@ -184,7 +208,7 @@ export function drawBoard(
   for (const tile of board.terrain.keys()) {
     at(tile, () => drawTile(context, board, tile, colors, cell, sets));
   }
-  if (thoughts) drawThoughts(context, board, thoughts, at);
-  drawOrders(context, board, cursor, cell, at);
+  for (const each of thoughts) drawThoughts(context, board, each, at);
+  drawOrders(context, board, queue, cursor, cell, at);
   context.restore();
 }

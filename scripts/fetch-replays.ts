@@ -36,7 +36,7 @@ async function recent(count: number) {
 const [folder, size, training] = Bun.argv.slice(2);
 const count = Number(size);
 if (!training || !folder || !Number.isSafeInteger(count) || count < 1) {
-  throw new Error("bun web/server/fetch-replays.ts <cache> <count> <training folder>");
+  throw new Error("bun scripts/fetch-replays.ts <cache> <count> <training folder>");
 }
 const history = (await Bun.file(join(training, "index.json")).json()) as Entry[];
 const cutoff = history.reduce((latest, game) => Math.max(latest, game.started), 0);

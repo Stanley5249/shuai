@@ -1,22 +1,22 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { devicePixelRatio, innerHeight, innerWidth } from "svelte/reactivity/window";
-  import type { Cursor } from "../cursor.ts";
-  import { drawBoard } from "../draw.ts";
-  import type { Camera } from "../draw.ts";
-  import type { Thoughts, View } from "../sim.ts";
+  import { drawBoard } from "../game/draw.ts";
+  import type { Camera, Marks } from "../game/draw.ts";
+  import type { Frame } from "../game/frame.ts";
 
   type Props = {
-    board: View;
+    board: Frame;
     /** Each player's color. */
     colors: string[];
-    cursor: Cursor | undefined;
-    thoughts: Thoughts | undefined;
-    onpick: (tile: number) => void;
+    marks: Marks;
+    onpick?: ((tile: number) => void) | undefined;
   };
-  let { board, colors, cursor, thoughts, onpick }: Props = $props();
+  let { board, colors, marks, onpick }: Props = $props();
 
   const ZOOM = { min: 10, max: 80 };
+  /** Larger tiles only make the way of the mouse longer. */
+  const LARGEST_FIT = 48;
   const ZOOM_PRESETS: Record<1 | 2 | 3, number> = { 1: 24, 2: 36, 3: 52 };
   /** How far the pointer moves, in pixels, before a click becomes a drag. */
   const DRAG = 5;
@@ -38,7 +38,7 @@
 
   const fitted = $derived.by((): Camera => {
     const largest = Math.floor(Math.min(free.width / board.width, free.height / board.height));
-    const cell = Math.min(Math.max(largest, ZOOM.min), ZOOM.max);
+    const cell = Math.min(Math.max(largest, ZOOM.min), LARGEST_FIT);
     const spare = free.right - board.width * cell;
     return {
       // In the middle of the window, or as near as the blocks beside it allow.
@@ -86,7 +86,7 @@
     context.clearRect(0, 0, canvas.width, canvas.height);
     const { x, y, cell } = camera;
     const scaled = { x: x * ratio, y: y * ratio, cell: cell * ratio };
-    drawBoard(context, board, colors, { cursor, thoughts }, scaled);
+    drawBoard(context, board, colors, marks, scaled);
   }
 
   function scheduleRender() {
@@ -101,9 +101,9 @@
     untrack(scheduleRender);
   });
 
-  // Redraw on board, cursor, thoughts, or camera changes without reallocating the canvas.
+  // Redraw on any change without reallocating the canvas.
   $effect(() => {
-    const tracked = [board, colors, cursor, thoughts, camera];
+    const tracked = [board, colors, marks, camera];
     if (tracked.length > 0) scheduleRender();
     return () => {
       if (frame) {
@@ -132,7 +132,7 @@
     const column = Math.floor((event.clientX - camera.x) / camera.cell);
     const row = Math.floor((event.clientY - camera.y) / camera.cell);
     const inside = column >= 0 && column < board.width && row >= 0 && row < board.height;
-    if (inside) onpick(row * board.width + column);
+    if (inside) onpick?.(row * board.width + column);
   }
 
   function wheel(event: WheelEvent) {
@@ -153,8 +153,17 @@
 
 <style>
   .stage {
-    grid-area: stage;
-    margin-top: var(--space-2);
+    grid-row: 1;
+    grid-column: 2;
+    margin: var(--space-2);
+  }
+
+  /* There is no room between the turn and the players, so the map goes below them. */
+  @media (width < 900px) {
+    .stage {
+      grid-column: 1 / -1;
+      margin-top: var(--space-players);
+    }
   }
 
   canvas {

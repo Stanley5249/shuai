@@ -17,7 +17,7 @@ const LISTED: usize = 100;
 pub struct Entry {
     id: String,
     usernames: Vec<String>,
-    /// The turn of the last move.
+    /// The turn after the last move.
     turns: u32,
     /// Milliseconds since 1970.
     saved: u128,
@@ -50,7 +50,7 @@ pub fn list(folder: &Path) -> io::Result<Vec<Entry>> {
         let replay = Replay::decode(&std::fs::read(&path).ok()?).ok()?;
         Some(Entry {
             id: path.file_stem()?.to_str()?.to_owned(),
-            turns: replay.moves.last().map_or(0, |step| step.turn),
+            turns: replay.moves.last().map_or(0, |step| step.turn + 1),
             usernames: replay.usernames,
             saved: saved.duration_since(UNIX_EPOCH).ok()?.as_millis(),
         })
