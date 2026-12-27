@@ -1,6 +1,6 @@
 # How good is an opening?
 
-[Research index](README.md) | [Planner and proof](../architecture.md#opening) | [Independent formulation](../formulation/opening.md)
+[Research index](README.md) | [Planner and proof](../architecture.md#opening) | [Independent formulation](../../crates/shuai-cpsat/README.md)
 
 The first mass reinforcement rewards owning land early. Count captures in the opening window. To certify a maximum, show a legal plan that reaches it and an upper bound that rules out one more tile. A good plan alone gives only the first half.
 
@@ -16,7 +16,7 @@ Test narrow mazes, forks in two dimensions, spare turns and limits that require 
 
 **Answered.** Early circuit formulations could omit the reverse direction of an undirected edge. Fixed paths also missed turns and splits. A count of free tiles by distance was too loose to reject implausible plans. Tuning a solver cannot recover a plan absent from its model.
 
-The [CP-SAT checker](../formulation/opening.md) asks independently whether a plan fits its constraints and whether one more capture is possible. Its relaxed armies can split in ways the game forbids. A proof of impossibility rules out a better legal opening. A feasible solution still needs replay. A timeout settles neither question. Keep the dedicated planner on the live path unless another method matches coverage, startup cost and portability.
+The [CP-SAT checker](../../crates/shuai-cpsat/README.md) asks independently whether a plan fits its constraints and whether one more capture is possible. Its relaxed armies can split in ways the game forbids. A proof of impossibility rules out a better legal opening. A feasible solution still needs replay. A timeout settles neither question. Keep the dedicated planner on the live path unless another method matches coverage, startup cost and portability.
 
 ## Which parts need proof?
 

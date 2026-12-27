@@ -4,7 +4,7 @@ See [architecture guide](architecture.md) for the current session and match cont
 
 ## Pass a gameplay function
 
-[Session](https://github.com/Stanley5249/shuai/issues/1) and [Opening](https://github.com/Stanley5249/shuai/issues/5) share a match boundary. An idle opponent needs neither a planner nor an attack scheduler. A universal bot trait or shared game loop would impose those decisions on other strategies. Revisit this only when several implementations share a stable contract that removes real duplication.
+A [session](https://github.com/Stanley5249/shuai/issues/1) runs any function as the bot of a match. The attack probe needs neither a network nor a view of the board. A universal bot trait or shared game loop would impose those decisions on other strategies. Revisit this only when several implementations share a stable contract that removes real duplication.
 
 The simulator's bots do share one: a view in, a move out, once per turn. `Bot` in `shuai-sim` names it, and `play_whole_match` is the gameplay function that runs any such bot live.
 
@@ -22,13 +22,7 @@ A reconnect starts a new server session. The old map diffs and queued moves cann
 
 ## Separate submission from execution
 
-A successful send only puts an attack in the local queue. Even the server's attack index can advance on a discarded move. Opening checks ownership as well as progress. Retrying a cancelled send could duplicate a move. See the [evidence and limits](protocol/attack-queue.md).
-
-## Send one move ahead
-
-Opening first kept one move in flight, so an update 0.4 seconds late cost two turns in a live match. The server keeps a queue, so now the next move waits there while the update for the one before it is on its way. In the simulator, one update that late made 61% of openings miss a turn before, and 4% now.
-
-Only one move goes ahead. It is judged by a prediction that covers one tick, and a failure leaves at most one move behind that nobody can recall. A longer queue would survive delays above 0.8 seconds, which no live match has shown. A timer could also cover a wave that waits for its last army, but it would send moves without knowing the turn.
+A successful send only puts an attack in the local queue. Even the server's attack index can advance on a discarded move. So a bot decides from the board of the next update. Retrying a cancelled send could duplicate a move. See the [evidence and limits](protocol/attack-queue.md).
 
 ## Plan openings with a dedicated search
 
@@ -54,7 +48,7 @@ An earlier search split all plans by the wave that captures one tile, and proved
 
 The real rules needed a check of their own. Some limits hold when an army may split in any way, but the game cannot reach them. `can_divide` covers the plans that use every turn, because each move then has to enter a new tile. It does not cover plans with a spare turn. The search tries to play those, and has always found a way so far.
 
-Verus has its own compiler and takes about a minute, so `pixi run --manifest-path spec/pixi.toml verus` is not part of `just ci`.
+Verus has its own compiler and takes about a minute, so `pixi run --manifest-path tools/verus/pixi.toml verus` is not part of `just ci`.
 
 ## Simulate for experiments
 

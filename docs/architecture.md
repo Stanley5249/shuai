@@ -64,8 +64,6 @@ A 1v1 vote times out or ends on `DisableRematch`. Before requeueing, the session
 
 ## Opening
 
-`play_opening` waits for a usable map and plans once on a blocking thread. A few openings move on turn 2, so a slow plan can start late. Its loop then handles server messages, one pending send, deadlines and shutdown. It measures local decisions against a 300 ms target and records misses separately from late moves.
-
 `plan_opening` asks for the most captures that a round allows, then for one less, until it finds a plan. A plan is a list of waves. A wave is the armies that leave the general at once. For each count, `plan_opening` does three things:
 
 1. A beam search looks for any plan. It builds plans from the last wave to the first, and keeps the best few partial plans for each number of captures and passes so far. It finds the final plan on nearly every map.
@@ -84,7 +82,7 @@ If `settle` reaches a complete plan that the game cannot play, it goes on, but `
 
 ### What is proved
 
-`pixi run --manifest-path spec/pixi.toml verus` checks with [Verus](https://github.com/verus-lang/verus), here and in CI, that `is_optimal` keeps its promise on every map. If it is true, the moves follow the rules of the game and capture `captures` tiles, and no other moves capture more. [rules.rs](../crates/shuai-sim/src/opening/rules.rs) states this promise in about 70 lines that only talk about armies on a grid. Read that file to check what the proof claims. Verus checks the rest.
+`pixi run --manifest-path tools/verus/pixi.toml verus` checks with [Verus](https://github.com/verus-lang/verus), here and in CI, that `is_optimal` keeps its promise on every map. If it is true, the moves follow the rules of the game and capture `captures` tiles, and no other moves capture more. [rules.rs](../crates/shuai-sim/src/opening/rules/mod.rs) states this promise in about 70 lines that only talk about armies on a grid. Read that file to check what the proof claims. Verus checks the rest.
 
 The proof has five steps:
 
@@ -96,11 +94,7 @@ The proof has five steps:
 
 Five functions stay outside the proof: `guess`, `sample` and `place` in `mod.rs`, `good_prices`, and `replay` in `settle.rs`. They only suggest prices or moves. The proof assumes nothing about their results, so a bug there can cost time or a plan but cannot make `is_optimal` wrong.
 
-The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. [CP-SAT](formulation/opening.md) also looks for better openings with its own code, and has found none. A solver timeout leaves that map unresolved. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
-
-`Execution` applies the [attack queue rules](protocol/attack-queue.md) without I/O. `observe` settles the moves that an update shows as run, and `next_step` decides whether another one may go out, with at most two in flight. Opening waits for server progress before surrendering and keeps receiving until match exit.
-
-The [live match example](../crates/shuai/examples/live_match/room.rs) runs several gameplay functions in one private room and checks match counts and replay IDs.
+The proof does not cover three things. Verus and its standard library have to be right. The rules in `rules.rs` have to match the game, which tests check by playing the plans of 1,000 generated maps in the simulator. [CP-SAT](../crates/shuai-cpsat/README.md) also looks for better openings with its own code, and has found none. A solver timeout leaves that map unresolved. The caller has to pass the right map, so a city that the bot takes for a free tile makes the promise worthless.
 
 ## Bots
 
@@ -108,7 +102,7 @@ The [standard policy](../crates/shuai-net/src/bot.rs) checks for an immediate ki
 
 A `Bot` chooses at most one attack from each `View`. The arena calls it directly. Socket.IO clients can miss turns while waiting for updates, and `Bot::watch` observes a skipped turn. In a [duel](evaluation.md#test-a-frozen-candidate), both players run in separate processes.
 
-`play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
+`play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. A bot plays from the next update, so a late move only costs that turn.
 
 ### Observation and action contract
 
@@ -167,7 +161,7 @@ Nothing that a computer collects is in the repository. `shuai directory` prints 
 | `replays/` | The games that the page lists |
 | `runs/<run>/` | `run.json`, `games.jsonl`, `metrics.jsonl` and replays of an arena, a duel or a session at generals.io |
 
-`run.json` names the players, the revision and the hash of every file that decided how they played. [catalog.sql](../scripts/catalog.sql) turns all runs into the views `runs`, `matches`, `scores` and `metrics`. `just sql "FROM scores"` queries them. See [decisions](decisions.md#keep-runs-in-files-and-accounts-in-a-database) for why the runs are not in `shuai.db`.
+`run.json` names the players, the revision and the hash of every file that decided how they played. [catalog.sql](../scripts/catalog.sql) turns all runs into the views `runs`, `matches`, `scores` and `metrics`. `uv run scripts/sql.py "FROM scores"` queries them. See [decisions](decisions.md#keep-runs-in-files-and-accounts-in-a-database) for why the runs are not in `shuai.db`.
 
 To move the accounts and defaults to another computer, pipe one into the other. An import never replaces anything.
 
@@ -196,9 +190,8 @@ shuai account export | ssh <host> shuai account import
 | pass | Entering a tile that an earlier wave captured |
 | move | One step of a wave, from a tile to a neighbor |
 | attack | The command that submits a move |
-| opening | The Opening bot's work at a match's start: plan it, execute the plan, then surrender |
+| opening | The first 50 turns of a game, which the planner can plan as a whole |
 | phase | A part of Session's lifecycle: queue, match, rematch |
-| stage | A part of one opening: `Stage` |
 | surrender | Giving up the match on the server, at most once, through `SurrenderOnce` |
 | leave | Sending `leave_game` and discarding what the match still sends, up to a later acknowledgement |
 | abandon | Gameplay giving up on a match it cannot continue: `MatchError::Abandon` |

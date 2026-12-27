@@ -4,7 +4,7 @@ Run [the rules checks](game.md#evidence) before measuring strength. A game recor
 
 ## Before training
 
-Find the [research question](ideas/README.md) and check [past experiments](experiments/README.md). State the baseline, what you expect to change and which result would rule out the idea. Query existing runs first, with `just sql "FROM scores"` for games or the [views of a recording](#inspect-self-play) for training. Check the denominator, missing games and whether the runs used the same training schedule.
+Find the [research question](ideas/README.md) and check [past experiments](experiments/README.md). State the baseline, what you expect to change and which result would rule out the idea. Query existing runs first, with `uv run scripts/sql.py "FROM scores"` for games or the [views of a recording](#inspect-self-play) for training. Check the denominator, missing games and whether the runs used the same training schedule.
 
 Run the cheapest test that could change the decision. Replay a position, transform an input or compare search budgets with fixed weights. If the question requires learning, start with a short matched run. Before a long run, explain what remains unknown and how the result will determine the next change.
 
@@ -29,7 +29,7 @@ Rust loss gradients -> TT backward -> two-chip reduction -> AdamW and EMA
 
 Rust starts a Python worker and shares a memory-mapped file with it. The worker runs TTNN traces. With the native optimizer, weights and gradients stay on the device between updates. The host still transfers inputs, predictions and loss gradients. See [optimizer ownership](decisions.md#keep-optimizer-state-on-the-tenstorrent-card).
 
-Run `pixi install` in `tt-shuai` on a two-chip N300d host or set `SHUAI_PYTHON` to a compatible Python executable. Run the examples from the repository root in the same shell.
+Run `pixi install` in `python/` on a two-chip N300d host or set `SHUAI_PYTHON` to a compatible Python executable. Run the examples from the repository root in the same shell.
 
 ```sh
 out=$(mktemp -d)
@@ -74,7 +74,7 @@ cargo run --release -p shuai-train -- ppo 51 "$out/model.safetensors" 10000 "$fi
 - `dreams` boards of each batch follow the recorded moves for `dream_steps` ticks without a new observation. They learn the true board, the economy and the result. `dream_critic` also matches the critic at the real position that followed, and `dream_latent` its latent position.
 - `league` lets earlier snapshots play in a share of every second table's games. `SHUAI_LEAGUE` names a folder of frozen networks that join them.
 
-Load [dream_history.sql](../crates/shuai-train/dream_history.sql) to query these runs. `dreams` compares each depth with expecting no change, `economy` does so for each horizon and `league` counts wins against earlier snapshots. `first_kl` must stay near zero. A larger value means that the policy learns from moves that another network made.
+Load [dream_history.sql](../scripts/dream_history.sql) to query these runs. `dreams` compares each depth with expecting no change, `economy` does so for each horizon and `league` counts wins against earlier snapshots. `first_kl` must stay near zero. A larger value means that the policy learns from moves that another network made.
 
 Two probes play new maps with a snapshot and write CSV tables outside the repository.
 
@@ -86,8 +86,6 @@ cargo run --release --example verdict -- "$p" 16 7400000 16 20 8 "$out/verdict.c
 `foresee` measures how far the imagined positions drift and how well the economy fits games that nobody trained on. `verdict` plays each likely move forward with the exact rules and compares the result with what the network imagined. It judges one half of the playouts by the other, because the same luck would otherwise count twice. `habits` counts waiting, loops, captures and the largest army in replays.
 
 Both trainers publish the Parquet tables below. PPO also appends to `metrics.jsonl` for live readers. Each attempt starts with its settings. Use Parquet for rollback-aware analysis. Burn-in games that finish before round one are excluded. Games still in progress retain their opening and burn-in moves for replay. Sampled decisions begin at `warmup_ticks`.
-
-For older PPO runs with only JSONL, set `runs` as below and load [ppo_history.sql](../crates/shuai-train/ppo_history.sql) instead of `recording.sql`. It numbers attempts by run header and keeps rolled-back rows. Use `FROM ppo_history, unnest(gradients) AS t(g) WHERE g.matrix = 'answer'` to inspect samples. Older logs lack individual minibatches and replays.
 
 ### Inspect self-play
 
@@ -109,7 +107,7 @@ import duckdb
 
 db = duckdb.connect()
 db.execute("SET VARIABLE runs = ?", [os.environ["SHUAI_RECORD"]])
-db.execute(Path("crates/shuai-train/recording.sql").read_text())
+db.execute(Path("scripts/recording.sql").read_text())
 db.sql("FROM outcomes ORDER BY round_id DESC LIMIT 12").show()
 db.sql("""
     SELECT run, tier, truncated, count(*) AS seats,
@@ -144,7 +142,7 @@ The trainer publishes each complete directory under `rounds/` by rename. `run.js
 
 ### Diagnose a training update
 
-Run [diagnostics.sql](../crates/shuai-train/diagnostics.sql) after loading the views. The query groups PPO updates by round and epoch. Compare `max_kl` with `mean_kl` and inspect the actual learning rate in `updates`. Missing fields stay null. `policy_behavior` counts passes, half moves and immediate reversals in sampled decisions by ending round and map tier. Use the [fixed CPU benchmark](experiments/2026-12-26-belief.md) to isolate the general loss.
+Run [diagnostics.sql](../scripts/diagnostics.sql) after loading the views. The query groups PPO updates by round and epoch. Compare `max_kl` with `mean_kl` and inspect the actual learning rate in `updates`. Missing fields stay null. `policy_behavior` counts passes, half moves and immediate reversals in sampled decisions by ending round and map tier. Use the [fixed CPU benchmark](experiments/2026-12-26-belief.md) to isolate the general loss.
 
 With `SHUAI_RECORD`, the TT optimizer samples every 64th update across restarts. Set `SHUAI_GRADIENT_INTERVAL=1` for a short probe or `0` to disable it. After loading the views, query runs that contain `gradients.parquet`.
 
@@ -218,7 +216,7 @@ Choose the baseline and the change you want to test before running games. Compar
 
 ```sh
 p="$out/model.safetensors"
-just shuai arena "planned:$p" "$p" --games 20 --all-replays
+cargo shuai arena "planned:$p" "$p" --games 20 --all-replays
 ```
 
 The arena starts at seed 0 and swaps seats after each game. Use an even count. Name several opponents to play against each of them. The results go to a new folder in `runs`, in the [data folder](architecture.md#data). `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
@@ -253,24 +251,23 @@ Record the pool hash and candidate before drawing one random seed. Keep the firs
 
 ## Test a frozen candidate
 
-Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/generals-bot) with its dependencies built. Set `HUMAN_DIR` to its root and `HUMAN_PYTHON` to its Python executable. The adapter checks for a clean tracked tree at revision `8e41f136b5ee1b089c89bc3d1cf3f69458009b32` and points it at the duel's port. The example is a two-game smoke test.
+Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/generals-bot) with its dependencies built. Set `HUMAN_DIR` to its root and `HUMAN_PYTHON` to its Python executable. `scripts/human.py` accepts a clean checkout of the revisions it lists, some of them older, and only changes how they connect. The example is a two-game smoke test.
 
 ```sh
-cargo build --release --bin shuai
-target/release/shuai duel "$out/model.safetensors" program:scripts/human --seed 3100000000
+cargo shuai duel "$out/model.safetensors" program:scripts/human.py --seed 3100000000
 ```
 
 For a formal run, append the frozen pool. Use a seed from the reserved range.
 
 ```sh
 seed=$(bun -e 'console.log(require("node:crypto").randomInt(2 ** 31, 2 ** 32 - 99))')
-target/release/shuai duel "$out/model.safetensors" program:scripts/human \
+cargo shuai duel "$out/model.safetensors" program:scripts/human.py \
     --seed "$seed" --pairs 100 --pool "$out/pool.json"
 ```
 
-The duel prints the folder of the run and audits its results at the end. To verify a run again, use `shuai audit <folder>`. The example seed is public. Exclude it from formal reports.
+The duel prints the folder of the run and audits its results at the end. It refuses `served:` bots on a pool, because it cannot record their weights. To verify a run again, use `cargo shuai audit <folder>`. The example seed is public. Exclude it from formal reports.
 
-A bot name runs `shuai join` in its own process, and `program:<path>` runs any other client. Both receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. Every game has its own server on a free port, so `--jobs 8` plays eight games side by side. `program:scripts/human-past` plays an older revision. `scripts/human_past.py` lists the revisions it accepts and only changes how they connect. The server assigns seats before arrival and serves no page. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
+A bot name runs `shuai join` in its own process, and `program:<path>` runs any other client. Both receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. Every game has its own server on a free port, so `--jobs 8` plays eight games side by side. The server assigns seats before arrival and serves no page. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
 
 Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first seed, candidate, opponent revision and pair count before playing. Keep a fresh seed range per run. For a formal report use 100 complete ladder map pairs per opponent. The Human.exe target is at least 110 wins. Count wins over all 200 games, including draws in the denominator. Against a strong opponent, also report the non-loss rate (wins plus draws divided by valid games) to distinguish holding a draw from losing. Keep the win rate separate. The audit reports a percentile interval from 10,000 bootstrap samples of whole pairs. Report each opponent separately. Keep evaluation replays, moves and results out of training, reward design, search tuning and checkpoint selection. Changing seeds cannot undo tuning against an opponent.
 

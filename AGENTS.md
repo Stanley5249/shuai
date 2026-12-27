@@ -14,22 +14,20 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 - Check [past experiments](docs/experiments/README.md) before changing the bot. [Query existing runs and test the hypothesis](docs/evaluation.md#before-training) before starting a long training run. Record results that change a decision, including failed approaches.
 - Check [game rules](docs/game.md) for turn behavior and [game data](docs/game.md#client-data) for wire fields. When a rule changes, add a failing example first, update the spec and run `cargo test -p shuai-sim -- --include-ignored`. If the simulator disagrees with a capture, isolate the first difference before using its results.
 - Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `cargo run --release -p shuai-train -- self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
-- Select changes on paired development maps with `just shuai arena <bot> <bot> --games <n>`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
+- Select changes on paired development maps with `cargo shuai arena <bot> <bot> --games <n>`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
 - Freeze the candidate and ladder pool before `shuai duel`. Use generated maps only for development. Both clients play over Socket.IO. Report audited wins, losses and draws per opponent. Keep invalid runs and smoke tests separate from formal results. Never substitute a different model for an unavailable opponent.
 
 ## Running
 
-`just shuai <args>` builds the page and runs the `shuai` command. `just shuai --help` lists its commands and describes a `<bot>`. Only `account register`, `account check` and `join --at generals` leave this computer.
+`cargo shuai <args>` runs the `shuai` command, and `cargo shuai --help` lists its commands and describes a `<bot>`. `just build-web` updates its page. Only `account register`, `account check` and `join --at generals` leave this computer.
 
-`shuai directory` prints the [data folder](docs/architecture.md#data), which holds the accounts, networks, runs and replays. `just sql "FROM runs"` queries every run in it with DuckDB. Never commit weights or replays.
+`cargo shuai directory` prints the [data folder](docs/architecture.md#data), which holds the accounts, networks, runs and replays. `uv run scripts/sql.py "FROM runs"` queries every run in it with DuckDB. Never commit weights or replays.
 
-The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack and what the plan waits for, `shuai=trace` adds every event, and `sioc=trace` adds packet kinds and lengths, without contents. `cargo run --example attack_probe --` records the JSON of each event and command. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Each opening ends with an `opening ended` line. Log errors where they are handled, not where they are propagated.
+The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack, `shuai=trace` adds every event, and `sioc=trace` adds packet kinds and lengths, without contents. `cargo run --example attack_probe --` records the JSON of each event and command. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Log errors where they are handled, not where they are propagated.
 
-`--device tt` runs inference on one Wormhole chip through `tt-shuai` (`cpu` is the reference). `cargo run --release --example results -- <folder> <player>` counts the wins in a folder of replays.
+`--device tt` runs inference on one Wormhole chip through `tt-shuai` (`cpu` is the reference).
 
-For TT changes, work in `tt-shuai/`. Run `pixi run check` and, on an available N300d, `pixi run pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
-
-`RUST_LOG=shuai=info cargo run --example live_match -- [matches] [--new-room]` plays the real bot against an idle bot on the production server, and prints the replay URLs. It is not part of `just ci`. A bot is a gameplay function, so another bot is another argument to `LiveRoom::run_bot` in `examples/live_match/room.rs`.
+For TT changes, work in `python/`. Run `pixi run check` and, on an available N300d, `pixi run pytest -m device`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state. After changing `crates/shuai-train/device/model.py`, run `crates/shuai-train/device/check.py` with the same Python.
 
 ### Accounts
 
@@ -44,6 +42,7 @@ Use `cargo add -p <member> <crate>`. All deps go through `[workspace.dependencie
 ## Code style
 
 - Follow the [architecture](docs/architecture.md) for ownership and terminology.
+- Clippy rejects `unwrap` outside tests. Use `expect` and say why the value has to be there.
 - Follow the [UI guide](docs/ui.md) for controls and styling.
 - Check [past decisions](docs/decisions.md) before revisiting a design choice.
 - Read the [attack queue evidence](docs/protocol/attack-queue.md) before changing attack handling.

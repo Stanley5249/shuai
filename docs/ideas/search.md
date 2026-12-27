@@ -30,7 +30,7 @@ Compare three ways to spend the same time.
 - Drop weak candidates after a first batch and spend the rest on the finalists. Check how often a fresh batch reverses an early elimination.
 - Let a shallow Monte Carlo tree search (MCTS) choose several follow-up moves too. Use the same rollout from its leaves. For example, gathering may only pay if the next choice is to intercept instead of expanding.
 
-The [rollout implementation](../../crates/shuai-train/src/rollout.rs) supports phases. The frozen live run used one. Record the settings actually played. Compare against the best simple allocation before adding tree depth.
+The [rollout implementation](../../crates/shuai-train/src/rollout/mod.rs) supports phases. The frozen live run used one. Record the settings actually played. Compare against the best simple allocation before adding tree depth.
 
 ## Can a tree handle fog and simultaneous moves?
 
