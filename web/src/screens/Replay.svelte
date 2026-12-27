@@ -1,11 +1,13 @@
 <script lang="ts">
   import Board from "../components/Board.svelte";
   import type GameMap from "../components/Map.svelte";
+  import Thoughts from "../components/Thoughts.svelte";
   import Tabs from "../components/Tabs.svelte";
   import { Playback } from "../game/playback.svelte.ts";
   import type { Replay } from "../game/playback.svelte.ts";
   import { formatTurn, parseTurn } from "../game/turn.ts";
   import { MAP_KEYS, press, REPLAY_KEYS } from "../keys.ts";
+  import { settings } from "../settings.svelte.ts";
 
   let { replay }: { replay: Replay } = $props();
 
@@ -19,6 +21,12 @@
   let map = $state<GameMap>();
   let pov = $state<number>();
   let jump: HTMLInputElement;
+
+  const thoughts = $derived(
+    settings.showsThoughts
+      ? playback.thoughts.filter(([player]) => pov === undefined || pov === player)
+      : [],
+  );
 
   $effect(() => {
     if (!playback.isPlaying) return;
@@ -52,6 +60,7 @@
   frame={playback.frame}
   usernames={replay.usernames}
   colors={replay.colors}
+  marks={{ thoughts: thoughts.map(([, each]) => each) }}
   canLook
   bind:pov
   bind:map
@@ -73,6 +82,16 @@
     <a class="button" href="/replays">Exit</a>
   {/snippet}
   {#snippet bottom()}
+    <Thoughts {thoughts} usernames={replay.usernames} colors={replay.colors} />
+    {#if replay.thoughts.length > 0}
+      <button
+        class="button"
+        type="button"
+        onclick={() => (settings.showsThoughts = !settings.showsThoughts)}
+      >
+        {settings.showsThoughts ? "Hide" : "Show"} Bot Thoughts
+      </button>
+    {/if}
     <Tabs
       label="Speed"
       options={SPEEDS}

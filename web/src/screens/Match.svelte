@@ -2,9 +2,9 @@
   import Board from "../components/Board.svelte";
   import Dialog from "../components/Dialog.svelte";
   import type GameMap from "../components/Map.svelte";
+  import Thoughts from "../components/Thoughts.svelte";
   import type { Live } from "../game/live.svelte.ts";
   import type { Room, Stage } from "../game/room.svelte.ts";
-  import { colorOf } from "../game/theme.ts";
   import { MAP_KEYS, PLAY_KEYS, press } from "../keys.ts";
   import { settings } from "../settings.svelte.ts";
 
@@ -61,14 +61,7 @@
     {/snippet}
     {#snippet corner()}
       <div class="thoughts">
-        {#each thoughts as [player, { win }] (player)}
-          <p class="block">
-            <span class="chip" style:--player={colorOf(playerColors[player])}>
-              {usernames[player]}
-            </span>
-            {Math.round(100 * win)}% to win
-          </p>
-        {/each}
+        <Thoughts {thoughts} {usernames} colors={playerColors} />
         <button
           class="button"
           type="button"

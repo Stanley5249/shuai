@@ -1,5 +1,6 @@
 import { advance } from "./frame.ts";
 import type { Frame, GameUpdate } from "./frame.ts";
+import type { Thoughts } from "./draw.ts";
 
 export type Replay = {
   id: string;
@@ -7,6 +8,8 @@ export type Replay = {
   colors: number[];
   teams: number[];
   updates: GameUpdate[];
+  /** What bots on this computer thought in the game, by player. */
+  thoughts: [player: number, thoughts: Thoughts][];
 };
 
 /** A replay and the place in it. It holds every frame, so a jump costs nothing. */
@@ -21,6 +24,11 @@ export class Playback {
     if (!frame) throw new Error("The replay is empty.");
     return frame;
   });
+
+  /** What the bots thought when they saw this frame. */
+  readonly thoughts = $derived.by(() =>
+    this.replay.thoughts.filter(([, { turn }]) => turn === this.frame.turn),
+  );
 
   constructor(replay: Replay) {
     this.replay = replay;

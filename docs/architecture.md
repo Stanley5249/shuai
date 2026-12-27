@@ -135,7 +135,7 @@ clock ------> Tick --+-> rooms task -> Match -> Game
 connection <- packets <------------------+
 ```
 
-A few events are additions. `watch_private` lets a client watch a room and see the whole map. Bots of the `shuai` command send `bot_thoughts`, and a client gets them after `show_thoughts`. The server ignores what it does not know, so clients of the official server work unchanged.
+A few events are additions. `watch_private` lets a client watch a room and see the whole map. Bots of the `shuai` command send `bot_thoughts`, and a client gets them after `show_thoughts`. `shuai join` also keeps the thoughts in `replays/<id>.thoughts.jsonl` for games here and at generals.io, and the server sends them with the replay. The server ignores what it does not know, so clients of the official server work unchanged.
 
 The page has one kind of data, a `Frame`. `advance` makes the next frame from a `game_update`. A live game keeps the newest frame. A replay is the list of updates that a spectator would have seen, so `Playback` turns it into frames once and jumps between them.
 

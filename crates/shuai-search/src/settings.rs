@@ -122,13 +122,10 @@ impl Settings {
 /// Writes every setting so that [`Settings::parse`] reads it.
 impl fmt::Display for Settings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let settings = serde_json::to_value(self).map_err(|_| fmt::Error)?;
-        let settings = settings.as_object().ok_or(fmt::Error)?;
-        for (index, (key, value)) in settings.iter().enumerate() {
-            let comma = if index > 0 { "," } else { "" };
-            write!(f, "{comma}{key}={value}")?;
-        }
-        Ok(())
+        // Going through a value would write an `f32` with the digits of an `f64`.
+        let settings = serde_json::to_string(self).map_err(|_| fmt::Error)?;
+        let settings = settings.trim_matches(['{', '}']).replace('"', "");
+        f.write_str(&settings.replace(':', "="))
     }
 }
 

@@ -44,7 +44,7 @@ A turn on the site is two updates of the server. A dot after the number marks th
 
 | Need | Control |
 | --- | --- |
-| See how a bot reads a position | "Show Bot Thoughts" puts teal over the tiles where a bot expects the general, draws its best moves as teal arrows and shows its chance to win |
+| See how a bot reads a position | "Show Bot Thoughts" puts teal over the tiles where a bot expects the general, draws its best moves as teal arrows and shows its chance to win. Replays of games that a bot on this computer played have it too |
 | Look through the eyes of a player while watching | The POV column, which the site only has in replays |
 | Play long games of bots | A 25x tab after the site's 10x |
 

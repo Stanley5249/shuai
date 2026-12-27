@@ -30,6 +30,7 @@ const replay = {
   colors: [0, 1],
   teams: [1, 2],
   updates: [1, 9].map(update),
+  thoughts: [[0, { turn: 1, win: 0.5, general: [], moves: [] }]],
 };
 const saved = Array.from({ length: 40 }, (_, id) => ({
   id: `replay-${id}-${"x".repeat(40)}`,
@@ -157,7 +158,10 @@ try {
 
   await page.goto(`${site}/replays/a`);
   await page.getByText("Turn 0.").waitFor();
+  await page.getByRole("button", { name: "Show Bot Thoughts" }).click();
+  await page.getByText("50% to win").waitFor();
   await check("replay");
+  await page.getByRole("button", { name: "Hide Bot Thoughts" }).click();
   await holdsStill("a replay", () => page.keyboard.press("ArrowRight"));
   await page.getByText("Turn 4.").waitFor();
 
