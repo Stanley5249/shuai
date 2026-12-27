@@ -228,7 +228,7 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - `hybrid:` adds tactical checks and the opening planner before search. Compare it with `search:` to isolate those additions.
 - An unprefixed path uses the existing opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 - `standard[growth=1.6,watch=14]:<weights>` plays the strategy in another `Style`.
-- `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games, and `SHUAI_SERVER=<address>` sends the bot there.
+- `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games, and `SHUAI_SERVER=<address>` sends the bot there. `budget=180` keeps playing batches of games until the next one would pass 180 ms. Give it weights without dynamics.
 
 ## Test a frozen candidate
 

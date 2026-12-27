@@ -70,7 +70,12 @@ pub struct Settings {
     plans: f32,
     /// Whether to start from the true position, which bounds what a better belief can win.
     knows_all: bool,
+    /// Milliseconds to spend on a decision. More phases follow while another one fits.
+    budget: u32,
 }
+
+/// How much longer than the slowest phase so far the next one may take.
+const PHASE_MARGIN: f32 = 1.25;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -87,6 +92,7 @@ impl Default for Settings {
             growth: 0.0,
             plans: 0.3,
             knows_all: false,
+            budget: 0,
         }
     }
 }
@@ -370,6 +376,8 @@ pub struct Report {
     decisions: usize,
     /// Decisions that differ from the first candidate.
     changed: usize,
+    /// Games played forward, over the candidates that stayed to the end.
+    games: f32,
     /// Decisions that follow a plan.
     planned: usize,
     /// The sum of the win estimates gained over the first candidate.
@@ -534,6 +542,7 @@ impl Searcher {
         &mut self,
         turns: &mut [Turn<'_>],
     ) -> Result<Vec<Option<Attack>>, Box<dyn Error>> {
+        let clock = Instant::now();
         let mut moves: Vec<Option<Choice>> = (turns.iter_mut())
             .map(|turn| turn.side.quick_choice(&turn.view))
             .collect();
@@ -558,11 +567,19 @@ impl Searcher {
                 searches.push((place, choices));
             }
         }
-        let phases = (searches.iter())
-            .map(|(place, _)| turns[open[*place]].side.settings.phases)
-            .max();
-        for phase in 0..phases.unwrap_or(0) {
+        let settings = || (searches.iter()).map(|(place, _)| turns[open[*place]].side.settings);
+        let phases = settings().map(|one| one.phases).max().unwrap_or(0);
+        let budget = settings().map(|one| one.budget).min().unwrap_or(0);
+        let budget = Duration::from_millis(budget.into());
+        let mut slowest = Duration::ZERO;
+        for phase in 0.. {
+            let next = clock.elapsed() + slowest.mul_f32(PHASE_MARGIN);
+            if phase >= phases && next >= budget {
+                break;
+            }
+            let start = Instant::now();
             self.compare(turns, &open, &answers, &mut searches, phase)?;
+            slowest = slowest.max(start.elapsed());
         }
         for (place, choices) in searches {
             let index = open[place];
@@ -576,6 +593,7 @@ impl Searcher {
             let first =
                 (choices.iter().max_by(|a, b| a.chance.total_cmp(&b.chance))).expect("same");
             side.report.decisions += 1;
+            side.report.games += choices.iter().map(|choice| choice.games).sum::<f32>();
             side.report.changed += usize::from(best.attack != first.attack);
             side.report.gain += best.mean() - first.mean();
             side.report.error += first.error();
@@ -615,7 +633,7 @@ impl Searcher {
         let share = HALVES * HALF_TABLES / jobs.len().max(1);
         let started = self.card.team.map(jobs, |(turn, outputs, choices)| {
             let settings = turn.side.settings;
-            if phase >= settings.phases {
+            if phase >= settings.phases && settings.budget == 0 {
                 return Vec::new();
             }
             if phase == 1 {
