@@ -1,0 +1,28 @@
+[package]
+name = "shuai-server"
+version.workspace = true
+edition.workspace = true
+description = "A local server for generals.io clients"
+repository.workspace = true
+license.workspace = true
+keywords = ["game", "generals", "generals-io", "server", "socket-io"]
+categories = ["games", "web-programming::websocket"]
+
+[dependencies]
+axum.workspace = true
+fastrand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shuai-sim.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true
+
+[lints]
+workspace = true

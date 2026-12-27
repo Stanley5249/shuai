@@ -1,13 +1,12 @@
-//! Extracts public 1v1 starts and samples them without replacement.
-mod ladder;
+//! Extracts public 1v1 starts for formal games.
 
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use ladder::{Map, Sample};
 use serde::Deserialize;
+use shuai_sim::ladder::{Map, Sample};
 use shuai_sim::prelude::{Replay, ReplayError};
 
 #[derive(Deserialize)]
@@ -94,56 +93,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             eprintln!("{} unique ladder maps", maps.len());
             serde_json::to_writer(std::io::stdout().lock(), &maps)?;
         }
-        [cmd, path, seed, count] if cmd == "sample" => {
-            let selected = ladder::sample(&fs::read(path)?, seed.parse()?, count.parse()?)?;
-            serde_json::to_writer(std::io::stdout().lock(), &selected)?;
-        }
-        _ => return Err(
-            "use pool <cache> <training folder> [prior runs...] or sample <pool> <seed> <pairs>"
-                .into(),
-        ),
+        _ => return Err("use pool <cache> <training folder> [prior runs...]".into()),
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn map(id: &str, text: &str) -> Map {
-        Map {
-            id: id.to_owned(),
-            started: 1,
-            text: text
-                .parse::<shuai_sim::prelude::Setup>()
-                .unwrap()
-                .to_string(),
-        }
-    }
-
-    #[test]
-    fn sampling_is_reproducible_and_independent_of_index_order() {
-        let mut pool = [
-            map("first", "A B"),
-            map("second", "A . B"),
-            map("third", "A # . B"),
-        ];
-        let bytes = serde_json::to_vec(&pool).unwrap();
-        let first = ladder::sample(&bytes, 42, 2).unwrap();
-        assert_eq!(first, ladder::sample(&bytes, 42, 2).unwrap());
-        assert_ne!(first.maps[0].id, first.maps[1].id);
-        pool.reverse();
-        let reversed = ladder::sample(&serde_json::to_vec(&pool).unwrap(), 42, 2).unwrap();
-        assert_eq!(first.maps, reversed.maps);
-        assert_ne!(first.sha256, reversed.sha256);
-        assert!(ladder::sample(&bytes, 42, 4).is_err());
-    }
-
-    #[test]
-    fn rejects_repeated_boards_ids_and_non_duels() {
-        for other in [map("b", "A B"), map("a", "A . B"), map("b", "A B C")] {
-            let bytes = serde_json::to_vec(&[map("a", "A B"), other]).unwrap();
-            assert!(ladder::sample(&bytes, 9, 1).is_err());
-        }
-    }
 }

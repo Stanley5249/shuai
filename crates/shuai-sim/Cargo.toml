@@ -13,6 +13,7 @@ fastrand.workspace = true
 lz-str.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 # Only for proofs, so no ordinary build sees it.
@@ -24,6 +25,3 @@ verify = true
 
 [lints]
 workspace = true
-
-[dev-dependencies]
-sha2.workspace = true

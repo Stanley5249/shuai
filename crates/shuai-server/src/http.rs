@@ -1,0 +1,86 @@
+//! What the server offers over HTTP: the socket, the replays and the page.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::spawn_blocking;
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::replays;
+use crate::socket::{self, Message};
+
+const MAX_UPLOAD: usize = 32 << 20;
+
+/// An answer, or a sentence for the page to show.
+type Answer = Result<Response, (StatusCode, String)>;
+
+/// Serves only the socket without a `site`.
+pub fn router(
+    messages: UnboundedSender<Message>,
+    folder: PathBuf,
+    site: Option<PathBuf>,
+) -> Router {
+    let socket = Router::new()
+        .route("/socket.io/", get(socket::connect).post(socket::accept))
+        .with_state(messages);
+    let Some(site) = site else {
+        return socket;
+    };
+    let replays = Router::new()
+        .route("/api/replays", get(list).post(upload))
+        .route("/api/replays/{id}", get(open))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD))
+        .with_state(Arc::new(folder));
+    // The page reads the rest of the address by itself.
+    let index = ServeFile::new(site.join("index.html"));
+    (socket.merge(replays)).fallback_service(ServeDir::new(site).fallback(index))
+}
+
+async fn list(State(folder): State<Arc<PathBuf>>) -> Answer {
+    let entries = spawn_blocking(move || replays::list(&folder)).await;
+    let entries = entries.map_err(internal)?.map_err(internal)?;
+    Ok(Json(entries).into_response())
+}
+
+async fn open(State(folder): State<Arc<PathBuf>>, Path(id): Path<String>) -> Answer {
+    let file = replays::read(&folder, &id).await.map_err(|error| {
+        tracing::warn!(%error, id, "could not ask the official server for a replay");
+        let text = "The replay is not on this computer, and generals.io did not answer.";
+        (StatusCode::BAD_GATEWAY, text.to_owned())
+    })?;
+    let missing = || {
+        (
+            StatusCode::NOT_FOUND,
+            "There is no replay with this ID.".to_owned(),
+        )
+    };
+    play(file.ok_or_else(missing)?).await
+}
+
+async fn upload(file: Bytes) -> Answer {
+    play(file.into()).await
+}
+
+async fn play(file: Vec<u8>) -> Answer {
+    let turns = spawn_blocking(move || replays::play(&file)).await;
+    let turns = (turns.map_err(internal)?).map_err(|error| {
+        let text = format!("This replay cannot be played: {error}.");
+        (StatusCode::UNPROCESSABLE_ENTITY, text)
+    })?;
+    Ok(Json(turns).into_response())
+}
+
+fn internal(error: impl std::error::Error) -> (StatusCode, String) {
+    tracing::error!(%error, "a request failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "The server failed.".to_owned(),
+    )
+}
