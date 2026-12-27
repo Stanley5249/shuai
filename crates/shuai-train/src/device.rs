@@ -455,6 +455,27 @@ impl Device {
     }
 }
 
+/// Gives the last of each [`RIVAL_STRIDE`] boards the moves of the rival, if its table meets one.
+///
+/// All other boards keep the answer of the policy, because it learns from what it did there.
+fn copy_rival_moves(outputs: &mut [Bf16], rival: &[Bf16], meets: impl Iterator<Item = bool>) {
+    let boards = (outputs.chunks_mut(BOARD_OUTPUTS))
+        .skip(RIVAL_STRIDE - 1)
+        .step_by(RIVAL_STRIDE);
+    let pass = Answer::pass_outputs()
+        .next()
+        .expect("each token has a share");
+    for ((board, rival), meets) in boards.zip(rival.chunks(BOARD_OUTPUTS)).zip(meets) {
+        if !meets {
+            continue;
+        }
+        for (token, rival) in board.chunks_mut(OUTPUTS).zip(rival.chunks(OUTPUTS)) {
+            token[..8 * CELLS].copy_from_slice(&rival[..8 * CELLS]);
+            token[pass] = rival[pass];
+        }
+    }
+}
+
 /// A [`Device`] that keeps the observations of a round, for PPO.
 ///
 /// `play`, `learn` and `backward` return before the card is done. The host may only touch the
@@ -498,29 +519,19 @@ impl Stream {
         self.0.run("load_rival")
     }
 
-    /// Replaces the moves of the rival's boards by its own, after [`Self::wait`]. What the critic
+    /// Replaces the moves of the boards where a rival plays by its own, after [`Self::wait`]. What the critic
     /// thinks of them stays.
-    pub fn take_rival(&mut self, half: usize) {
+    pub fn take_rival(&mut self, half: usize, meets: impl Iterator<Item = bool>) {
         let parts = &self.0.parts;
         let (start, middle) = (parts.outputs.start, parts.rival_outputs.start);
         let (outputs, rival) =
             self.0.map[start..parts.rival_outputs.end].split_at_mut(middle - start);
-        let outputs: &mut [Bf16] = numbers_mut(outputs);
-        let boards = outputs[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS]
-            .chunks_mut(BOARD_OUTPUTS)
-            .skip(RIVAL_STRIDE - 1)
-            .step_by(RIVAL_STRIDE);
         let answers = HALF / RIVAL_STRIDE * BOARD_OUTPUTS;
-        let rival: &[Bf16] = &numbers(rival)[half * answers..][..answers];
-        let pass = Answer::pass_outputs()
-            .next()
-            .expect("each token has a share");
-        for (board, rival) in boards.zip(rival.chunks(BOARD_OUTPUTS)) {
-            for (token, rival) in board.chunks_mut(OUTPUTS).zip(rival.chunks(OUTPUTS)) {
-                token[..8 * CELLS].copy_from_slice(&rival[..8 * CELLS]);
-                token[pass] = rival[pass];
-            }
-        }
+        copy_rival_moves(
+            &mut numbers_mut(outputs)[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS],
+            &numbers(rival)[half * answers..][..answers],
+            meets,
+        );
     }
 
     /// Returns the outputs of a half after [`Self::wait`], and room for its next boards.
@@ -712,4 +723,21 @@ fn numbers_mut<T: Plain>(bytes: &mut [u8]) -> &mut [T] {
 
 fn write(bytes: &mut [u8], weights: &[f32]) {
     numbers_mut(bytes).copy_from_slice(weights);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_tables_that_meet_a_rival_take_its_moves() {
+        let (own, other) = (Bf16::from(1.0), Bf16::from(2.0));
+        let mut outputs = vec![own; 2 * RIVAL_STRIDE * BOARD_OUTPUTS];
+        let rival = vec![other; 2 * BOARD_OUTPUTS];
+        copy_rival_moves(&mut outputs, &rival, [false, true].into_iter());
+        let (kept, taken) = outputs.split_at((2 * RIVAL_STRIDE - 1) * BOARD_OUTPUTS);
+        assert!(kept.iter().all(|&number| number == own));
+        let win = Answer::win_outputs().next().unwrap();
+        assert_eq!((taken[0], taken[win]), (other, own));
+    }
 }

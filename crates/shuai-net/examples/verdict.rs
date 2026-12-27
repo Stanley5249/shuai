@@ -8,7 +8,7 @@
 //! of its likely moves from the true state for `horizon` ticks, with the same random numbers for
 //! the policies on both sides, and asks the critic about the ends. The table holds one row for
 //! each move: that chance of winning from two halves of the playouts, what the critic says after
-//! the first ticks, what the network imagines after some depths, and the scores of each search,
+//! the first ticks of each half, what the network imagines after some depths, and the scores of each search,
 //! such as `sims=64,scale=0.1,replies=likely`. Only this analysis sees the true state.
 
 use std::error::Error;
@@ -87,19 +87,20 @@ fn draw(network: &Network, observer: &Observer, rng: &mut Rng) -> Option<Attack>
 }
 
 /// Returns the chance that player 0 wins after `first`: after each of the [`LOOKS`], and at the
-/// horizon or the end of the game.
+/// horizon or the end of the game. The first number is what player 0 thinks, and the second one is
+/// the mean over both players, who see different parts of the map.
 fn play_on(
     network: &Network,
     (game, observers): (&Game, &[Observer; 2]),
     first: Option<Attack>,
     horizon: u32,
     seed: u64,
-) -> [f32; LOOKS.len() + 1] {
+) -> [[f32; 2]; LOOKS.len() + 1] {
     let (mut game, mut observers) = (game.clone(), observers.clone());
     let mut rng = Rng::with_seed(seed);
     let start = game.turn();
     let mut chosen = [first, draw(network, &observers[1], &mut rng)];
-    let mut chances = [0.0; LOOKS.len() + 1];
+    let mut chances = [[0.0; 2]; LOOKS.len() + 1];
     loop {
         for (player, attack) in chosen.into_iter().enumerate() {
             observers[player].moved(attack);
@@ -112,7 +113,7 @@ fn play_on(
         if let Some(team) = game.winning_team() {
             for (at, chance) in chances.iter_mut().enumerate() {
                 if LOOKS.get(at).is_none_or(|&look| look >= passed) {
-                    *chance = f32::from(u8::from(team == 1));
+                    *chance = [f32::from(u8::from(team == 1)); 2];
                 }
             }
             return chances;
@@ -125,12 +126,7 @@ fn play_on(
             let [own, other] = [0, 1].map(|player: usize| {
                 sigmoid(Answer::new(&network.forward(&read(&observers[player]))).win())
             });
-            // Early looks show what the player itself could know.
-            chances[look.unwrap_or(LOOKS.len())] = if look.is_some() {
-                own
-            } else {
-                f32::midpoint(own, 1.0 - other)
-            };
+            chances[look.unwrap_or(LOOKS.len())] = [own, f32::midpoint(own, 1.0 - other)];
         }
         if passed >= horizon {
             return chances;
@@ -181,7 +177,10 @@ fn header(options: &[String]) -> String {
     let mut header = String::from("game,turn,action,prior,win,first_half,second_half");
     let mut add = |name: String| write!(header, ",{name}").expect("a string takes all text");
     for look in LOOKS {
-        add(format!("real_{look}"));
+        for name in ["real", "both"] {
+            add(format!("{name}_{look}_a"));
+            add(format!("{name}_{look}_b"));
+        }
     }
     for replies in ["unknown", "likely"] {
         for depth in DEPTHS {
@@ -243,6 +242,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[expect(clippy::too_many_lines, reason = "one game reads best in order")]
 fn judge(
     network: &Arc<Network>,
     configs: &[LatentConfig],
@@ -296,16 +296,18 @@ fn judge(
                     .collect();
                 for &(action, logit) in &actions {
                     let mut halves = [0.0; 2];
-                    let mut looks = [0.0; LOOKS.len()];
+                    let mut looks = [[0.0; 4]; LOOKS.len()];
                     #[expect(clippy::cast_precision_loss, reason = "playouts are few")]
                     let count = playouts as f32;
                     for one in 0..playouts {
                         let seed = seed ^ (number << 32) ^ (u64::from(game.turn()) << 12) ^ one;
                         let first = frame.attack(action);
                         let chances = play_on(network, (&game, &observers), first, horizon, seed);
-                        halves[usize::from(one % 2 == 1)] += chances[LOOKS.len()] / count * 2.0;
+                        halves[usize::from(one % 2 == 1)] += chances[LOOKS.len()][1] / count * 2.0;
                         for (look, chance) in looks.iter_mut().zip(chances) {
-                            *look += chance / count;
+                            let half = usize::from(one % 2 == 1);
+                            look[half] += chance[0] / count * 2.0;
+                            look[2 + half] += chance[1] / count * 2.0;
                         }
                     }
                     let mut row = format!(
@@ -317,7 +319,9 @@ fn judge(
                         halves[1]
                     );
                     for look in looks {
-                        write!(row, ",{look}").expect("a string takes all text");
+                        for chance in look {
+                            write!(row, ",{chance}").expect("a string takes all text");
+                        }
                     }
                     for knows_replies in [false, true] {
                         imagine(

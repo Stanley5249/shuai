@@ -68,8 +68,8 @@ impl Frame {
     /// Always starts with the canonical [`Frame::new`] layout. On fast `24x24` boards, adds
     /// horizontal mirror, clockwise 90-degree rotation, and a 1-tile shift (or 180-degree
     /// rotation on exact `24x24` maps) so all views share the `8x8` token grid and pack into
-    /// a single batched forward pass. More views add the other turns. Larger boards return only
-    /// the canonical frame.
+    /// a single batched forward pass. More views are random turns and shifts. Larger boards
+    /// return only the canonical frame.
     #[must_use]
     pub fn symmetries(grid: Grid, count: usize) -> Vec<Self> {
         let Some(canonical) = Self::new(grid) else {
@@ -78,7 +78,7 @@ impl Frame {
         if count <= 1 || !canonical.is_fast_board() {
             return vec![canonical];
         }
-        let mut frames = Vec::with_capacity(count.min(9));
+        let mut frames = Vec::with_capacity(count);
         frames.push(canonical);
         if frames.len() < count {
             frames.push(Self::place(
@@ -114,16 +114,14 @@ impl Frame {
                 FAST_TOKEN_SIDE,
             ));
         }
-        // The other turns, which only a caller with time to spare asks for.
-        for turns in [
-            [false, true, false],
-            [false, true, true],
-            [true, false, false],
-            [true, true, false],
-            [true, true, true],
-        ] {
-            let frame = Self::place(grid, turns, (0, 0), FAST_TOKEN_SIDE, FAST_TOKEN_SIDE);
-            if frames.len() < count && !frames.contains(&frame) {
+        // More views come from the same places as in training. Small maps have fewer of them.
+        let mut rng = Rng::with_seed(0);
+        for _ in 0..4 * count {
+            if frames.len() >= count {
+                break;
+            }
+            let frame = Self::random(grid, &mut rng);
+            if !frames.contains(&frame) {
                 frames.push(frame);
             }
         }
@@ -430,6 +428,14 @@ mod tests {
                 }
             }
         }
+        let many = Frame::symmetries(
+            Grid {
+                width: 18,
+                height: 22,
+            },
+            24,
+        );
+        assert_eq!(many.len(), 24);
         let large = Frame::symmetries(
             Grid {
                 width: 32,

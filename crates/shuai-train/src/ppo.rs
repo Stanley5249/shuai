@@ -1289,7 +1289,9 @@ fn play(
             let start = Instant::now();
             stream.wait()?;
             if settings.league > 0.0 {
-                stream.take_rival(half);
+                // Every second table has a seat for the rival.
+                let seats = tables.iter().skip(1).step_by(2);
+                stream.take_rival(half, seats.map(|table| table.meets_rival));
             }
             let answered = Instant::now();
             let (outputs, sheet) = stream.turn(half);
