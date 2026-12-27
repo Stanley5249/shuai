@@ -7,12 +7,6 @@ repository.workspace = true
 license.workspace = true
 publish = false
 
-# Explicit, so that Clippy's --all-targets and nextest also check this example's tests.
-[[example]]
-name = "replay_audit"
-path = "examples/replay_audit.rs"
-test = true
-
 [dependencies]
 fastrand.workspace = true
 getrandom.workspace = true

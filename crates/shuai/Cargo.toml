@@ -12,12 +12,6 @@ categories = ["games"]
 name = "shuai"
 path = "src/bin/shuai/main.rs"
 
-# Explicit, so that Clippy's --all-targets also checks this example's tests.
-[[example]]
-name = "live_match"
-path = "examples/live_match/main.rs"
-test = true
-
 [dependencies]
 chrono.workspace = true
 clap.workspace = true

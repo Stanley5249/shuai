@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use super::{Opening, ROUND, plan_opening, plan_round};
-use crate::generate;
 use crate::prelude::*;
 
 /// Enough for every map here.
@@ -153,7 +152,7 @@ fn small_openings_are_as_good_as_brute_force() {
                     .collect()
             })
             .collect();
-        map[generate::index_below(&mut random, 3)].replace_range(1..2, "G");
+        map[random.usize(..3)].replace_range(1..2, "G");
         let board = Board::new(&map);
         let weights: Vec<u16> = board.passable.iter().map(|_| random.u16(0..100)).collect();
         for (round, best) in brute_force(&board, &weights, rounds)

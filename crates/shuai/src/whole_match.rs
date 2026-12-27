@@ -6,14 +6,36 @@ use miette::{IntoDiagnostic, Report, miette};
 use shuai_client::prelude::*;
 use shuai_sim::prelude::{Bot, Grid, Score, Terrain, View};
 use sioc::prelude::*;
+use thiserror::Error;
 
 use crate::game::GameState;
-use crate::opening::check_supported;
 use crate::session::{MatchContext, MatchError, next_event};
 
 const GAME_OVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How many turns to wait for the server to take the last attack.
 const MAX_WAIT: i64 = 4;
+
+/// Why no bot can play this match.
+#[derive(Debug, Error, PartialEq, Eq)]
+enum UnsupportedGame {
+    /// Chess-clock turns advance by different rules.
+    #[error("chess-clock games advance turns by different rules")]
+    ChessClock,
+    /// A spectator cannot move.
+    #[error("spectators cannot move")]
+    Spectator,
+}
+
+/// Rejects matches with rules that the simulator does not have.
+fn check_supported(start: &GameStartData) -> Result<(), UnsupportedGame> {
+    if start.player_index == INDEX_SPECTATOR {
+        return Err(UnsupportedGame::Spectator);
+    }
+    if start.chess_clock.is_some() || start.chess_clock_config.is_some() {
+        return Err(UnsupportedGame::ChessClock);
+    }
+    Ok(())
+}
 
 /// How a match ended for the bot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +217,28 @@ mod tests {
                         half: false,
                     })
             })
+    }
+
+    #[test]
+    fn chess_clock_and_spectator_games_are_unsupported() {
+        let check = |key: &str, value: Value| {
+            let mut start = game_start_data();
+            start[key] = value;
+            check_supported(&serde_json::from_value(start).unwrap())
+        };
+        let clock = json!({
+            "clockIncrement": 1.0, "startingClock": 1.0, "decayBufferMs": 1.0,
+            "dontLimitMoveSpeed": false,
+        });
+        assert_eq!(
+            check("chessClockConfig", clock),
+            Err(UnsupportedGame::ChessClock)
+        );
+        assert_eq!(
+            check("playerIndex", json!(-1)),
+            Err(UnsupportedGame::Spectator)
+        );
+        assert_eq!(check("playerIndex", json!(0)), Ok(()));
     }
 
     /// A 2x2 map, with a general on tile 0 that has armies to move.
