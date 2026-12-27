@@ -204,7 +204,7 @@ fn node(
             .collect()
     } else {
         let mut logits = Vec::with_capacity(PASS + 1);
-        for (token, outputs) in outputs.chunks_exact(OUTPUTS).enumerate() {
+        for (token, outputs) in outputs.as_chunks::<OUTPUTS>().0.iter().enumerate() {
             let moves = outputs[..MOVES].iter().enumerate();
             logits.extend(moves.map(|(at, logit)| (token * MOVES + at, logit * config.sharpness)));
         }
@@ -217,7 +217,7 @@ fn node(
         let sights = network.foresights(&latent);
         let sight = Foresight::new(&sights);
         let mut logits = Vec::with_capacity(PASS + 1);
-        for (token, outputs) in sights.chunks_exact(FORESIGHT).enumerate() {
+        for (token, outputs) in sights.as_chunks::<FORESIGHT>().0.iter().enumerate() {
             let moves = outputs[..MOVES].iter().enumerate();
             logits.extend(moves.map(|(at, &logit)| (token * MOVES + at, logit)));
         }

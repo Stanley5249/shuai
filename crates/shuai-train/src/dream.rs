@@ -27,6 +27,8 @@ pub struct Weights {
     pub policy: f32,
     pub other: f32,
     pub win: f32,
+    /// What the critic said about the real position, which has less noise than the result.
+    pub critic: f32,
     pub board: f32,
     pub economy: f32,
     /// How often a dream does not get to know the opponent's moves.
@@ -43,6 +45,9 @@ pub struct Score {
     pub policy_boards: f32,
     pub other: f32,
     pub win: f32,
+    /// The error against the critic at the real position, and that of its first answer.
+    pub critic: f32,
+    pub still_critic: f32,
     pub economy: f32,
     /// The error of expecting the economy of the first position.
     pub still_economy: f32,
@@ -66,6 +71,8 @@ impl Score {
             policy_boards: self.policy_boards + other.policy_boards,
             other: self.other + other.other,
             win: self.win + other.win,
+            critic: self.critic + other.critic,
+            still_critic: self.still_critic + other.still_critic,
             economy: self.economy + other.economy,
             still_economy: self.still_economy + other.still_economy,
             changed: self.changed + other.changed,
@@ -84,6 +91,8 @@ impl Score {
             "policy_kl": (self.policy - self.entropy) / self.policy_boards.max(1.0),
             "other_nll": self.other / self.policy_boards.max(1.0),
             "win_mse": mean(self.win),
+            "critic_mse": mean(self.critic),
+            "still_critic_mse": mean(self.still_critic),
             "economy_mse": mean(self.economy),
             "still_economy_mse": mean(self.still_economy),
             "changed": mean(self.changed),
@@ -113,22 +122,33 @@ pub fn plan(
     let chip_boards = BOARDS / 2 / CHIPS;
     let ticks = decisions.len() / BOARDS - steps;
     let mut hidden = Vec::with_capacity(batches * boards);
-    for (place, start) in order[..batches * boards].iter_mut().enumerate() {
+    let mut starts = Vec::with_capacity(batches * boards);
+    for place in 0..batches * boards {
         let chip = place % boards / share;
         // Each half of a tick gives every chip a run of boards.
         let board = rng.usize(..2) * BOARDS / 2 + chip * chip_boards + rng.usize(..chip_boards);
-        *start = u32::try_from(rng.usize(..ticks) * BOARDS + board).expect("a round fits in u32");
+        let start = rng.usize(..ticks) * BOARDS + board;
+        let batch = place / boards * (steps + 1) * boards;
+        let mut at = start;
+        for step in 0..=steps {
+            order[batch + step * boards + place % boards] =
+                u32::try_from(at).expect("a round fits in u32");
+            // A game that ends leaves no later position, so its last one stays.
+            if at == start + step * BOARDS && !decisions[at].is_last {
+                at += BOARDS;
+            }
+        }
+        starts.push(start);
         hidden.push(rng.f32() < blind);
     }
     let words = CHIPS * steps * share * MOVE_WORDS;
-    let order = &order[..batches * boards];
     team.map(
         moves[..batches * words].chunks_mut(words).enumerate(),
         |(batch, moves)| {
-            for (place, &start) in order[batch * boards..][..boards].iter().enumerate() {
+            for (place, &start) in starts[batch * boards..][..boards].iter().enumerate() {
                 let (chip, place_in_chip) = (place / share, place % share);
                 for step in 0..steps {
-                    let decision = &decisions[start as usize + step * BOARDS];
+                    let decision = &decisions[start + step * BOARDS];
                     let line = (chip * steps + step) * share + place_in_chip;
                     write_moves(
                         decision.moves(hidden[batch * boards + place]),
@@ -149,8 +169,8 @@ fn write_moves(moves: Moves, words: &mut [u32]) {
     }
     for (entry, word) in moves.entries().into_iter().zip(&mut words[HEADER..]) {
         // An entry that is missing writes a zero to an input that nothing uses.
-        *word = entry.map_or(2 * UNUSED << 16, |input| {
-            2 * u32::try_from(input).expect("a board has few inputs") << 16 | bits(1.0)
+        *word = entry.map_or((2 * UNUSED) << 16, |input| {
+            (2 * u32::try_from(input).expect("a board has few inputs")) << 16 | bits(1.0)
         });
     }
 }
@@ -214,6 +234,7 @@ pub fn grade(
                     }
                 } else {
                     learn_answer(&mut lesson, decision, weights, sharpness, &mut score);
+                    score.still_critic = (first.win_chance() - decision.win_chance()).powi(2);
                 }
                 lesson.finish(share, slopes);
             }
@@ -266,8 +287,15 @@ fn learn_answer(
             .sum::<f32>();
     }
     score.win = lesson.learn_win(decision.win_target, weights.win);
+    score.critic = lesson.learn_win(decision.win_chance(), weights.critic);
     lesson.learn_value(decision.value_target, weights.win);
-    lesson.learn_economy(&decision.economy_target, weights.economy);
+    // The critic saw the position, so it knows more about one move than the result tells.
+    let economy = if weights.critic > 0.0 {
+        &decision.expected
+    } else {
+        &decision.economy_target
+    };
+    lesson.learn_economy(economy, weights.economy);
     lesson.learn_truth(&decision.truth, 0.2 * weights.board);
 }
 

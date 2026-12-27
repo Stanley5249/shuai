@@ -1,5 +1,6 @@
 """Pure PyTorch FP32 CPU reference matching `shuai-net` forward and `shuai-train` AdamW+EMA."""
 
+from collections.abc import Sequence
 import dataclasses
 import math
 from pathlib import Path
@@ -102,46 +103,75 @@ def forward_backward_reference(
     return outputs.detach(), grads
 
 
+def _stack(
+    shape: Shape, matrices: dict[str, torch.Tensor], x: torch.Tensor, layers: range
+) -> torch.Tensor:
+    """Runs some layers on `x` and returns it normalized."""
+    head_dim = shape.width // shape.heads
+    for layer in layers:
+        qkv = rms_norm_ref(x) @ matrices[f"{layer}.attend"].float()
+        q, k, v = (
+            part.view(*part.shape[:2], shape.heads, head_dim).transpose(1, 2)
+            for part in qkv.chunk(3, dim=-1)
+        )
+        shares = (q @ k.mT / math.sqrt(head_dim)).softmax(dim=-1)
+        read = (shares @ v).transpose(1, 2).flatten(2)
+        x = x + read @ matrices[f"{layer}.join"].float()
+        active = torch.relu(rms_norm_ref(x) @ matrices[f"{layer}.widen"].float())
+        x = x + active @ matrices[f"{layer}.narrow"].float()
+    return rms_norm_ref(x)
+
+
 def imagine_reference(
     shape: Shape,
     weights: torch.Tensor,
     inputs: torch.Tensor,
     moves: list[torch.Tensor],
     slopes: list[torch.Tensor],
+    *,
+    goals: Sequence[torch.Tensor] = (),
+    pull: float = 0.0,
 ) -> tuple[list[torch.Tensor], dict[str, torch.Tensor]]:
     """FP32 version of `ShuaiModel.imagine` and its backward pass by autograd."""
     matrices = {
         name: tensor.float().clone().detach().requires_grad_(True)
         for name, tensor in unflatten_weights(shape, weights).items()
     }
-    head_dim = shape.width // shape.heads
-
-    def stack(x: torch.Tensor, layers: range) -> torch.Tensor:
-        for layer in layers:
-            qkv = rms_norm_ref(x) @ matrices[f"{layer}.attend"]
-            q, k, v = (
-                part.view(*part.shape[:2], shape.heads, head_dim).transpose(1, 2)
-                for part in qkv.chunk(3, dim=-1)
-            )
-            shares = (q @ k.mT / math.sqrt(head_dim)).softmax(dim=-1)
-            read = (shares @ v).transpose(1, 2).flatten(2)
-            x = x + read @ matrices[f"{layer}.join"]
-            active = torch.relu(rms_norm_ref(x) @ matrices[f"{layer}.widen"])
-            x = x + active @ matrices[f"{layer}.narrow"]
-        return rms_norm_ref(x)
-
     x = inputs.float() @ matrices["embed"] + matrices["place"]
-    latent = stack(x, range(shape.layers))
+    latent = _stack(shape, matrices, x, range(shape.layers))
     outs = [latent @ matrices["foresee"]]
+    ends = []
     for move in moves:
         # Halves the gradient that goes back to the last position.
         latent = 0.5 * latent + 0.5 * latent.detach()
         x = move.float() @ matrices["act"] + latent
-        latent = stack(x, range(shape.layers, shape.layers + shape.dynamics))
+        latent = _stack(
+            shape, matrices, x, range(shape.layers, shape.layers + shape.dynamics)
+        )
         outs += [latent @ matrices["answer"], latent @ matrices["foresee"]]
-    torch.autograd.backward(outs, [slope.float() for slope in slopes])
-    grads = {n: p.grad.detach().clone() for n, p in matrices.items() if p.grad is not None}
-    return [out.detach() for out in outs], grads
+        ends.append(latent)
+    grads_in = [slope.float() for slope in slopes]
+    if goals:
+        distances = [
+            0.5 * (end - goal).square().mean((1, 2)).sum()
+            for end, goal in zip(ends, goals, strict=True)
+        ]
+        outs.append(pull * torch.stack(distances).sum())
+        grads_in.append(torch.tensor(1.0))
+    torch.autograd.backward(outs, grads_in)
+    grads = {
+        n: p.grad.detach().clone() for n, p in matrices.items() if p.grad is not None
+    }
+    return [out.detach() for out in outs[: len(slopes)]], grads
+
+
+def represent_reference(
+    shape: Shape, weights: torch.Tensor, inputs: torch.Tensor
+) -> torch.Tensor:
+    """FP32 version of `ShuaiModel.represent`."""
+    matrices = unflatten_weights(shape, weights)
+    x = inputs.float() @ matrices["embed"].float() + matrices["place"].float()
+    return _stack(shape, matrices, x, range(shape.layers))
 
 
 @dataclasses.dataclass

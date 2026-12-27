@@ -5,8 +5,9 @@ SELECT regexp_replace(filename, '/metrics.jsonl$', '') AS run, * EXCLUDE (filena
 FROM read_json(getvariable('runs') || '/metrics.jsonl', filename = true,
     format = 'newline_delimited', columns = {
         round: 'BIGINT', economy_mse: 'DOUBLE[]', still_economy_mse: 'DOUBLE[]',
-        league: 'STRUCT(rival_round BIGINT, games BIGINT, won BIGINT)',
+        league: 'STRUCT(rival_round VARCHAR, games BIGINT, won BIGINT)',
         dream: 'STRUCT(boards DOUBLE, policy_kl DOUBLE, other_nll DOUBLE, win_mse DOUBLE,
+            critic_mse DOUBLE, still_critic_mse DOUBLE,
             economy_mse DOUBLE, still_economy_mse DOUBLE, changed DOUBLE, changed_right DOUBLE,
             wrong_tiles DOUBLE, army_mse DOUBLE, still_army_mse DOUBLE)[]'
     });

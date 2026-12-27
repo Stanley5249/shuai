@@ -347,6 +347,7 @@ def _serve_stream(
     ticks: int,
     weights: torch.Tensor,
     order: torch.Tensor,
+    *,
     dream: DreamMemory | None,
     rival: tuple[ShuaiModel, torch.Tensor] | None,
     **shared: torch.Tensor,
@@ -401,10 +402,12 @@ def _serve_stream(
 def main() -> None:
     path_str, boards_str, *sizes = sys.argv[1:]
     boards = int(boards_str)
-    # A sixth size asks for a PPO stream with rounds of that many ticks. Two more give the ticks
-    # to imagine and the boards of each batch that do, and the last one asks for a rival.
+    # A sixth size asks for a PPO stream with rounds of that many ticks. Three more give the ticks
+    # to imagine, the boards of each batch that do and the weight of their latent positions, and
+    # the last one asks for a rival.
     shape = Shape(*map(int, sizes[:5]))
-    ticks, steps, dreamers, has_rival = (*map(int, sizes[5:]), 0, 0, 0, 0)[:4]
+    ticks, steps, dreamers, latent, has_rival = (*map(float, sizes[5:]), *[0.0] * 5)[:5]
+    ticks, steps, dreamers = int(ticks), int(steps), int(dreamers)
     size = shape.size()
     rows = boards * TOKENS
 
@@ -430,9 +433,12 @@ def main() -> None:
             steps,
             dreamers,
             moves=part(torch.int32, ticks, 2, steps * dreamers // 2 * MOVE_WORDS),
-            order=part(torch.int32, ticks * dreamers).numpy().view(np.uint32),
+            order=part(torch.int32, ticks * (steps + 1) * dreamers)
+            .numpy()
+            .view(np.uint32),
             outputs=part(torch.bfloat16, numbers),
             slopes=part(torch.bfloat16, numbers),
+            latent=latent,
         )
     rival_outputs = None
     if has_rival:
@@ -456,8 +462,8 @@ def main() -> None:
                 ticks,
                 weights,
                 gradient,
-                dream,
-                rival,
+                dream=dream,
+                rival=rival,
                 inputs=inputs,
                 outputs=outputs,
                 slopes=slopes,

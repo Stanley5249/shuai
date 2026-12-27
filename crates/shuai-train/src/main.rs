@@ -112,6 +112,7 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
     Ok(shape)
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm for each command")]
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)

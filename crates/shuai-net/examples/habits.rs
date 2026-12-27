@@ -8,8 +8,6 @@
 //! Prints one CSV row for each folder, phase and side. `us` is the player with that name, or the
 //! first executable of a duel.
 
-#![expect(clippy::cast_precision_loss, reason = "counts fit f64")]
-
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -84,8 +82,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         for path in paths {
             let replay = Replay::decode(&fs::read(&path)?)?;
             let names = &replay.usernames;
-            let named = names.iter().position(|one| one.contains(name.as_str()));
-            let Some(us) = named.or_else(|| seat(&path)) else {
+            let place = names.iter().position(|one| one.contains(name.as_str()));
+            let Some(us) = place.or_else(|| seat(&path)) else {
                 eprintln!("{} has {names:?}", path.display());
                 continue;
             };
@@ -175,7 +173,7 @@ fn count(replay: &Replay, us: usize, sums: &mut [[Habits; 2]; PHASES.len()]) -> 
             habits.loops += f64::from(u8::from(is_own && left[side].contains(&step.end)));
             left[side].rotate_right(1);
             left[side][0] = step.start;
-            last[side] = Some(step.clone());
+            last[side] = Some(*step);
         }
         playback.tick();
     }

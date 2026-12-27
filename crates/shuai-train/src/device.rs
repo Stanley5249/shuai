@@ -34,6 +34,8 @@ pub const MOVE_WORDS: usize = 32;
 pub struct Dreams {
     pub steps: usize,
     pub boards: usize,
+    /// The weight of imagining the latent position that the network makes of the real one.
+    pub latent: f32,
 }
 
 impl Dreams {
@@ -49,6 +51,7 @@ pub struct DreamPlan<'a> {
     pub boards: usize,
     /// `[batches, chips, steps, boards / chips, MOVE_WORDS]`
     pub moves: &'a mut [u32],
+    /// `[batches, 1 + steps, boards]`: where each dream starts, and the real positions after it.
     pub order: &'a mut [u32],
 }
 
@@ -117,6 +120,10 @@ impl Device {
         Self::start_with(python, shape, weights, None, None, false)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the layout of the shared memory stays together"
+    )]
     fn start_with(
         python: &str,
         shape: Shape,
@@ -145,9 +152,10 @@ impl Device {
             end += bytes;
             start..end
         };
-        let Dreams { steps, boards } = dreams.unwrap_or(Dreams {
+        let Dreams { steps, boards, .. } = dreams.unwrap_or(Dreams {
             steps: 0,
             boards: 0,
+            latent: 0.0,
         });
         let dream_ticks = ticks.unwrap_or(0);
         let dream_numbers = dreams.map_or(0, Dreams::numbers);
@@ -158,7 +166,7 @@ impl Device {
             outputs: part(2 * BOARDS * BOARD_OUTPUTS),
             slopes: part(2 * BOARDS * BOARD_OUTPUTS),
             dream_moves: part(4 * dream_ticks * steps * boards * MOVE_WORDS),
-            dream_order: part(4 * dream_ticks * boards),
+            dream_order: part(4 * dream_ticks * (steps + 1) * boards),
             dream_outputs: part(2 * dream_numbers),
             dream_slopes: part(2 * dream_numbers),
             rival_outputs: part(if has_rival {
@@ -228,8 +236,15 @@ impl Device {
                     .chain((has_rival && dreams.is_none()).then_some(Dreams {
                         steps: 0,
                         boards: 0,
+                        latent: 0.0,
                     }))
-                    .flat_map(|one| [one.steps, one.boards].map(|size| size.to_string())),
+                    .flat_map(|one| {
+                        [
+                            one.steps.to_string(),
+                            one.boards.to_string(),
+                            one.latent.to_string(),
+                        ]
+                    }),
             )
             .args(has_rival.then_some("1"))
             .stdin(Stdio::piped())
@@ -558,7 +573,7 @@ impl Stream {
 
     /// Returns room to plan the dreams of a round, before the first [`Self::learn`].
     pub fn dream_plan(&mut self) -> Option<DreamPlan<'_>> {
-        let Dreams { steps, boards } = self.1?;
+        let Dreams { steps, boards, .. } = self.1?;
         let parts = &self.0.parts;
         let (start, middle) = (parts.dream_moves.start, parts.dream_order.start);
         let (moves, order) = self.0.map[start..parts.dream_order.end].split_at_mut(middle - start);
@@ -573,13 +588,13 @@ impl Stream {
     /// Returns the first decisions of the dreams of a batch, their outputs after [`Self::wait`],
     /// and room for their slopes. The worker takes them as a third half.
     pub fn dream(&mut self, batch: usize) -> Option<(&[u32], Batch<'_>)> {
-        let Dreams { boards, .. } = self.1?;
+        let Dreams { steps, boards, .. } = self.1?;
         let parts = &self.0.parts;
         let (first, rest) = self.0.map[parts.dream_order.start..parts.dream_slopes.end]
             .split_at_mut(parts.dream_order.len());
         let (outputs, slopes) = rest.split_at_mut(parts.dream_outputs.len());
         Some((
-            &numbers(first)[batch * boards..][..boards],
+            &numbers(first)[batch * (steps + 1) * boards..][..boards],
             Batch {
                 outputs: numbers(outputs),
                 slopes: numbers_mut(slopes),

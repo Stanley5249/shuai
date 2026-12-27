@@ -1,6 +1,6 @@
 """TT-native Shuai transformer with on-device multi-chip reduction, clipping, AdamW, and EMA."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import math
 from pathlib import Path
 from typing import Any
@@ -490,6 +490,15 @@ class ShuaiModel:
         free(x)
         return normal, scale
 
+    def represent(self, inputs: ttnn.Tensor) -> ttnn.Tensor:
+        """Returns the latent position of `inputs`, in DRAM and without a tape."""
+        with flight_scope("represent"):
+            normal, x, _ = self.enter(inputs, emit_scale=False)
+            normal, _ = self._stack(normal, x, None, range(self.shape.layers), None)
+            goal = ttnn.to_memory_config(normal, DRAM)
+            free(normal)
+            return goal
+
     def imagine(
         self,
         inputs: ttnn.Tensor,
@@ -517,7 +526,9 @@ class ShuaiModel:
         look("foresee")
         for step in range(steps):
             with flight_scope(f"imagine.{step}"):
-                tape.append(tuple(ttnn.to_memory_config(t, DRAM) for t in (normal, scale)))
+                tape.append(
+                    tuple(ttnn.to_memory_config(t, DRAM) for t in (normal, scale))
+                )
                 free(scale)
                 moves = actions(step)
                 embedded = self.linear(moves, "act", BF16)
@@ -540,8 +551,15 @@ class ShuaiModel:
         slopes: list[ttnn.Tensor],
         load_inputs: Callable[[], ttnn.Tensor],
         actions: Callable[[int], ttnn.Tensor],
+        *,
+        goals: Sequence[ttnn.Tensor] = (),
+        pull: float = 0.0,
     ) -> dict[str, ttnn.Tensor]:
-        """Returns the gradients of `imagine` for row-major slopes in the order of its outputs."""
+        """Returns the gradients of `imagine` for row-major slopes in the order of its outputs.
+
+        `goals` are the latent positions that the steps should reach. Each board loses `pull`
+        times half its mean squared distance from them.
+        """
         rows = int(slopes[0].shape[2])
         grads: dict[str, ttnn.Tensor] = {}
         steps = len(slopes) // 2
@@ -570,6 +588,20 @@ class ShuaiModel:
                         free(total, back)
                         total = both
                 assert total is not None
+                if goals and step:
+                    goal = load(goals[step - 1])
+                    away = ttnn.subtract(
+                        normal, goal, memory_config=normal.memory_config()
+                    )
+                    free(goal)
+                    share = pull / (TOKENS * self.shape.width)
+                    pulled = ttnn.multiply(
+                        away, share, memory_config=normal.memory_config()
+                    )
+                    free(away)
+                    both = ttnn.add(total, pulled, memory_config=normal.memory_config())
+                    free(total, pulled)
+                    total = both
                 g = rms_norm_bwd(normal, scale, total)
                 free(normal, scale, total)
                 g = ttnn.move(g)

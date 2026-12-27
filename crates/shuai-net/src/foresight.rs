@@ -1,6 +1,4 @@
-use crate::{
-    Answer, CELLS, CHANNELS, FORESIGHT, GLOBALS, INPUTS, OUTPUTS, PASS, PATCH, SIDE, TOKENS,
-};
+use crate::{CELLS, CHANNELS, FORESIGHT, GLOBALS, INPUTS, PASS, PATCH, SIDE, TOKENS};
 
 /// The numbers that describe the economy: own land, the opponent's land, own army and the
 /// opponent's army.
@@ -188,15 +186,13 @@ impl<'a> Foresight<'a> {
     }
 }
 
-const _: () = assert!(Answer::SHARE * TOKENS as f32 == 1.0 && OUTPUTS == 96);
-
 #[cfg(test)]
 mod tests {
     use fastrand::Rng;
     use shuai_sim::prelude::{Attack, Grid};
 
     use super::*;
-    use crate::{Frame, Network, Shape};
+    use crate::{Frame, Network, OUTPUTS, Shape};
 
     #[test]
     fn targets_follow_the_frame() {

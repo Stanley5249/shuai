@@ -38,7 +38,7 @@ class DreamMemory:
     """Shared memory for the boards of each batch that also learn to imagine `steps` ticks.
 
     `moves` holds `[batches, chips, steps, boards / chips, MOVE_WORDS]` words, and `order` the
-    first decision of each board. Outputs and slopes hold the foresight of the first position,
+    first decision of each board and the real positions after it. Outputs and slopes hold the foresight of the first position,
     and then the answers and foresight after each step.
     """
 
@@ -48,6 +48,7 @@ class DreamMemory:
     order: Numbers
     outputs: torch.Tensor
     slopes: torch.Tensor
+    latent: float = 0.0
 
     @staticmethod
     def columns(steps: int) -> list[int]:
@@ -210,12 +211,15 @@ class Stream:
         self.moves = allocate(
             (1, 1, pages, PAGE), ttnn.int32, mesh, layout=ttnn.ROW_MAJOR_LAYOUT
         )
-        self.dream_index = allocate(
-            (1, 1, 1, FIELDS * share),
-            ttnn.uint32,
-            mesh,
-            layout=ttnn.ROW_MAJOR_LAYOUT,
-        )
+        self.dream_indices = [
+            allocate(
+                (1, 1, 1, FIELDS * share),
+                ttnn.uint32,
+                mesh,
+                layout=ttnn.ROW_MAJOR_LAYOUT,
+            )
+            for _ in range(dream.steps + 1)
+        ]
         self.move_index = []
         for step in range(dream.steps):
             fields = np.zeros((share, FIELDS), dtype=np.uint32)
@@ -228,7 +232,9 @@ class Stream:
                 mesh,
                 layout=ttnn.ROW_MAJOR_LAYOUT,
             )
-            table = torch.from_numpy(np.tile(fields.reshape(1, 1, 1, -1), (chips, 1, 1, 1)))
+            table = torch.from_numpy(
+                np.tile(fields.reshape(1, 1, 1, -1), (chips, 1, 1, 1))
+            )
             ttnn.copy_host_to_device_tensor(self._words(table), index, cq_id=WORK)
             self.move_index.append(index)
 
@@ -256,28 +262,41 @@ class Stream:
             share = dream.boards // self.chips
             first = np.arange(share, dtype=np.uint32)
             chips = [first + chip * self.share for chip in range(self.chips)]
-            self._send_dream(np.concatenate(chips), 0)
+            self._send_dream(np.tile(np.concatenate(chips), dream.steps + 1), 0)
             for source, target in zip(
                 self.host_dream_slopes, self.dream_slopes, strict=True
             ):
                 ttnn.copy_host_to_device_tensor(source, target, cq_id=WORK)
         ttnn.synchronize_device(self.mesh)
 
-        def dream_inputs() -> ttnn.Tensor:
-            return gather_boards(self.slots[0][0], self.dream_index)
+        def dream_inputs(step: int = 0) -> ttnn.Tensor:
+            return gather_boards(self.slots[0][0], self.dream_indices[step])
 
         def dream_moves(step: int) -> ttnn.Tensor:
             return gather_boards(self.moves, self.move_index[step])
 
-        def imagine() -> tuple[list[ttnn.Tensor], list[Any]]:
+        def imagine() -> tuple[list[ttnn.Tensor], list[Any], list[ttnn.Tensor]]:
             assert dream is not None
             tape: list[Any] = []
+            goals = []
+            if dream.latent:
+                goals = [
+                    model.represent(dream_inputs(k + 1)) for k in range(dream.steps)
+                ]
             outs = model.imagine(dream_inputs(), dream_moves, dream.steps, tape)
-            return outs, tape
+            return outs, tape, goals
 
-        def imagine_backward(tape: list[Any]) -> dict[str, ttnn.Tensor]:
+        def imagine_backward(
+            tape: list[Any], goals: list[ttnn.Tensor]
+        ) -> dict[str, ttnn.Tensor]:
+            assert dream is not None
             return model.imagine_backward(
-                list(tape), self.dream_slopes, dream_inputs, dream_moves
+                list(tape),
+                self.dream_slopes,
+                dream_inputs,
+                dream_moves,
+                goals=goals,
+                pull=dream.latent / (dream.boards * dream.steps),
             )
 
         def answer(half: int) -> ttnn.Tensor:
@@ -318,7 +337,7 @@ class Stream:
         parts = [one, one]
         if dream is not None:
             dreamt = imagine()
-            parts.append(imagine_backward(dreamt[1]))
+            parts.append(imagine_backward(*dreamt[1:]))
             del dreamt
         model.send_settings(rate=0.0, max_norm=1.0)
         stacked, norm = finish(parts)
@@ -351,7 +370,7 @@ class Stream:
         ]
         if dream is not None:
             self.backwards.append(
-                capture(lambda: imagine_backward(self.learns[HALVES][1][1]))
+                capture(lambda: imagine_backward(*self.learns[HALVES][1][1:]))
             )
         self.finish_trace, (self.stacked, self.norm_sq) = capture(
             lambda: finish([grads for _, grads in self.backwards])
@@ -363,7 +382,14 @@ class Stream:
             ttnn.release_trace(self.mesh, trace)
         ttnn.release_trace(self.mesh, self.finish_trace)
         self.kept.clear()
-        del self.answers, self.rivals, self.learns, self.backwards, self.stacked, self.norm_sq
+        del (
+            self.answers,
+            self.rivals,
+            self.learns,
+            self.backwards,
+            self.stacked,
+            self.norm_sq,
+        )
 
     def _send_index(self, half: int, wanted: Numbers) -> None:
         """Sends where the wanted boards are. Each chip can only read its own."""
@@ -396,17 +422,16 @@ class Stream:
         assert self.dream is not None
         share = self.dream.boards // self.chips
         chip = wanted % self.boards // self.share % self.chips
-        if (chip != np.arange(len(wanted)) // share).any():
+        if (chip != np.arange(len(wanted)) // share % self.chips).any():
             raise ValueError("a dream starts on a board that the other chip holds")
-        table = torch.from_numpy(
-            self.where[wanted].reshape(self.chips, 1, 1, FIELDS * share)
-        )
+        tables = self.where[wanted].reshape(-1, self.chips, 1, 1, FIELDS * share)
         if self.reading[HALVES] is not None:
             ttnn.wait_for_event(MOVE, self.reading[HALVES])
             self.reading[HALVES] = None
-        ttnn.copy_host_to_device_tensor(
-            self._words(table), self.dream_index, cq_id=MOVE
-        )
+        for table, index in zip(tables, self.dream_indices, strict=True):
+            ttnn.copy_host_to_device_tensor(
+                self._words(torch.from_numpy(table)), index, cq_id=MOVE
+            )
         ttnn.copy_host_to_device_tensor(self.host_moves[batch], self.moves, cq_id=MOVE)
 
     def _after(self, first: int, then: int) -> None:
@@ -460,7 +485,7 @@ class Stream:
         for half in range(HALVES):
             self._send_index(half, wanted[half])
         if self.dream is not None:
-            size = self.dream.boards
+            size = self.dream.boards * (self.dream.steps + 1)
             self._send_dream(self.dream.order[batch * size :][:size], batch)
         self._after(MOVE, WORK)
         self.done = []

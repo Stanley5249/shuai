@@ -124,6 +124,12 @@ struct Settings {
     dream_other: f32,
     #[serde(default)]
     dream_win: f32,
+    /// The weight of agreeing with the critic at the position that followed.
+    #[serde(default)]
+    dream_critic: f32,
+    /// The weight of matching the latent position that followed.
+    #[serde(default)]
+    dream_latent: f32,
     #[serde(default)]
     dream_board: f32,
     #[serde(default)]
@@ -172,6 +178,8 @@ impl Default for Settings {
             dream_policy: 0.1,
             dream_other: 0.5,
             dream_win: 2.0,
+            dream_critic: 0.0,
+            dream_latent: 0.0,
             dream_board: 2.0,
             dream_economy: 5.0,
             last_round: usize::MAX,
@@ -207,6 +215,7 @@ impl Settings {
         (self.dreams > 0).then_some(Dreams {
             steps: self.dream_steps,
             boards: self.dreams,
+            latent: self.dream_latent,
         })
     }
 
@@ -215,6 +224,7 @@ impl Settings {
             policy: self.dream_policy,
             other: self.dream_other,
             win: self.dream_win,
+            critic: self.dream_critic,
             board: self.dream_board,
             economy: self.dream_economy,
             blind: 0.5,
@@ -563,7 +573,7 @@ pub struct Decision {
     pub board: Vec<(u16, f32)>,
     /// The resources before the tick, and what the network expected of their future.
     pub economy: [f32; RESOURCES],
-    expected: Economy,
+    pub expected: Economy,
     pub economy_target: Economy,
     value: f32,
     win: f32,
@@ -586,9 +596,14 @@ impl Decision {
         }
     }
 
+    /// Returns the chance of winning that the critic saw.
+    pub fn win_chance(&self) -> f32 {
+        f32::midpoint(self.win, 1.0)
+    }
+
     /// Returns the chance of having won after the last tick of a game, if somebody did.
     pub fn result(&self) -> Option<f32> {
-        (self.rewards[1] != 0.0).then_some((self.rewards[1] + 1.0) / 2.0)
+        (self.rewards[1] != 0.0).then_some(f32::midpoint(self.rewards[1], 1.0))
     }
 }
 
@@ -1170,8 +1185,10 @@ fn schedule_path(checkpoint: &Path) -> PathBuf {
 /// what it beat before.
 struct League {
     past: Vec<(usize, Vec<f32>)>,
-    /// The round of the snapshot that plays.
-    now: usize,
+    /// Frozen networks from `SHUAI_LEAGUE`, which may play in other ways than this run.
+    guests: Vec<(String, Vec<f32>)>,
+    /// The round of the snapshot that plays, or the name of the guest.
+    now: serde_json::Value,
 }
 
 impl League {
@@ -1187,15 +1204,44 @@ impl League {
                 past.push((number, Network::decode(&file)?.weights().to_vec()));
             }
         }
-        Ok(Self { past, now: 0 })
+        let mut guests = Vec::new();
+        if let Some(folder) = std::env::var_os("SHUAI_LEAGUE") {
+            let mut paths = (fs::read_dir(folder)?)
+                .map(|file| file.map(|file| file.path()))
+                .collect::<Result<Vec<_>, _>>()?;
+            paths.sort();
+            for path in paths {
+                let mut guest = Network::decode(&fs::read(&path)?)?;
+                if guest.shape().dynamics == 0 {
+                    // It only plays, so its dynamics do not matter.
+                    guest = guest.with_dynamics(first.shape().dynamics, &mut Rng::new());
+                }
+                if guest.shape() != first.shape() {
+                    return Err(format!("{} has another shape", path.display()).into());
+                }
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                guests.push((name.into_owned(), guest.weights().to_vec()));
+            }
+        }
+        Ok(Self {
+            past,
+            guests,
+            now: 0.into(),
+        })
     }
 
-    /// Takes any snapshot or a late one with equal chance.
+    /// Takes a guest a third of the time, and otherwise any snapshot or a late one with equal
+    /// chance.
     fn pick(&mut self, rng: &mut Rng) -> &[f32] {
+        if !self.guests.is_empty() && rng.usize(..3) == 0 {
+            let (name, weights) = &self.guests[rng.usize(..self.guests.len())];
+            self.now = name.as_str().into();
+            return weights;
+        }
         let count = self.past.len();
         let least = if rng.bool() { 0 } else { count * 3 / 4 };
         let (round, weights) = &self.past[rng.usize(least..count)];
-        self.now = *round;
+        self.now = (*round).into();
         weights
     }
 }
@@ -1349,6 +1395,7 @@ fn ask(strategy: &mut Strategy, game: &Game, seat: &Seat, outputs: &[Bf16]) -> O
     tactical_move(&view).or_else(|| strategy.choose(&view, &seat.observer, &thoughts))
 }
 
+#[expect(clippy::too_many_lines, reason = "one tick reads best in order")]
 fn play_table(
     table: &mut Table,
     outputs: &[Bf16],
@@ -1476,13 +1523,15 @@ fn play_table(
         // The winner takes everything, which is where the economy ends.
         let (lands, armies) = count_resources(&now.game);
         for (player, decision) in decisions.iter_mut().enumerate() {
-            let mine = |sums: [f32; 2]| match winner {
-                Some(one) if one == player => [sums[0] + sums[1], 0.0],
-                Some(_) => [0.0, sums[0] + sums[1]],
-                None => [sums[player], sums[1 - player]],
+            let (all_land, all_army) = (lands[0] + lands[1], armies[0] + armies[1]);
+            let (land, army) = match winner {
+                Some(one) if one == player => ([all_land, 0], [all_army, 0]),
+                Some(_) => ([0, all_land], [0, all_army]),
+                None => (
+                    [lands[player], lands[1 - player]],
+                    [armies[player], armies[1 - player]],
+                ),
             };
-            let land = mine(lands.map(|land| land as f32)).map(|land| land as u32);
-            let army = mine(armies.map(|army| army as f32)).map(|army| army as i64);
             decision.economy_target = [resources(land, army); HORIZONS.len()];
         }
     }
@@ -1725,6 +1774,10 @@ impl Grader {
     }
 
     /// Writes the gradient of the loss of one decision into `slopes`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the lessons of a decision share a scratch"
+    )]
     fn grade_one(
         self,
         decision: &Decision,
@@ -1904,6 +1957,7 @@ mod tests {
             policy: 1.0,
             other: 1.0,
             win: 0.0,
+            critic: 0.0,
             board: 64.0,
             economy: 1.0,
             blind: 0.0,
@@ -1922,7 +1976,7 @@ mod tests {
             );
             let loss: f32 = (scores.iter())
                 .map(|one| {
-                    one.policy + one.other + 0.5 * (one.army + RESOURCES as f32 * one.economy)
+                    one.policy + one.other + f32::midpoint(one.army, RESOURCES as f32 * one.economy)
                 })
                 .sum();
             (loss / STEPS as f32, slopes)

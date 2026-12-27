@@ -19,6 +19,7 @@ from tt_shuai.reference import (
     ReferenceOptimizer,
     forward_backward_reference,
     imagine_reference,
+    represent_reference,
 )
 from tt_shuai.shape import (
     DEFAULT_SHAPE,
@@ -332,7 +333,7 @@ def test_matrix_statistics_match_fp32_state(mesh: ttnn.MeshDevice):
 def test_imagined_steps_match_the_reference(mesh: ttnn.MeshDevice):
     """Checks the unrolled dynamics against autograd, with weights that several steps share."""
     shape = Shape(width=128, layers=2, heads=4, hidden=384, dynamics=1)
-    boards, steps = 256, 3
+    boards, steps, pull = 256, 3, 40.0
     init = random_weights(shape, seed=5)
     gen = torch.Generator().manual_seed(6)
     inputs = torch.rand(boards, TOKENS, INPUTS, generator=gen)
@@ -350,16 +351,26 @@ def test_imagined_steps_match_the_reference(mesh: ttnn.MeshDevice):
         rows = tensor.reshape(2, 1, boards // 2 * TOKENS, -1)
         return upload(mesh, rows, layout=ttnn.ROW_MAJOR_LAYOUT, shard=0)
 
+    futures = [inputs.roll(k + 1, dims=0) for k in range(steps)]
     model = ShuaiModel(mesh, shape, with_optimizer=False)
     model.load_weights(init)
     x, acts, g = send(inputs), list(map(send, moves)), list(map(send, slopes))
+    goals = [model.represent(model.tiles(send(future))) for future in futures]
     tape: list[object] = []
     outs = model.imagine(model.tiles(x), lambda k: model.tiles(acts[k]), steps, tape)
     grads = model.imagine_backward(
-        tape, g, lambda: model.tiles(x), lambda k: model.tiles(acts[k])
+        tape,
+        g,
+        lambda: model.tiles(x),
+        lambda k: model.tiles(acts[k]),
+        goals=goals,
+        pull=pull,
     )
     assert not tape
-    ref_outs, ref_grads = imagine_reference(shape, init, inputs, moves, slopes)
+    ref_goals = [represent_reference(shape, init, future) for future in futures]
+    ref_outs, ref_grads = imagine_reference(
+        shape, init, inputs, moves, slopes, goals=ref_goals, pull=pull
+    )
     for place, (out, ref) in enumerate(zip(outs, ref_outs, strict=True)):
         got = torch.cat([part.float() for part in gather_host(out)]).reshape(ref.shape)
         error = (got - ref).norm() / ref.norm()

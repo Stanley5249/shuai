@@ -14,7 +14,7 @@ const NO_TILE: u16 = u16::MAX;
 /// Maps up to `24x24` use the exact `8x8 = 64` token fast path. Larger maps (such as
 /// `32x32` or `50x50+`) scale dynamically to `ceil(H / 3) x ceil(W / 3)` tokens without
 /// fixed large-board padding.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     grid: Grid,
     token_rows: usize,
@@ -68,7 +68,8 @@ impl Frame {
     /// Always starts with the canonical [`Frame::new`] layout. On fast `24x24` boards, adds
     /// horizontal mirror, clockwise 90-degree rotation, and a 1-tile shift (or 180-degree
     /// rotation on exact `24x24` maps) so all views share the `8x8` token grid and pack into
-    /// a single batched forward pass. Larger boards return only the canonical frame.
+    /// a single batched forward pass. More views add the other turns. Larger boards return only
+    /// the canonical frame.
     #[must_use]
     pub fn symmetries(grid: Grid, count: usize) -> Vec<Self> {
         let Some(canonical) = Self::new(grid) else {
@@ -77,7 +78,7 @@ impl Frame {
         if count <= 1 || !canonical.is_fast_board() {
             return vec![canonical];
         }
-        let mut frames = Vec::with_capacity(count.min(4));
+        let mut frames = Vec::with_capacity(count.min(9));
         frames.push(canonical);
         if frames.len() < count {
             frames.push(Self::place(
@@ -112,6 +113,19 @@ impl Frame {
                 FAST_TOKEN_SIDE,
                 FAST_TOKEN_SIDE,
             ));
+        }
+        // The other turns, which only a caller with time to spare asks for.
+        for turns in [
+            [false, true, false],
+            [false, true, true],
+            [true, false, false],
+            [true, true, false],
+            [true, true, true],
+        ] {
+            let frame = Self::place(grid, turns, (0, 0), FAST_TOKEN_SIDE, FAST_TOKEN_SIDE);
+            if frames.len() < count && !frames.contains(&frame) {
+                frames.push(frame);
+            }
         }
         frames
     }
