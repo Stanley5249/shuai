@@ -15,9 +15,9 @@ fix: fmt (_clippy "--fix" "--allow-dirty" "--allow-staged") (_ruff "--fix") (_es
 [parallel]
 check: (_fmt-rust "--check") (_fmt-python "--check") (_oxfmt "--check") (_just-fmt "--check") lint typecheck
 
-# Lint Rust, Python and the page.
+# Lint Rust, Python, TOML and the page.
 [parallel]
-lint: _clippy _ruff _eslint _stylelint
+lint: _clippy _ruff _tombi _eslint _stylelint
 
 # Check the types of the page.
 [working-directory("web")]
@@ -81,6 +81,9 @@ _clippy *args:
 _ruff *args:
     uvx ruff@latest check --quiet {{ args }} python
     uvx ruff@latest check --quiet --config python/pyproject.toml {{ args }} scripts
+
+_tombi:
+    uvx tombi@latest lint --quiet --error-on-warnings
 
 _cargo-deny:
     cargo deny --log-level error check

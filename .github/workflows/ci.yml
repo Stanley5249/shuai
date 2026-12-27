@@ -44,6 +44,8 @@ jobs:
         run: just _fmt-python --check
       - if: ${{ !cancelled() }}
         run: just _ruff
+      - if: ${{ !cancelled() }}
+        run: just _tombi
       # Without any runs, this still checks that the views load.
       - if: ${{ !cancelled() }}
         run: uv run --quiet scripts/sql.py

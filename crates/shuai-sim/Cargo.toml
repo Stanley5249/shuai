@@ -9,6 +9,9 @@ publish.workspace = true
 keywords = ["bot", "game", "generals", "generals-io", "simulator"]
 categories = ["games", "simulation"]
 
+[package.metadata.verus]
+verify = true
+
 [dependencies]
 fastrand.workspace = true
 lz-str.workspace = true
@@ -20,9 +23,6 @@ thiserror.workspace = true
 # Only for proofs, so no ordinary build sees it.
 [target.'cfg(verus_only)'.dependencies]
 vstd.workspace = true
-
-[package.metadata.verus]
-verify = true
 
 [lints]
 workspace = true
