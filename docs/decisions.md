@@ -34,7 +34,7 @@ Only one move goes ahead. It is judged by a prediction that covers one tick, and
 
 CP-SAT needed one to six seconds for a plan. Its budget ran out on 10 of 24 generated maps, where it owned one to three tiles less than possible. It also needed a native library, a worker that could outlive a match, and a schedule that left room for the solve. That model also could not turn around or split an army, so its optimum was not the optimum of the game.
 
-Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. The search in `shuai-sim` proves 19,995 of 20,000 generated maps within its budget, which takes 0.03 seconds on average and two at most. It needs no native library, so it also runs in WebAssembly.
+Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. The search in `shuai-sim` proves 19,995 of 20,000 generated maps within its budget, which takes 0.03 seconds on average and two at most. It needs no native library.
 
 ## Prove that an opening is optimal
 
@@ -62,17 +62,19 @@ Shuai models the [1v1 rules](game.md) that affect bot decisions. Live updates ch
 
 Training and development games call the simulator directly for throughput. In [external evaluation](evaluation.md), both clients use Socket.IO because an in-process player could block the clock while deciding. Keep those games out of training and selection so repeated tuning cannot turn the test opponent into a training target.
 
-The lab leaves out matchmaking, chat, rematches, accounts and idle kicks. It adds what an online game cannot have: pausing, rewinding, branching, changing who plays, and maps as text. Terrain and modifiers that ladder games do not use stay out until a bot needs them.
+The local server leaves out matchmaking, chat, rematches, accounts and idle kicks. Terrain and modifiers that ladder games do not use stay out until a bot needs them.
 
 Maps come from Shuai's own generator, which follows the site's style. It has not been compared with the site's generator. The live server may also run other rules than the script it sends to browsers.
 
-## Style the lab without a component library
+## Style the page without a component library
 
-The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and the browser provides the behavior of each. A component library brings its own look, and the lab would override all of it to match the [Lab UI](ui.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the lab needs a control that browsers lack, such as a searchable menu.
+The page has buttons, inputs, checkboxes, tables and dialogs, and the browser provides the behavior of each. A component library brings its own look, and the page would override all of it to match [generals.io](ui.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the page needs a control that browsers lack, such as a searchable menu.
 
-## Run the simulator in the browser
+## Make every player a client
 
-A server that owned the games would need a protocol for every tool of the lab, and state for every open page. The module runs a turn in well under a millisecond, so the page calls it directly. The local server remains only for programs that speak Socket.IO.
+The first page ran the simulator in WebAssembly, and a separate Bun server hosted the same simulator for other programs. Each had its own idea of a game, a seat and a clock, and the bot had a third one for generals.io. Now one server in Rust hosts all games, and the page connects to it like any bot. The page lost branching, changing seats and maps as text, because a server that keeps time for several clients cannot rewind for one of them.
+
+The server speaks a small subset of Socket.IO, written by hand on top of `axum`. The clients use neither namespaces nor binary data, and the framing takes less than 200 lines.
 
 ## Keep optimizer state on the Tenstorrent card
 
@@ -80,4 +82,4 @@ Running AdamW on the host required a gradient download and a weight upload every
 
 ## Keep device access outside the bot
 
-The lab compiles `shuai-net` to WebAssembly, where the bot cannot spawn a Python worker. The native client supplies a TT implementation of `Evaluator`. This lets both clients share the same policy and batch the candidate positions that search needs to rank.
+`shuai-net` holds the network, its CPU evaluator and the policies. It never starts a process. The `shuai` command supplies the TT implementation of `Evaluator`, which runs a Python worker. So every client shares the same policy, and one thread can batch the positions of several games.

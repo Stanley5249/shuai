@@ -29,7 +29,7 @@ Give each shared buffer a clear owner until the device signals completion. Avoid
 
 **Open.** The Rust trainer and Python worker map the same bytes at potentially different addresses. Pass offsets, shapes and ownership across that boundary. Keep network I/O responsive while a bounded CPU pool advances games. Measure an empty command, a real transfer and a full tick independently.
 
-Compare CPU inference for one board with batched inference on the card. If maintaining custom CPU math is costly, try the same frozen network in ONNX Runtime, Candle or Burn. Include export, startup, WebAssembly compatibility and agreement on borderline moves. Embedding Python with PyO3 or calling TT-Metal from native code is worth testing if dispatch dominates after batching. Neither removes the device transfer by itself. Keep a CPU reference and test startup, cancellation, worker exit and checkpoint recovery before replacing the process boundary.
+Compare CPU inference for one board with batched inference on the card. If maintaining custom CPU math is costly, try the same frozen network in ONNX Runtime, Candle or Burn. Include export, startup and agreement on borderline moves. Embedding Python with PyO3 or calling TT-Metal from native code is worth testing if dispatch dominates after batching. Neither removes the device transfer by itself. Keep a CPU reference and test startup, cancellation, worker exit and checkpoint recovery before replacing the process boundary.
 
 ## Should the card own more of a game?
 

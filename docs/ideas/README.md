@@ -16,7 +16,7 @@ Can Shuai use more of a 500 ms tick to play better? Hold the network fixed. [Par
 | [Openings](openings.md) | What can we prove? Which equally large opening leaves a better position? |
 | [Simulation](simulation.md) | Can we trust the rules, generated maps, opponents and test clock? |
 | [Performance](performance.md) | Which work belongs on the CPU or the card? Can we reproduce a speedup? |
-| [Lab](lab.md) | Can a person inspect a decision and play a different continuation? |
+| [Page](lab.md) | Can a person inspect a decision and play a different continuation? |
 | [Protocol](protocol.md) | What reaches the server? Which moves can we safely queue or cancel? |
 
 ## How the pieces fit
@@ -33,7 +33,7 @@ Server updates -> Player view and memory -> Possible boards
                    Check pending orders
 ```
 
-If Shuai walks past the threat, use the Lab to find the first wrong move. Check whether the observation arrived, the model represented the threat, the policy proposed a defense and search ranked it well. A replay alone cannot tell which step failed.
+If Shuai walks past the threat, open the replay on the page and find the first wrong move. Check whether the observation arrived, the model represented the threat, the policy proposed a defense and search ranked it well. A replay alone cannot tell which step failed.
 
 ## Further reading
 

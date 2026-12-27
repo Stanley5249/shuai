@@ -1,6 +1,28 @@
 # Shuai architecture
 
-Shuai plays one match at a time. The client and simulator both give the bot a player's view. During self-play the trainer may read the full board for labels. The bot cannot. See [decisions](decisions.md) for the trade-offs.
+The `shuai` command is one way to use a few parts.
+
+```text
+            page (web)   bots, other clients
+                  \           /
+                   Socket.IO  <- the same protocol as generals.io
+                       |
+shuai play/serve -> Server -> Room -> Match -> Game <- arena, training
+                                                |
+                                             replays
+```
+
+| Part | Crate | Owns |
+| --- | --- | --- |
+| `Game` | `shuai-sim` | The [rules](game.md) and the state of one game. It has no clock and no network |
+| `Bot` | `shuai-sim` | A function from a player's view to a move |
+| `Server` | `shuai-server` | Rooms, the 500 ms clock, spectators and replay files |
+| `Session` | `shuai` | One client connection, for as many matches as it plays |
+| `Evaluator` | `shuai-net` | Where a network runs: `CpuEvaluator`, or a TT chip |
+
+Every player, bot and page is a client. So a bot plays the same way on this computer and at generals.io, and a move that arrives late misses its turn in both. Only the arena and training skip the server, because they need thousands of turns per second.
+
+A client session plays one match at a time. The client and simulator both give the bot a player's view. During self-play the trainer may read the full board for labels. The bot cannot. See [decisions](decisions.md) for the trade-offs.
 
 ```text
 Socket.IO -> Session -> GameState -> View -> Bot -> Attack
@@ -81,9 +103,9 @@ The [live match example](../crates/shuai/examples/live_match/room.rs) runs sever
 
 ## Bots
 
-The [standard policy](../crates/shuai-net/src/bot.rs) checks for an immediate kill or defense before following its opening plan. A tactical move cancels the current plan. Once the opening ends, the strategy uses the network predictions. If it offers no move, Shuai prefers the highest-ranked safe move and falls back to the top prediction. The [hybrid policy](evaluation.md#select-on-development-games) keeps the tactical checks and opening, then uses beam search. Raw and search policies skip both checks and opening.
+The [standard policy](../crates/shuai-net/src/bot.rs) checks for an immediate kill or defense before following its opening plan. A tactical move cancels the current plan. Once the opening ends, the strategy uses the network predictions. If it offers no move, Shuai prefers the highest-ranked safe move and falls back to the top prediction. The [hybrid policy](evaluation.md#select-on-development-games) keeps the tactical checks and opening, then uses beam search. Raw and search policies skip both checks and opening. The command line offers the standard, planned, raw and rollout policies. The others remain for the search experiments.
 
-A `Bot` chooses at most one attack from each `View`. The arena and lab call it directly. Socket.IO clients can miss turns while waiting for updates. A `Roster` starts empty and lets each program register bots by name; Shuai itself only registers `shuai`. In a [duel](evaluation.md#test-a-frozen-candidate), both players run in separate processes and the server loads no bot weights. `Bot::watch` observes a skipped turn. `Bot::replay` rebuilds the bot's decisions before play resumes from a recording.
+A `Bot` chooses at most one attack from each `View`. The arena calls it directly. Socket.IO clients can miss turns while waiting for updates, and `Bot::watch` observes a skipped turn. In a [duel](evaluation.md#test-a-frozen-candidate), both players run in separate processes.
 
 `play_whole_match` turns `GameState` into a `View` and sends at most one attack per turn. It skips up to four turns while the server's attack index is behind, because a second queued attack would delay every later one. It keeps no plan to prove, unlike `Execution`.
 
@@ -105,34 +127,39 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The standard policy can use the predicted general location. It never receives the hidden location as input.
 
-The lab and arena run the forward pass on the CPU. The live client can use a single TT chip through `Evaluator`. Both implementations receive the same observations. See [training](evaluation.md#train) for the Tenstorrent path.
+The forward pass runs on the CPU, or on TT chips through `Evaluator`. One thread owns each chip and batches the positions of all games. Both implementations receive the same observations. See [training](evaluation.md#train) for the Tenstorrent path.
 
-## Lab
+## Server and page
 
-Use one [set of game rules](game.md) in `shuai-sim`. The browser and local Socket.IO server call it through WebAssembly. Arena and self-play call it directly in Rust. Keep transport and timing in the adapters so training can batch games and external tests can measure real deadlines.
+`Server` speaks the part of the Socket.IO protocol that generals.io clients use. One task owns all rooms and matches, and every client, clock and connection sends messages to it. So no state needs a lock.
 
 ```text
-address -> readStart -> Lab -> Sim (JSON) -> Sandbox -> Game
-                         |                      |
-                       board               bots, Replay
+connection -> Event -+
+clock ------> Tick --+-> rooms task -> Match -> Game
+                     |                   |
+connection <- packets <------------------+
 ```
 
-`Sandbox` owns one game and its timeline. `Timeline::Live` holds the game with its bots, and `Timeline::Past` holds a recording at one of its turns. `seek` makes the timeline past. Playing on from the last turn, or `branch` from an earlier one, makes it live again. Commands need the last turn, so nobody changes the past by accident.
+A few events are additions. `watch_private` lets a client watch a room and see the whole map. Bots of the `shuai` command send `bot_thoughts`, and a client gets them after `show_thoughts`. The server ignores what it does not know, so clients of the official server work unchanged.
 
-A recording keeps moves instead of boards. Going back plays it again from the start, which takes a few milliseconds. Going live shows each new bot every view up to that turn, so it remembers what it saw. Bots decide from their views alone, so a branch repeats the original until someone acts differently.
+The page has one kind of data, a `Frame`. `advance` makes the next frame from a `game_update`. A live game keeps the newest frame. A replay is the list of updates that a spectator would have seen, so `Playback` turns it into frames once and jumps between them.
 
-The browser runs the module, so the lab needs no server to play. The page's address holds the players, teams and seed or map. A reload starts a new game on the same map. `arena` saves up to ten losses or draws in `replays/` and links to those recordings. First and Second identify the checkpoints in command-line order, even when they swap seats.
+```text
+Room (connecting -> lobby -> playing -> over) -> Live -> Frame -+
+                                                                +-> Board
+GET /api/replays/<id> -> Playback ---------------------> Frame -+
+```
 
-`Rooms` and `Match` in `web/server` offer the part of the protocol that `Session` uses in private rooms. They check the real bot end to end, and the lab opens the replays they save.
+`Room` is the only owner of the socket and the only place that changes the stage. The arena saves up to ten losses or draws in `replays/`, where the page lists them.
 
-See [Lab UI](ui.md) for controls, layout and styling.
+See [the UI guide](ui.md) for controls, layout and styling.
 
 ## Vocabulary
 
 | Term | Meaning |
 | --- | --- |
-| lab | The page that plays, rewinds, branches and replays simulated games |
-| branch | To forget the turns after the shown one and continue from there |
+| spectator | A client that sees the whole map of a room and cannot move |
+| frame | The board of one turn as the page shows it |
 | match | One played game, from `game_start` to `game_over`. Session and gameplay use this |
 | game | The server's word for a match, kept in its events and in `GameState` |
 | room | A private game lobby, named by its `room_id`. It outlives a match |

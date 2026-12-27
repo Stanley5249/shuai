@@ -83,7 +83,7 @@ impl Strategy {
         }
     }
 
-    /// Clears sticky state when rewinding or branching in the sandbox.
+    /// Clears sticky state before another game.
     pub fn reset(&mut self) {
         self.attack_tile = None;
         self.city_target = None;

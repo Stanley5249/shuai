@@ -4,20 +4,20 @@ The full workspace includes `shuai-cpsat`, which needs the [build tools for cpsa
 
 - Run shared development tasks with [just](https://just.systems/man/en/packages.html).
 - Formatting uses [Bun](https://bun.sh/docs/installation) to run Oxfmt.
-- The lab and its local server in `web/` need `bun install` there once.
+- The page in `web/` needs `bun install` and `bunx playwright install chromium` there once.
 - Workspace tests use [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/).
 
 ## Check a change
 
-Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for checks, tests, the lab build and API docs. On Linux, switch to `tt-shuai/` and run `pixi run fmt` and `pixi run check`.
+Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for checks, tests and API docs. On Linux, switch to `tt-shuai/` and run `pixi run fmt` and `pixi run check`.
 
 Only `shuai-cpsat` needs OR-Tools. To test one other crate without it, name the crate, as in `cargo test -p shuai`.
 
 To investigate an intermittent failure, run `just test-targets --stress-count 10`. Leave retries off so you can see each failure.
 
-## Changing the lab
+## Changing the page
 
-Read the [Lab UI guide](docs/ui.md) before changing controls or styles. Run `just dev` and open `http://localhost:5173`. It reloads the page and restarts the server as you edit. Restart it after changing Rust code.
+Read the [UI guide](docs/ui.md) before changing controls or styles. Run `just dev` and open `http://localhost:5173`. It reloads the page as you edit. Restart it after changing Rust code. `bun tests/layout.ts` in `web/` checks every screen in widths from 320 to 1920 pixels.
 
 ## Changing the bot
 

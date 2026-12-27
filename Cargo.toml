@@ -31,7 +31,13 @@ tokio-util = { version = "0.7", default-features = false }
 url = "2"
 
 # The command line and the local server
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = [
+  "http1",
+  "json",
+  "query",
+  "tokio",
+  "ws",
+] }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 tower-http = { version = "0.6", default-features = false, features = ["fs"] }
