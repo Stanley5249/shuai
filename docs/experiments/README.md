@@ -11,6 +11,7 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 | Can PPO self-play make the network stronger? | [Warm start, critic and gradient tests](2026-12-26-ppo.md) |
 | Why did PPO stop improving, and why does Human.exe still win? | [Imitation, land and army size](2026-12-27-imitation.md) |
 | Does playing moves forward on the card help? | [Rollout search](2026-12-27-rollout-search.md) |
+| Does a larger search budget choose better moves? | [Budgets, trees and beliefs on fixed positions](2026-12-27-search-budget.md) |
 | Can a small network learn the economy and dynamics, and does latent search help? | [Lessons, league and live games](2026-12-27-latent-economy.md) |
 | Did more training or more search help? | [Paired development games](2026-12-26-search.md) |
 | Did rewriting the hybrid search help? | [Three variants on one panel](2026-12-26-hybrid-variants.md) |

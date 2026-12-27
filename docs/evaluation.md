@@ -236,6 +236,7 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - An unprefixed path uses the existing opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 - `standard[growth=1.6,watch=14]:<weights>` plays the strategy in another `Style`.
 - `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games, and `SHUAI_SERVER=<address>` sends the bot there. `budget=180` keeps playing batches of games until the next one would pass 180 ms. Give it weights without dynamics.
+- `cargo run --release -p shuai-train -- trial <width | depth | games> <weights> <seed> <games> <positions>` judges fixed searches on the same positions, without matches. Use it to [reject a search idea](experiments/2026-12-27-search-budget.md#how-did-we-judge-a-move) before a match.
 
 ## Freeze a ladder map pool
 

@@ -6,13 +6,11 @@ A speed-1 tick lasts 500 ms. Start with a legal policy move, improve it while ti
 
 ## Does a larger budget buy a better move?
 
-**Open.** Freeze the weights, opening, candidate moves and opponent pool. Compare no search, then the same selector with 100, 200 and 400 ms ceilings. Use the same maps and swap seats. Check actual elapsed time and completed simulations. A larger ceiling can leave the work unchanged if a second batch never fits.
+**Answered for V4800 and rollouts.** One batch of about 107 ms helps, and three batches do not help more. The [budget test](../experiments/2026-12-27-search-budget.md) judged 5,037 decisions on new maps. Tripling the games changed the gain by 0.06, with an interval from -0.32 to 0.44. The smallest useful gain was 0.8. One batch raised the score by 8.2 points on average against a panel of five opponents, and from 57.5% to 78.3% against Human.exe in 60 pairs.
 
-The [V4800 comparison](../experiments/2026-12-27-latent-economy.md) found a gain against itself with exact rules. Against Human.exe, both versions won 25 of 40 games. Those scores leave room for a smaller effect.
+Reopen this with a critic that ranks moves better or with better guesses of the hidden board. Run `trial games` first, because it can reject a budget effect without a match. A larger ceiling can also leave the work unchanged. At 200 ms a second batch never fit.
 
 Log how often search changes the first choice. At those positions, replay both moves with fresh continuations. Keep the samples used to choose a move separate from the samples used to judge it. Otherwise a lucky rollout can win both comparisons.
-
-The [fresh rollout comparison](../experiments/2026-12-27-search-controls.md#did-exact-rollouts-help-on-new-maps) confirmed the internal gain. Compare budgets and opponents next.
 
 ## Which positions deserve more time?
 
@@ -22,7 +20,7 @@ Record when extra work changes an order, whether that helps in independent conti
 
 ## How should we divide a batch?
 
-**Open.** In a rollout, force one move, let a policy play both sides for a few ticks, then ask the critic for the chance of winning. The simulator applies the rules. Each policy sees its own view. Try each candidate in the same sampled worlds so one move does not get easier maps.
+**Answered at up to 1,536 games.** In a rollout, force one move, let a policy play both sides for a few ticks, then ask the critic for the chance of winning. The simulator applies the rules. Each policy sees its own view. Try each candidate in the same sampled worlds so one move does not get easier maps.
 
 Compare three ways to spend the same time.
 
@@ -30,7 +28,7 @@ Compare three ways to spend the same time.
 - Drop weak candidates after a first batch and spend the rest on the finalists. Check how often a fresh batch reverses an early elimination.
 - Let a shallow Monte Carlo tree search (MCTS) choose several follow-up moves too. Use the same rollout from its leaves. For example, gathering may only pay if the next choice is to intercept instead of expanding.
 
-The [rollout implementation](../../crates/shuai-train/src/rollout.rs) supports phases. The frozen live run used one. Record the settings actually played. Compare against the best simple allocation before adding tree depth.
+None of the three was reliably better than the others in the [budget test](../experiments/2026-12-27-search-budget.md#what-else-could-use-the-time). A second branch at equal work won 97 games and lost 103. Keep one phase. Return to allocation only if a larger budget starts to help.
 
 ## Can a tree handle fog and simultaneous moves?
 
