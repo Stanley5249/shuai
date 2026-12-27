@@ -74,23 +74,6 @@ impl<'a> Belief<'a> {
         })
     }
 
-    /// Returns the chance that the opponent's general is on a tile.
-    #[must_use]
-    pub fn home_chance(&self, tile: usize) -> f32 {
-        if let Some(home) = self.observer.enemy_home() {
-            return f32::from(u8::from(home == tile));
-        }
-        let total = self.homes.last().map_or(1.0, |home| home.1);
-        let mut before = 0.0;
-        for &(home, sum) in &self.homes {
-            if home == tile {
-                return (sum - before) / total;
-            }
-            before = sum;
-        }
-        0.0
-    }
-
     /// Draws a complete position, and what the opponent knows in it.
     ///
     /// # Panics

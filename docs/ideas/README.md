@@ -4,7 +4,7 @@ Start with a question. Each page explains the idea, what could go wrong and a te
 
 ## Where to start
 
-Can Shuai use more of a 500 ms tick to play better? Hold the network fixed. [Parallel rollouts](../experiments/2026-12-27-search-controls.md) beat the same policy on fresh development maps. Compare them with a [shallow tree](search.md#how-should-we-divide-a-batch) at the same deadline. If the ranking fails, check [which worlds were sampled](belief.md#how-many-possible-boards-do-we-need) and [which moves lost their value](representation.md#where-does-the-difference-between-actions-disappear) before training a larger model.
+Can better inputs make search worth more? [One batch of rollouts](../experiments/2026-12-27-search-budget.md) beats the policy alone, but a larger budget adds nothing with the present critic and belief. Improve one of them and repeat the budget test on fixed positions. Check [which worlds were sampled](belief.md#how-many-possible-boards-do-we-need) and [which moves lost their value](representation.md#where-does-the-difference-between-actions-disappear) before training a larger model.
 
 | Topic | Questions to explore |
 | --- | --- |
