@@ -9,21 +9,7 @@ use shuai_sim::ladder;
 use shuai_sim::prelude::{Replay, random_map};
 
 use super::{FIRST_SEED, MAX_TURNS};
-use crate::runs::{self, Outcome};
-
-fn interval(pair_wins: &[u32]) -> (u32, u32) {
-    let mut rng = fastrand::Rng::with_seed(0);
-    let count = u32::try_from(pair_wins.len()).expect("pair count fits the seed range");
-    let mut totals: Vec<u32> = (0..10_000)
-        .map(|_| {
-            (0..pair_wins.len())
-                .map(|_| pair_wins[rng.u32(..count) as usize])
-                .sum()
-        })
-        .collect();
-    totals.sort_unstable();
-    (totals[249], totals[9749])
-}
+use crate::runs::{self, Outcome, print_paired_summary};
 
 pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
     let (info, mut games, finish) = runs::read(folder)?;
@@ -61,7 +47,8 @@ pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
         println!("Generated maps (development only)");
         None
     };
-    let mut pair_wins = vec![0; pairs];
+    let mut pair_wins = vec![0_u32; pairs];
+    let mut pair_losses = vec![0_u32; pairs];
     for (i, record) in games.into_iter().enumerate() {
         let id = record.replay.ok_or("missing replay")?;
         let turns = record.turns.ok_or("missing turns")?;
@@ -102,6 +89,7 @@ pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
                     Outcome::Win
                 } else {
                     losses += 1;
+                    pair_losses[i / 2] += 1;
                     Outcome::Loss
                 }
             }
@@ -118,21 +106,6 @@ pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
         100.0 * f64::from(wins) / games,
         100.0 * f64::from(wins + draws) / games
     );
-    if pairs >= 100 {
-        let (lo, hi) = interval(&pair_wins);
-        println!(
-            "Paired bootstrap 95% win interval: {:.1}% to {:.1}%",
-            100.0 * f64::from(lo) / games,
-            100.0 * f64::from(hi) / games
-        );
-    }
+    print_paired_summary(&pair_wins, &pair_losses, games);
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn bootstrap_keeps_both_seats_together() {
-        assert_eq!(super::interval(&[1; 100]), (100, 100));
-    }
 }

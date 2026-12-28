@@ -58,6 +58,9 @@ pub struct Schedule {
     pub games: Option<u64>,
     /// The SHA-256 of the frozen pool of maps.
     pub pool: Option<String>,
+    /// Terrain generator name when generated maps are used (`ladder` or `spanning-tree`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<String>,
 }
 
 /// One line of `games.jsonl`.
@@ -218,4 +221,90 @@ pub fn read(folder: &Path) -> Result<(Info, Vec<Game>, Finish)> {
     let finish = read("finish.json").wrap_err("the run did not finish")?;
     let finish = serde_json::from_str(&finish).into_diagnostic()?;
     Ok((info, games.into_diagnostic()?, finish))
+}
+
+/// Paired bootstrap 95% confidence interval on total wins across paired maps (`pair_wins[i]` in `0..=2`).
+#[must_use]
+pub fn paired_bootstrap_ci(pair_wins: &[u32]) -> (u32, u32) {
+    if pair_wins.is_empty() {
+        return (0, 0);
+    }
+    let mut rng = fastrand::Rng::with_seed(0);
+    let count = u32::try_from(pair_wins.len()).expect("pair count fits the seed range");
+    let mut totals: Vec<u32> = (0..10_000)
+        .map(|_| {
+            (0..pair_wins.len())
+                .map(|_| pair_wins[rng.u32(..count) as usize])
+                .sum()
+        })
+        .collect();
+    totals.sort_unstable();
+    (totals[249], totals[9749])
+}
+
+/// Exact two-sided binomial sign-test p-value on decisive asymmetric pairs (`wins_2_0` vs `losses_0_2`).
+#[must_use]
+#[expect(clippy::cast_precision_loss, reason = "pair counts fit f64 exactly")]
+pub fn exact_sign_test_p(wins_2_0: u32, losses_0_2: u32) -> f64 {
+    let n = usize::try_from(wins_2_0 + losses_0_2).unwrap_or(0);
+    if n == 0 {
+        return 1.0;
+    }
+    let k = usize::try_from(wins_2_0.min(losses_0_2)).unwrap_or(0);
+    let mut log_fact = vec![0.0_f64; n + 1];
+    for i in 1..=n {
+        log_fact[i] = log_fact[i - 1] + (i as f64).ln();
+    }
+    let n_ln2 = (n as f64) * std::f64::consts::LN_2;
+    let mut tail = 0.0_f64;
+    for i in 0..=k {
+        let log_p = log_fact[n] - log_fact[i] - log_fact[n - i] - n_ln2;
+        tail += log_p.exp();
+    }
+    (2.0 * tail).min(1.0)
+}
+
+/// Prints paired outcome breakdown, exact two-sided sign-test p-value, and 95% paired bootstrap CI.
+pub fn print_paired_summary(pair_wins: &[u32], pair_losses: &[u32], total_games: f64) {
+    let (mut swept_win, mut split, mut swept_loss) = (0_u32, 0_u32, 0_u32);
+    for (&w, &l) in pair_wins.iter().zip(pair_losses) {
+        match w.cmp(&l) {
+            std::cmp::Ordering::Greater => swept_win += 1,
+            std::cmp::Ordering::Less => swept_loss += 1,
+            std::cmp::Ordering::Equal => split += 1,
+        }
+    }
+    let p_value = exact_sign_test_p(swept_win, swept_loss);
+    println!(
+        "Paired outcomes: {swept_win} won-pair, {split} split/tied, {swept_loss} lost-pair (sign-test p={p_value:.4})"
+    );
+    if pair_wins.len() >= 8 {
+        let (lo, hi) = paired_bootstrap_ci(pair_wins);
+        println!(
+            "Paired bootstrap 95% win interval: {:.1}% to {:.1}%",
+            100.0 * f64::from(lo) / total_games,
+            100.0 * f64::from(hi) / total_games
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paired_bootstrap_keeps_both_seats_together() {
+        assert_eq!(paired_bootstrap_ci(&[1; 100]), (100, 100));
+        assert_eq!(paired_bootstrap_ci(&[2; 10]), (20, 20));
+    }
+
+    #[test]
+    fn exact_sign_test_matches_known_binomial_p_values() {
+        assert!((exact_sign_test_p(0, 0) - 1.0).abs() < 1e-12);
+        assert!((exact_sign_test_p(5, 5) - 1.0).abs() < 1e-12);
+        // 10-0 -> 2 * 2^-10 = 2 / 1024
+        assert!((exact_sign_test_p(10, 0) - (2.0 / 1024.0)).abs() < 1e-12);
+        // Symmetry
+        assert!((exact_sign_test_p(9, 1) - exact_sign_test_p(1, 9)).abs() < 1e-12);
+    }
 }

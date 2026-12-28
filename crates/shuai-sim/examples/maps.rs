@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
-use shuai_sim::ladder::{Map, Sample};
+use shuai_sim::ladder::{Map, Sample, canonical_board_key};
 use shuai_sim::prelude::{Replay, ReplayError};
 
 #[derive(Deserialize)]
@@ -38,7 +38,7 @@ fn pool(cache: &Path, training: &Path, prior: &[String]) -> Result<Vec<Map>, Box
             match Replay::decode_setup(&fs::read(path)?) {
                 Ok((id, setup)) => {
                     ids.insert(id);
-                    excluded.insert(setup.to_string());
+                    excluded.insert(canonical_board_key(&setup));
                 }
                 Err(ReplayError::Version(v)) if v < 15 => id_only += 1,
                 Err(ReplayError::Unsupported(_)) => id_only += 1,
@@ -55,7 +55,8 @@ fn pool(cache: &Path, training: &Path, prior: &[String]) -> Result<Vec<Map>, Box
             serde_json::from_slice(&fs::read(Path::new(folder).join("sample.json"))?)?;
         for map in sample.maps {
             ids.insert(map.id);
-            excluded.insert(map.text);
+            let setup: shuai_sim::prelude::Setup = map.text.parse()?;
+            excluded.insert(canonical_board_key(&setup));
         }
     }
     let entries: Vec<Entry> = serde_json::from_slice(&fs::read(cache.join("index.json"))?)?;
@@ -75,13 +76,14 @@ fn pool(cache: &Path, training: &Path, prior: &[String]) -> Result<Vec<Map>, Box
             return Err(format!("unexpected 1v1 replay {id}").into());
         }
         let text = setup.to_string();
-        if !excluded.contains(&text) {
-            maps.entry(text).or_insert((id, started));
+        let canonical = canonical_board_key(&setup);
+        if !excluded.contains(&canonical) {
+            maps.entry(canonical).or_insert((id, started, text));
         }
     }
     Ok(maps
-        .into_iter()
-        .map(|(text, (id, started))| Map { id, started, text })
+        .into_values()
+        .map(|(id, started, text)| Map { id, started, text })
         .collect())
 }
 

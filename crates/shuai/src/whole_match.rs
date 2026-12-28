@@ -476,9 +476,6 @@ mod tests {
 
     #[tokio::test]
     async fn preserves_attack_index_across_null_updates_drains_stale_and_classifies_outcomes() {
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let (watched_tx, mut watched_rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
         struct ScriptedBot {
             entered: Option<tokio::sync::oneshot::Sender<()>>,
             release: std::sync::mpsc::Receiver<()>,
@@ -502,6 +499,10 @@ mod tests {
                 let _ = self.watched.send(view.turn);
             }
         }
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (watched_tx, mut watched_rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
 
         let mut server = FakeServer::start().await;
         let (_client, tx, mut rx) = server.connect();

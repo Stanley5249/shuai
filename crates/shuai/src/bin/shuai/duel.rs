@@ -172,6 +172,7 @@ pub async fn run(args: Args) -> Result<()> {
             seed: Some(args.seed.into()),
             games: Some(2 * u64::from(args.pairs)),
             pool: sample.as_ref().map(|sample: &Sample| sample.sha256.clone()),
+            terrain: sample.is_none().then(|| "ladder".to_owned()),
         },
     )?;
     if let (Some(pool), Some(sample)) = (pool, &sample) {

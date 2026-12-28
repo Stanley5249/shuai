@@ -1,21 +1,41 @@
 //! Paired games between two bots at full speed, without a server.
 
 use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+use clap::ValueEnum;
 use miette::{IntoDiagnostic, Result, miette};
-use shuai_sim::prelude::{Attack, Bot, Game, Replay, Terrain, View, random_map};
+use shuai_sim::ladder::{self, Sample};
+use shuai_sim::prelude::{
+    Attack, Bot, Game, Replay, Setup, Terrain, View, random_map, spanning_tree_map,
+};
 
 use crate::DEFAULT_PORT;
 use crate::bot::Player;
 use crate::device::{ComputeArgs, Device};
-use crate::runs::{self, Kind, Metric, Run, Schedule};
+use crate::runs::{self, Kind, Metric, Run, Schedule, print_paired_summary};
 use crate::spec::{Policy, Spec};
 
 const MAX_TURNS: u32 = 2000;
 /// How many lost or drawn games to keep for the page.
 const LISTED: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TerrainKind {
+    Ladder,
+    SpanningTree,
+}
+
+impl TerrainKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Ladder => "ladder",
+            Self::SpanningTree => "spanning-tree",
+        }
+    }
+}
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -29,6 +49,12 @@ pub struct Args {
     /// The seed of the first map.
     #[arg(long, default_value_t = 0)]
     seed: u64,
+    /// Optional JSON pool of real replay maps (e.g. `dev_maps.json`). Fails if fewer pairs than requested.
+    #[arg(long)]
+    pool: Option<PathBuf>,
+    /// Map generator when `--pool` is omitted (`ladder` or `spanning-tree`).
+    #[arg(long, value_enum, default_value_t = TerrainKind::Ladder)]
+    terrain: TerrainKind,
     #[command(flatten)]
     compute: ComputeArgs,
     /// How many games to play at the same time.
@@ -60,7 +86,48 @@ struct Side {
     decisions: Vec<f64>,
 }
 
+enum MapSource {
+    Pool(Vec<Setup>),
+    Generated(TerrainKind),
+}
+
+impl MapSource {
+    fn setup(&self, first_seed: u64, pair: u64) -> Setup {
+        match self {
+            Self::Pool(maps) => maps[usize::try_from(pair).expect("pair index fits usize")].clone(),
+            Self::Generated(TerrainKind::Ladder) => random_map(&[1, 2], first_seed + pair),
+            Self::Generated(TerrainKind::SpanningTree) => {
+                spanning_tree_map(&[1, 2], first_seed + pair)
+            }
+        }
+    }
+}
+
 pub fn run(args: &Args) -> Result<()> {
+    if args.games == 0 {
+        return Err(miette!("--games must be at least 1"));
+    }
+    let (source, pool_sample) = if let Some(pool_path) = &args.pool {
+        if !args.games.is_multiple_of(2) {
+            return Err(miette!(
+                "--pool requires an even number of --games for paired seats"
+            ));
+        }
+        let pairs = usize::try_from(args.games / 2).into_diagnostic()?;
+        let seed =
+            u32::try_from(args.seed).map_err(|_| miette!("--seed must fit u32 with --pool"))?;
+        let bytes = fs::read(pool_path).into_diagnostic()?;
+        let sample: Sample = ladder::sample(&bytes, seed, pairs)
+            .map_err(|error| miette!("cannot sample pool {}: {error}", pool_path.display()))?;
+        let setups: Vec<Setup> = sample
+            .maps
+            .iter()
+            .map(|m| m.text.parse::<Setup>().into_diagnostic())
+            .collect::<Result<_>>()?;
+        (MapSource::Pool(setups), Some(sample))
+    } else {
+        (MapSource::Generated(args.terrain), None)
+    };
     let mut specs = vec![args.first.clone()];
     specs.extend(args.opponents.iter().cloned());
     let searches = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
@@ -87,13 +154,19 @@ pub fn run(args: &Args) -> Result<()> {
             device: Some(compute.device.name().to_owned()),
             seed: Some(args.seed),
             games: Some(args.games),
-            pool: None,
+            pool: pool_sample.as_ref().map(|sample| sample.sha256.clone()),
+            terrain: pool_sample
+                .is_none()
+                .then(|| args.terrain.name().to_owned()),
         },
     )?;
+    if let Some(sample) = &pool_sample {
+        run.write("sample.json", sample)?;
+    }
     for opponent in 1..specs.len() {
         let contenders = [&players[0], &players[opponent]];
         let clock = Instant::now();
-        let mut outcomes = compete(args, contenders, threads)?;
+        let mut outcomes = compete(args, &source, contenders, threads)?;
         let seconds = clock.elapsed().as_secs_f64();
         outcomes.sort_unstable_by_key(|outcome| outcome.number);
         report(&run, args, contenders, &mut outcomes)?;
@@ -106,13 +179,18 @@ pub fn run(args: &Args) -> Result<()> {
 }
 
 /// Plays every game against one opponent.
-fn compete(args: &Args, contenders: [&Player; 2], threads: usize) -> Result<Vec<Outcome>> {
+fn compete(
+    args: &Args,
+    source: &MapSource,
+    contenders: [&Player; 2],
+    threads: usize,
+) -> Result<Vec<Outcome>> {
     let next = AtomicU64::new(0);
     std::thread::scope(|scope| {
         let play_some = || {
             std::iter::from_fn(|| {
                 let number = next.fetch_add(1, Ordering::Relaxed);
-                (number < args.games).then(|| play(contenders, args.seed, number))
+                (number < args.games).then(|| play(contenders, source, args.seed, number))
             })
             .collect::<Result<Vec<_>>>()
         };
@@ -180,6 +258,22 @@ fn report(
     }
     let [wins, losses, draws] = counts;
     println!("{first} {wins} - {losses} {second}, {draws} draws");
+    let pairs = outcomes.len() / 2;
+    if pairs > 0 {
+        let (mut pair_wins, mut pair_losses) = (vec![0_u32; pairs], vec![0_u32; pairs]);
+        for game in outcomes.iter().take(2 * pairs) {
+            let idx = usize::try_from(game.number / 2).unwrap_or(0);
+            if idx < pairs {
+                match game.winner {
+                    Some(0) => pair_wins[idx] += 1,
+                    Some(_) => pair_losses[idx] += 1,
+                    None => {}
+                }
+            }
+        }
+        let total_paired = f64::from(u32::try_from(2 * pairs).unwrap_or(1));
+        print_paired_summary(&pair_wins, &pair_losses, total_paired);
+    }
     for (index, (contender, opponent)) in [(&first, &second), (&second, &first)]
         .into_iter()
         .enumerate()
@@ -200,14 +294,19 @@ fn report(
     Ok(())
 }
 
-fn play(players: [&Player; 2], first_seed: u64, number: u64) -> Result<Outcome> {
+fn play(
+    players: [&Player; 2],
+    source: &MapSource,
+    first_seed: u64,
+    number: u64,
+) -> Result<Outcome> {
     // Both seats of a map belong to one pair.
     let order = if number.is_multiple_of(2) {
         [0, 1]
     } else {
         [1, 0]
     };
-    let setup = random_map(&[1, 2], first_seed + number / 2);
+    let setup = source.setup(first_seed, number / 2);
     let mut game = Game::new(&setup).into_diagnostic()?;
     let mut bots = Vec::new();
     for index in order {
