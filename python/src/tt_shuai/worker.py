@@ -312,7 +312,7 @@ class _Waiter:
                     continue
                 ttnn.event_synchronize(event)
                 _reply(answer())
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001 - the main thread raises it again
             self.error = exc
             # Unblock any caller waiting on drain() so the worker exits cleanly instead of hanging.
             while True:
@@ -320,7 +320,11 @@ class _Waiter:
                     pending = self.items.get_nowait()
                 except queue.Empty:
                     break
-                if pending is not None and pending[0] is None and isinstance(pending[1], threading.Event):
+                if (
+                    pending is not None
+                    and pending[0] is None
+                    and isinstance(pending[1], threading.Event)
+                ):
                     pending[1].set()
 
     def _check_error(self) -> None:
@@ -631,7 +635,10 @@ def main() -> None:
             if not stripped:
                 continue
             cmd_head = stripped.split(maxsplit=1)
-            if cmd_head[0] in {"save_checkpoint", "load_checkpoint"} and len(cmd_head) == 2:
+            if (
+                cmd_head[0] in {"save_checkpoint", "load_checkpoint"}
+                and len(cmd_head) == 2
+            ):
                 _reply(state.dispatch(cmd_head))
                 continue
             parts = stripped.split()

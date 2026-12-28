@@ -306,7 +306,14 @@ mod tests {
             assert_eq!(spec.to_string().parse(), Ok(spec.clone()));
             assert!(username.is_empty() || spec.username() == username, "{text}");
         }
-        for text in ["", "raw:", "raw[watch=1", "hybrid[sims=1]:v1", "search:v1", "planed:v1"] {
+        for text in [
+            "",
+            "raw:",
+            "raw[watch=1",
+            "hybrid[sims=1]:v1",
+            "search:v1",
+            "planed:v1",
+        ] {
             text.parse::<Spec>().unwrap_err();
         }
         let unknown: Spec = "standard[sims=1]:v1".parse().unwrap();

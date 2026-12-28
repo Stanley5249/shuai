@@ -39,12 +39,7 @@ impl<F: FnMut(u32, Value) + Send> Remote<F> {
     }
 
     /// Sends a view. The server only decides if this player `moves`.
-    fn ask(
-        &mut self,
-        view: &View,
-        moves: bool,
-        played: Option<Attack>,
-    ) -> std::io::Result<Answer> {
+    fn ask(&mut self, view: &View, moves: bool, played: Option<Attack>) -> std::io::Result<Answer> {
         let mut line = serde_json::to_string(&(moves, view, played))?;
         line.push('\n');
         self.server.get_mut().write_all(line.as_bytes())?;

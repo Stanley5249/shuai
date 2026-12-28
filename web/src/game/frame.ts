@@ -53,7 +53,8 @@ export function advance(previous: Frame | undefined, update: GameUpdate): Frame 
   const size = width * height;
   return {
     turn: update.turn,
-    attackIndex: typeof update.attackIndex === "number" ? update.attackIndex : (previous?.attackIndex ?? 0),
+    attackIndex:
+      typeof update.attackIndex === "number" ? update.attackIndex : (previous?.attackIndex ?? 0),
     width,
     height,
     armies: map.slice(2, 2 + size),

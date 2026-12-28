@@ -122,7 +122,16 @@ function drawArrow(
   if (board.width <= 0) return;
   const dr = Math.floor(end / board.width) - Math.floor(start / board.width);
   const dc = (end % board.width) - (start % board.width);
-  const dir = dr === 0 && dc === 1 ? 0 : dr === 1 && dc === 0 ? 1 : dr === 0 && dc === -1 ? 2 : dr === -1 && dc === 0 ? 3 : -1;
+  const dir =
+    dr === 0 && dc === 1
+      ? 0
+      : dr === 1 && dc === 0
+        ? 1
+        : dr === 0 && dc === -1
+          ? 2
+          : dr === -1 && dc === 0
+            ? 3
+            : -1;
   const arrow = ARROWS[dir];
   if (!arrow) return;
   context.translate(arrow.x * 32, arrow.y * 32);

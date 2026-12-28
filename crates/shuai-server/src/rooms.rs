@@ -362,7 +362,12 @@ mod tests {
         };
         let task = tokio::spawn(run(config, messages.clone(), inbox));
         // Send events for an unregistered client ID before Joined; must not panic.
-        for name in ["get_username", "set_username", "join_private", "watch_private"] {
+        for name in [
+            "get_username",
+            "set_username",
+            "join_private",
+            "watch_private",
+        ] {
             messages
                 .send(Message::Event(
                     99,

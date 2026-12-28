@@ -184,10 +184,7 @@ impl Card {
         let outputs = batch * BOARD_INPUTS * size_of::<f32>();
         let size = outputs + batch * BOARD_OUTPUTS * size_of::<f32>();
         let seq = SHM_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let file = PathBuf::from(format!(
-            "/dev/shm/shuai-infer-{}-{seq}",
-            std::process::id()
-        ));
+        let file = PathBuf::from(format!("/dev/shm/shuai-infer-{}-{seq}", std::process::id()));
         let memory = share(&file, size)?;
         let spawn = python().and_then(|mut command| {
             command

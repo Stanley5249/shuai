@@ -274,10 +274,7 @@ pub fn build_distance_game(
             let candidates: Vec<usize> = open
                 .iter()
                 .copied()
-                .filter(|&b| {
-                    b != a
-                        && dists[b].is_some_and(|d| d >= min_dist && d <= max_dist)
-                })
+                .filter(|&b| b != a && dists[b].is_some_and(|d| d >= min_dist && d <= max_dist))
                 .collect();
             if !candidates.is_empty() {
                 let b = candidates[rng.usize(..candidates.len())];
@@ -314,7 +311,8 @@ mod tests {
         let mut rng = Rng::with_seed(99);
         for &progress in &[0.0, 0.25, 0.45, 0.65, 0.9] {
             let (min_d, max_d, _) = distance_stage(progress);
-            let (setup, _, game, homes, _, reported_min) = build_distance_game(None, progress, &mut rng);
+            let (setup, _, game, homes, _, reported_min) =
+                build_distance_game(None, progress, &mut rng);
             assert_eq!(reported_min, min_d);
             assert_eq!(game.player_count(), 2);
             let mut blocked = vec![false; setup.grid.size()];

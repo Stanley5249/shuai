@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import math
 from types import SimpleNamespace
+
 import pytest
 
 from tt_shuai import diagnostics, worker
+
+# `FakeScalar.float` hides the type of that name inside the class.
+Number = float
 
 
 def test_waiter_propagates_background_errors_instead_of_hanging(
@@ -30,33 +34,46 @@ def test_diagnostics_clamps_negative_fp_noise_and_frees_scalars(
     freed: list[object] = []
 
     class FakeScalar:
-        def __init__(self, value: float) -> None:
+        def __init__(self, value: Number) -> None:
             self._value = value
 
         def float(self) -> FakeScalar:
             return self
 
-        def item(self) -> float:
+        def item(self) -> Number:
             return self._value
-
-    monkeypatch.setattr(diagnostics, "first", lambda tensor: tensor)
-    monkeypatch.setattr(diagnostics, "free", lambda *tensors: freed.extend(tensors))
 
     class FakeSlice:
         def __getitem__(self, _idx: object) -> FakeSlice:
             return self
 
-    monkeypatch.setattr(
-        diagnostics.ttnn, "multiply", lambda a, b, dtype=None: FakeScalar(-1e-9)
-    )
-    monkeypatch.setattr(
-        diagnostics.ttnn, "sum", lambda x, compute_kernel_config=None: x
-    )
-    monkeypatch.setattr(diagnostics.ttnn, "max", lambda x: FakeScalar(0.5))
-    monkeypatch.setattr(diagnostics.ttnn, "abs", lambda x: x)
-    monkeypatch.setattr(diagnostics.ttnn, "eq", lambda x, v: FakeScalar(0.0))
-    monkeypatch.setattr(diagnostics.ttnn, "typecast", lambda x, dtype: x)
-    monkeypatch.setattr(diagnostics.ttnn, "subtract", lambda a, b: FakeScalar(-1e-9))
+    def noise(*_args: object, **_options: object) -> FakeScalar:
+        return FakeScalar(-1e-9)
+
+    def same(tensor: object, *_args: object, **_options: object) -> object:
+        return tensor
+
+    def free(*tensors: object) -> None:
+        freed.extend(tensors)
+
+    def largest(_tensor: object) -> FakeScalar:
+        return FakeScalar(0.5)
+
+    def equal(*_args: object) -> FakeScalar:
+        return FakeScalar(0.0)
+
+    monkeypatch.setattr(diagnostics, "first", same)
+    monkeypatch.setattr(diagnostics, "free", free)
+    for name, fake in {
+        "multiply": noise,
+        "subtract": noise,
+        "sum": same,
+        "abs": same,
+        "typecast": same,
+        "max": largest,
+        "eq": equal,
+    }.items():
+        monkeypatch.setattr(diagnostics.ttnn, name, fake)
 
     entry = SimpleNamespace(
         name="w0",

@@ -1,5 +1,7 @@
 """CPU and Wormhole N300d correctness tests for GeoViT (`spatial=True`) and wide `Stream`."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
@@ -37,7 +39,7 @@ def test_geovit_cpu_shift_equivariance():
     assert torch.allclose(y1[0, t1], y2[0, t2], atol=1e-5)
 
 
-def test_safetensors_rejects_unknown_obs_and_preserves_spatial(tmp_path):
+def test_safetensors_rejects_unknown_obs_and_preserves_spatial(tmp_path: Path):
     """Safetensors metadata rejects unknown observation schemas and round-trips `spatial`."""
     shape = Shape(width=64, layers=2, heads=2, hidden=192, spatial=True)
     weights = random_weights(shape, seed=3)
@@ -61,7 +63,9 @@ def test_safetensors_rejects_unknown_obs_and_preserves_spatial(tmp_path):
         (256, 8, 768),  # DRAM path
     ],
 )
-def test_geovit_device_forward_backward_matches_cpu_reference(width, heads, hidden):
+def test_geovit_device_forward_backward_matches_cpu_reference(
+    width: int, heads: int, hidden: int
+):
     """Verifies GeoViT forward + backward (both L1-sharded and DRAM) on N300d against FP32 autograd."""
     shape = Shape(width=width, layers=2, heads=heads, hidden=hidden, spatial=True)
     weights = random_weights(shape, seed=19)
