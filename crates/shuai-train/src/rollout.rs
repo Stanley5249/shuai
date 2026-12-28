@@ -429,6 +429,14 @@ pub fn serve(
     searcher.serve(&waiting)
 }
 
+fn parse_serve_request(line: &str) -> Result<(bool, View, Option<Attack>), serde_json::Error> {
+    if let Ok(triple) = serde_json::from_str::<(bool, View, Option<Attack>)>(line) {
+        return Ok(triple);
+    }
+    let (moves, view) = serde_json::from_str::<(bool, View)>(line)?;
+    Ok((moves, view, None))
+}
+
 fn talk(
     player: TcpStream,
     client: Client,
@@ -441,7 +449,7 @@ fn talk(
     let Some(first) = lines.next() else {
         return Ok(());
     };
-    let (mut moves, mut view): (bool, View) = serde_json::from_str(&first?)?;
+    let (mut moves, mut view, mut executed) = parse_serve_request(&first?)?;
     let mut bot =
         Rollout::new(client, &view, settings, schema).ok_or("the card cannot take this game")?;
     let mut slowest = Duration::ZERO;
@@ -451,13 +459,13 @@ fn talk(
         if moves {
             answer = json!({"attack": bot.decide(&view), "insight": bot.take_insight()});
         } else {
-            bot.watch(&view, None);
+            bot.watch(&view, executed);
         }
         writeln!(writer, "{answer}")?;
         slowest = slowest.max(clock.elapsed());
         tracing::debug!(report = ?bot.report(), elapsed = ?clock.elapsed(), ?slowest, "answered");
         let Some(line) = lines.next() else { break };
-        (moves, view) = serde_json::from_str(&line?)?;
+        (moves, view, executed) = parse_serve_request(&line?)?;
     }
     println!(
         "{}",

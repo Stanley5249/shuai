@@ -72,7 +72,7 @@ impl Session {
         // connection loss ends the session instead of reconnecting.
         let is_official = endpoint
             .host_str()
-            .is_some_and(|host| host.ends_with("generals.io"));
+            .is_some_and(|host| host == "generals.io" || host.ends_with(".generals.io"));
         let site = if is_official {
             "https://generals.io".to_owned()
         } else {

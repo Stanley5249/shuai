@@ -100,8 +100,24 @@ impl Contents {
     /// Adds what `other` knows. No ID is lost, and the settings already here stay.
     ///
     /// # Errors
-    /// Returns an error if both know a different ID for one name.
+    /// Returns an error if an account is malformed, if both know a different ID for one name,
+    /// or if two names share an ID.
     pub fn merge(mut self, other: Self) -> Result<Self> {
+        for account in self.accounts.iter().chain(&other.accounts) {
+            if account.username.trim().is_empty() {
+                return Err(miette!("account username cannot be empty"));
+            }
+            if account.user_id.is_some() && account.pending_user_id.is_some() {
+                let name = &account.username;
+                return Err(miette!(
+                    "{name:?} cannot have both a registered and pending ID"
+                ));
+            }
+            if account.any_id().is_some_and(|id| id.trim().is_empty()) {
+                let name = &account.username;
+                return Err(miette!("{name:?} has an empty user ID"));
+            }
+        }
         for new in other.accounts {
             let Some(known) = (self.accounts.iter_mut()).find(|old| old.username == new.username)
             else {
@@ -116,6 +132,15 @@ impl Contents {
                 // Registered here, or nothing new.
                 _ if known.user_id.is_some() || new.any_id().is_none() => {}
                 _ => *known = new,
+            }
+        }
+        let mut seen_ids = std::collections::HashSet::new();
+        for account in &self.accounts {
+            if let Some(id) = account.any_id()
+                && !seen_ids.insert(id.as_str())
+            {
+                let name = &account.username;
+                return Err(miette!("{name:?} shares a user ID with another account"));
             }
         }
         for (setting, value) in other.settings {
@@ -187,5 +212,23 @@ mod tests {
         assert!(!format!("{error:?}").contains("a-secret"));
         let debug = format!("{:?}", account("a", Some("a-secret"), Some("a-secret")));
         assert!(!debug.contains("a-secret"));
+    }
+
+    #[test]
+    fn a_merge_rejects_malformed_or_shared_accounts_without_printing_ids() {
+        account(" ", None, None)
+            .merge(Contents::default())
+            .unwrap_err();
+        let both = account("a", Some("secret-1"), Some("secret-2"))
+            .merge(Contents::default())
+            .unwrap_err();
+        assert!(!format!("{both:?}").contains("secret-"));
+        account("a", Some(""), None)
+            .merge(Contents::default())
+            .unwrap_err();
+        let dup = account("a", Some("shared-secret"), None)
+            .merge(account("b", Some("shared-secret"), None))
+            .unwrap_err();
+        assert!(!format!("{dup:?}").contains("shared-secret"));
     }
 }

@@ -156,8 +156,11 @@ impl Store {
     /// Saves a name that can be registered later.
     ///
     /// # Errors
-    /// Returns an error if the name is already there.
+    /// Returns an error if the name is empty or already there.
     pub async fn add_account(&self, username: &str) -> Result<()> {
+        if username.trim().is_empty() {
+            return Err(miette!("account username cannot be empty"));
+        }
         let changed = (self.change(
             "INSERT INTO accounts (username) VALUES (?1) ON CONFLICT DO NOTHING",
             [username],

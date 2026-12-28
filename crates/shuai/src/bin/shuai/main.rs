@@ -175,6 +175,7 @@ async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
     if let (Some(setting), Some(value)) = (setting, value) {
         if setting == Setting::Bot {
             let bot: Spec = value.parse().map_err(|error| miette!("{error}"))?;
+            bot.validate_options()?;
             runs::inputs(&[bot], Device::Cpu)?;
         }
         if setting == Setting::Device {

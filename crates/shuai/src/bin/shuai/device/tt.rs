@@ -23,6 +23,10 @@ const BOARD_OUTPUTS: usize = TOKENS * OUTPUTS;
 const SLOTS: usize = 2;
 /// How long the first request of a batch waits for others.
 const LINGER: Duration = Duration::from_micros(150);
+/// How long Drop waits for a clean worker exit before sending SIGKILL.
+const DROP_GRACE: Duration = Duration::from_secs(5);
+
+static SHM_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Loads networks on the card.
 pub fn open(models: &[(PathBuf, Arc<Network>)], games: usize) -> Result<Vec<Arc<dyn Evaluator>>> {
@@ -179,17 +183,30 @@ impl Card {
     fn start(models: &[&Path], batch: usize) -> Result<Self> {
         let outputs = batch * BOARD_INPUTS * size_of::<f32>();
         let size = outputs + batch * BOARD_OUTPUTS * size_of::<f32>();
-        let file = PathBuf::from(format!("/dev/shm/shuai-infer-{}", std::process::id()));
+        let seq = SHM_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let file = PathBuf::from(format!(
+            "/dev/shm/shuai-infer-{}-{seq}",
+            std::process::id()
+        ));
         let memory = share(&file, size)?;
-        let mut child = python()?
-            .args(["-m", "tt_shuai.infer"])
-            .arg(&file)
-            .arg(batch.to_string())
-            .arg(models[0])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .into_diagnostic()?;
+        let spawn = python().and_then(|mut command| {
+            command
+                .args(["-m", "tt_shuai.infer"])
+                .arg(&file)
+                .arg(batch.to_string())
+                .arg(models[0])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .into_diagnostic()
+        });
+        let mut child = match spawn {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = std::fs::remove_file(&file);
+                return Err(error);
+            }
+        };
         let mut card = Self {
             commands: child.stdin.take(),
             replies: BufReader::new(child.stdout.take().expect("the output is piped")),
@@ -243,9 +260,21 @@ impl Worker for Card {
 
 impl Drop for Card {
     fn drop(&mut self) {
-        // The worker releases the card when its input ends.
+        // The worker releases the card when its input ends; bound the wait so a wedged
+        // device process cannot hang shutdown indefinitely.
         self.commands = None;
-        let _ = self.child.wait();
+        let deadline = Instant::now() + DROP_GRACE;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) if Instant::now() >= deadline => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
         let _ = std::fs::remove_file(&self.file);
     }
 }

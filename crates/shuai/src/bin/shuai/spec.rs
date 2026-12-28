@@ -82,7 +82,11 @@ impl FromStr for Spec {
                 return spec(policy, options, source);
             }
         }
-        if text.contains('[') {
+        if text.contains('[')
+            || text
+                .split_once(':')
+                .is_some_and(|(prefix, _)| prefix.len() > 1 && !prefix.contains(['/', '\\']))
+        {
             let names = Policy::ALL.map(Policy::name).join(", ");
             return Err(format!("the policies are {names}"));
         }
@@ -149,6 +153,26 @@ impl Spec {
         (base.with(&self.options)).map_err(|error| miette!("cannot read `{self}`: {error}"))
     }
 
+    /// Validates the options for this policy.
+    pub fn validate_options(&self) -> Result<()> {
+        match self.policy {
+            Policy::Rollout => {
+                self.search(true)?;
+                Ok(())
+            }
+            Policy::Served => {
+                if !self.options.is_empty() {
+                    return Err(miette!("`served:` takes no options"));
+                }
+                Ok(())
+            }
+            Policy::Raw | Policy::Planned | Policy::Standard => {
+                self.style()?;
+                Ok(())
+            }
+        }
+    }
+
     /// Returns the style of the strategy, and how many views of the board to average.
     pub fn style(&self) -> Result<(Style, usize)> {
         let mut style = Style::default();
@@ -157,20 +181,62 @@ impl Spec {
             let (key, value) = (option.split_once('='))
                 .ok_or_else(|| miette!("`{option}` should be key=value"))?;
             let number = || -> Result<f32> {
-                let number = value.parse().into_diagnostic();
-                number.wrap_err_with(|| format!("`{option}` needs a number"))
+                let number: f32 = value
+                    .parse()
+                    .into_diagnostic()
+                    .wrap_err_with(|| format!("`{option}` needs a number"))?;
+                if !number.is_finite() || number < 0.0 {
+                    return Err(miette!("`{option}` must be a finite non-negative number"));
+                }
+                Ok(number)
+            };
+            let require_standard = || -> Result<()> {
+                if self.policy != Policy::Standard {
+                    return Err(miette!(
+                        "`{key}` only applies to the `standard` policy, not `{}`",
+                        self.policy.name()
+                    ));
+                }
+                Ok(())
             };
             match key {
-                "patience" => style.patience = number()?,
-                "caution" => style.caution = number()?,
-                "growth" => style.growth = number()?,
-                "reach" => style.reach = number()?,
-                "cities" => style.cities = number()?,
-                "strike" => style.strike = number()?,
-                "watch" => style.watch = number()?,
+                "patience" => {
+                    require_standard()?;
+                    style.patience = number()?;
+                }
+                "caution" => {
+                    require_standard()?;
+                    style.caution = number()?;
+                }
+                "growth" => {
+                    require_standard()?;
+                    style.growth = number()?;
+                }
+                "reach" => {
+                    require_standard()?;
+                    style.reach = number()?;
+                }
+                "cities" => {
+                    require_standard()?;
+                    style.cities = number()?;
+                }
+                "strike" => {
+                    require_standard()?;
+                    style.strike = number()?;
+                }
+                "watch" => {
+                    require_standard()?;
+                    style.watch = number()?;
+                }
                 "views" => {
-                    let number = value.parse().into_diagnostic();
-                    views = number.wrap_err("`views` needs a whole number")?;
+                    let number: usize = value
+                        .parse()
+                        .into_diagnostic()
+                        .wrap_err("`views` needs a whole number")?;
+                    if !(1..=8).contains(&number) {
+                        return Err(miette!("`views` must be between 1 and 8"));
+                    }
+                    views = number;
                 }
                 _ => {
                     return Err(miette!(
@@ -240,12 +306,33 @@ mod tests {
             assert_eq!(spec.to_string().parse(), Ok(spec.clone()));
             assert!(username.is_empty() || spec.username() == username, "{text}");
         }
-        for text in ["", "raw:", "raw[watch=1", "hybrid[sims=1]:v1"] {
+        for text in ["", "raw:", "raw[watch=1", "hybrid[sims=1]:v1", "search:v1", "planed:v1"] {
             text.parse::<Spec>().unwrap_err();
         }
         let unknown: Spec = "standard[sims=1]:v1".parse().unwrap();
         unknown.style().unwrap_err();
         let unknown: Spec = "rollout[watching=1]:v1".parse().unwrap();
         unknown.search(true).unwrap_err();
+        // Reject out-of-range views, negative/NaN floats, and strategy options on raw/planned.
+        for bad in [
+            "raw[views=0]:v1",
+            "raw[views=9]:v1",
+            "raw[patience=1]:v1",
+            "planned[caution=1]:v1",
+            "standard[patience=-1]:v1",
+            "standard[growth=NaN]:v1",
+        ] {
+            bad.parse::<Spec>().unwrap().validate_options().unwrap_err();
+        }
+        "raw[views=4]:v1"
+            .parse::<Spec>()
+            .unwrap()
+            .validate_options()
+            .unwrap();
+        "standard[patience=1.2,views=4]:v1"
+            .parse::<Spec>()
+            .unwrap()
+            .validate_options()
+            .unwrap();
     }
 }

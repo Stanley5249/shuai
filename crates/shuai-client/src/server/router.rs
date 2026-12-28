@@ -207,8 +207,30 @@ impl From<DynEvent> for GeneralsIoMessage {
 }
 
 fn wire_event_name(payload: &str) -> Option<String> {
-    let arguments: Vec<serde_json::Value> = serde_json::from_str(payload).ok()?;
-    Some(arguments.first()?.as_str()?.to_owned())
+    struct FirstString;
+
+    impl<'de> serde::de::Visitor<'de> for FirstString {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON array starting with an event name string")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let first: Option<String> = seq.next_element().ok().flatten();
+            // Drain remaining elements without building a Value DOM tree.
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(first)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(payload);
+    serde::Deserializer::deserialize_seq(&mut de, FirstString)
+        .ok()
+        .flatten()
 }
 
 /// Receives the next message from the connection.

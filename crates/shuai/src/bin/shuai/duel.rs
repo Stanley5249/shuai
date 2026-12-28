@@ -231,6 +231,8 @@ fn record(
     };
     match played {
         Ok(played) if played.attacks.contains(&0) => {
+            game.turns = Some(played.turns);
+            game.replay = Some(played.replay.clone());
             game.error = Some(format!("a player never moved in {}", played.replay));
         }
         Ok(played) => {
@@ -312,7 +314,7 @@ fn secret() -> String {
 struct Group(Child);
 
 impl Group {
-    async fn stop(&mut self) {
+    fn kill_group(&self) {
         #[cfg(unix)]
         if let Some(id) = self.0.id().and_then(|id| i32::try_from(id).ok()) {
             #[expect(unsafe_code, reason = "the standard library cannot stop a group")]
@@ -321,7 +323,17 @@ impl Group {
                 libc::kill(-id, libc::SIGKILL)
             };
         }
+    }
+
+    async fn stop(&mut self) {
+        self.kill_group();
         // It may have stopped by itself.
         let _ = self.0.kill().await;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill_group();
     }
 }

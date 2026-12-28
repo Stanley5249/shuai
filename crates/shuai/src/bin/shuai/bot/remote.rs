@@ -39,8 +39,13 @@ impl<F: FnMut(u32, Value) + Send> Remote<F> {
     }
 
     /// Sends a view. The server only decides if this player `moves`.
-    fn ask(&mut self, view: &View, moves: bool) -> std::io::Result<Answer> {
-        let mut line = serde_json::to_string(&(moves, view))?;
+    fn ask(
+        &mut self,
+        view: &View,
+        moves: bool,
+        played: Option<Attack>,
+    ) -> std::io::Result<Answer> {
+        let mut line = serde_json::to_string(&(moves, view, played))?;
         line.push('\n');
         self.server.get_mut().write_all(line.as_bytes())?;
         line.clear();
@@ -57,15 +62,15 @@ const GONE: &str = "the server of the rollout bot answers";
 
 impl<F: FnMut(u32, Value) + Send> Bot for Remote<F> {
     fn decide(&mut self, view: &View) -> Option<Attack> {
-        let answer = self.ask(view, true).expect(GONE);
+        let answer = self.ask(view, true, None).expect(GONE);
         if let Some(insight) = answer.insight {
             (self.report)(view.turn, insight);
         }
         answer.attack
     }
 
-    fn watch(&mut self, view: &View, _played: Option<Attack>) {
-        self.ask(view, false).expect(GONE);
+    fn watch(&mut self, view: &View, played: Option<Attack>) {
+        self.ask(view, false, played).expect(GONE);
     }
 }
 
