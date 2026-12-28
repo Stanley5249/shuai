@@ -10,6 +10,24 @@ A useful representation should tell apart moves that lead to different outcomes.
 
 Give each source four directed edges. Encode what sending all or half would leave at each end using only known defenders. Compare with asking the network to infer the result from adjacent tiles. Compare appending four directional features, embedding them first and keeping a separate vector per direction. A policy can score eight orders per tile plus one global pass. Mask illegal moves and test that a rotation also rotates the direction and the mask. A value head can pool across valid tiles and estimate a win probability.
 
+## Can we keep one state per tile?
+
+**Open.** A bridge one tile wide can decide a race. Two adjacent tiles can fall inside one patch or across a patch boundary. [GeoViT](../experiments/2026-12-29-geovit.md) shifts channels between 3x3 patches. Its results leave open whether the policy needs to exchange information directly between tiles.
+
+Start [#17](https://github.com/Stanley5249/shuai/issues/17) with frozen weights. Shift the same board and history by 1, 2 and 3 tiles on each axis within padding. Use only boards that fit all offsets. Undo each transform before comparing legal action probabilities, top moves and values. A smaller change at 3 tiles would implicate patch alignment. Repeat with rotations and reflections. Keep real boundaries fixed relative to the pieces. Cropping can remove a route and scaling changes travel time.
+
+Try a 24x24 grid with 64 channels per tile. Concatenate each tile with its four neighbors, apply a shared linear layer and nonlinearity, then add a residual. Repeat twice, run row attention followed by column attention, then repeat the local update twice more. Share the local weights across steps. Mask padding at every step. Keep all tiles through the action head. A fixed grid needs no edge list.
+
+Four local steps carry a message only four edges without attention. Check detours longer than four steps, dead ends and pairs that differ by one bridge. Measure arrival rate, excess moves over a shortest legal route and sensitivity to the bridge. Compare against the same inputs with a patch encoder and a deeper ViT at equal training time. Check the [N300d cost](../experiments/2026-12-29-geovit.md#what-would-one-state-per-tile-cost) before a long run.
+
+## Which inputs can we remove?
+
+**Open.** For [#22](https://github.com/Stanley5249/shuai/issues/22), keep the encoder fixed and vary one input group at a time. Preserve ownership, army counts, visibility, memory age and seat priority. Distinguish a known mountain, an unidentified obstacle in fog and a known neutral city. A city can be a destination even when a route through it costs too much.
+
+- Compare the current clock with ticks until the next recruitment and land growth. Keep elapsed time separate. Test captures just before and after turns divisible by 2 and 50, including both bonuses on one tile.
+- Remove the three distance channels first. The fog prior also uses distances, so test that dependency separately before claiming a speedup from removing BFS. Compare with a distance to the city via a reachable neighbor.
+- Keep public score history as the control. Compare positions with equal army and land but different city income, local concentrations or travel times to the front. Check recovery and close fights [from matched positions](strategy.md#when-should-shuai-stop-attacking). Add explicit growth or density features only if a repeatable error survives these controls.
+
 ## Does a translation change the decision?
 
 **Open.** A patch boundary can separate two neighbors. Shift a position and its history within padding, rotate or reflect it, then map predictions back. Measure policy disagreement, value drift and changes in the top general guesses. Break down ties by quadrant. A fixed neighbor order in pathfinding can also favor one side.

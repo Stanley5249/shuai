@@ -5,7 +5,7 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 | Question | Evidence |
 | --- | --- |
 | Can V4800 win from behind? | [Checkpoint results and limits of the city count](2026-12-29-v4800.md) |
-| Should GeoViT replace V4800? | [Paired games and a live order audit](2026-12-29-geovit.md) |
+| What would one state per tile cost? | [N300d timings and a compute estimate](2026-12-29-geovit.md#what-would-one-state-per-tile-cost) |
 | What lets Shuai learn from random weights, and which search change helps? | [Close starts, rewards, gates and eight views](2026-12-29-from-scratch.md) |
 | Should GeoViT r400 replace V4800? | [Live losses and paired games](2026-12-29-geovit.md) |
 | Can the network distinguish tied attacks by seat? | [Seat inputs, historical replay checks and swap outcomes](2026-12-28-readiness.md) |
