@@ -4,6 +4,8 @@ Start with a question. Each page explains the idea, what could go wrong and a te
 
 ## Where to start
 
+Read the [plan before a long training run](before-training.md) for the replay pools, seat checks and pilot decisions.
+
 Can better inputs make search worth more? [One batch of rollouts](../experiments/2026-12-27-search-budget.md) beats the policy alone, but a larger budget adds nothing with the present critic and belief. Improve one of them and repeat the budget test on fixed positions. Check [which worlds were sampled](belief.md#how-many-possible-boards-do-we-need) and [which moves lost their value](representation.md#where-does-the-difference-between-actions-disappear) before training a larger model.
 
 | Topic | Questions to explore |

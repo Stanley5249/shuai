@@ -4,6 +4,10 @@
 
 A replay can suggest a failure. To test it, find other games with the same opportunity, including the games Shuai won. Count chances to act as well as actions taken.
 
+## When should Shuai trade generals?
+
+In the [swap puzzles](../experiments/2026-12-28-general-swap.md), V4800 attacked even when defending secured a win next tick against a fixed raid. Vary the first enemy order and test larger maps before changing the tactical checks.
+
 ## When is waiting a good move?
 
 **Open.** An early pass can let the general grow enough to send a longer wave. Try moving immediately, waiting until roughly the eleventh displayed turn and letting the planner choose. State the clock used. A displayed turn spans two ticks. Compare land just before reinforcement, exposure of the home and later wins. Do not encode one start time for all maps.

@@ -4,6 +4,8 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 
 | Question | Evidence |
 | --- | --- |
+| Can the network distinguish tied attacks by seat? | [Seat inputs, historical replay checks and swap outcomes](2026-12-28-readiness.md) |
+| Should Shuai defend or trade generals? | [Forced swaps and a defense puzzle](2026-12-28-general-swap.md) |
 | Do later checkpoints beat older opponents? | [Historical league](2026-12-26-league.md) |
 | Can we separate hidden general prediction from recall? | [Fixed views and matrix gradients](2026-12-26-belief.md) |
 | What changed when training moved to TT? | [Device and host time](2026-12-26-throughput.md) |
