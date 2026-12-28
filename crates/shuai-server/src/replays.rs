@@ -65,6 +65,9 @@ pub fn keep_thoughts(folder: &Path, id: &str, player: i64, thoughts: &Value) -> 
 
 /// Reads what bots thought in a game, as pairs of a player and its thoughts.
 pub async fn thoughts(folder: &Path, id: &str) -> Vec<Value> {
+    if !is_safe(id) {
+        return Vec::new();
+    }
     let Ok(text) = tokio::fs::read_to_string(thoughts_path(folder, id)).await else {
         return Vec::new();
     };
@@ -75,16 +78,19 @@ pub async fn thoughts(folder: &Path, id: &str) -> Vec<Value> {
 }
 
 /// Lists the newest replays, without files that cannot be played.
-pub fn list(folder: &Path) -> io::Result<Vec<Entry>> {
+pub fn list(folder: &Path) -> Vec<Entry> {
     let mut files = Vec::new();
     // The folder appears with the first replay.
     let Ok(all) = std::fs::read_dir(folder) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     for file in all {
-        let path = file?.path();
-        if path.extension().is_some_and(|found| found == EXTENSION) {
-            files.push((path.metadata()?.modified()?, path));
+        let Ok(file) = file else { continue };
+        let path = file.path();
+        if path.extension().is_some_and(|found| found == EXTENSION)
+            && let Ok(modified) = path.metadata().and_then(|meta| meta.modified())
+        {
+            files.push((modified, path));
         }
     }
     files.sort_unstable_by(|one, other| other.cmp(one));
@@ -98,7 +104,7 @@ pub fn list(folder: &Path) -> io::Result<Vec<Entry>> {
             saved: saved.duration_since(UNIX_EPOCH).ok()?.as_millis(),
         })
     });
-    Ok(entries.collect())
+    entries.collect()
 }
 
 /// Reads a local replay, or else one of the official server, which it keeps for the list.
@@ -116,7 +122,9 @@ pub async fn read(folder: &Path, id: &str) -> Result<Option<Vec<u8>>, reqwest::E
         return Ok(None);
     }
     let file = reply.bytes().await?.to_vec();
-    if let Err(error) = tokio::fs::write(&path, &file).await {
+    if let Err(error) = tokio::fs::create_dir_all(folder).await {
+        tracing::warn!(%error, id, "could not create replay cache directory");
+    } else if let Err(error) = tokio::fs::write(&path, &file).await {
         tracing::warn!(%error, id, "could not keep a replay of the official server");
     }
     Ok(Some(file))
@@ -148,4 +156,23 @@ pub fn play(file: &[u8], thoughts: &[Value]) -> Result<Value, shuai_sim::replay:
         "updates": turns,
         "thoughts": thoughts,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn thoughts_rejects_path_traversal_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("replays");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            dir.path().join("secret.thoughts.jsonl"),
+            "[0,{\"win\":0.9}]\n",
+        )
+        .unwrap();
+        assert_eq!(thoughts(&nested, "../secret").await, Vec::<Value>::new());
+        assert_eq!(thoughts(&nested, "/etc/passwd").await, Vec::<Value>::new());
+    }
 }

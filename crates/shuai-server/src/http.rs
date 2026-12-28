@@ -46,7 +46,7 @@ pub fn router(
 
 async fn list(State(folder): State<Arc<PathBuf>>) -> Answer {
     let entries = spawn_blocking(move || replays::list(&folder)).await;
-    let entries = entries.map_err(internal)?.map_err(internal)?;
+    let entries = entries.map_err(internal)?;
     Ok(Json(entries).into_response())
 }
 

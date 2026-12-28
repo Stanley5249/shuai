@@ -144,6 +144,9 @@ impl Match {
             "undo_move" => self.game.undo_attack(player),
             "clear_moves" => self.game.clear_attacks(player),
             "surrender" => {
+                if self.game.is_dead(player) {
+                    return;
+                }
                 self.game.surrender(player);
                 viewer
                     .client
@@ -260,5 +263,47 @@ impl Viewer {
             None => self.updates.next_revealed(game),
         };
         self.client.emit("game_update", [update]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use shuai_sim::prelude::random_map;
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn duplicate_surrender_does_not_reemit_loss_or_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let setup = random_map(&[1, 2, 3], 7);
+        let (tx0, mut rx0) = mpsc::unbounded_channel();
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        let players = vec![
+            (0, Client::from_sender(tx0), "A".to_owned()),
+            (1, Client::from_sender(tx1), "B".to_owned()),
+            (2, Client::from_sender(tx2), "C".to_owned()),
+        ];
+        let clock = tokio::spawn(async {});
+        let mut game = Match::new("r".to_owned(), setup, players, 100, clock);
+        game.tick(dir.path());
+        while rx0.try_recv().is_ok() {}
+
+        let surrender = Event {
+            name: "surrender".to_owned(),
+            data: Vec::new(),
+            ack: None,
+        };
+        game.handle(0, &surrender, dir.path());
+        let mut first = Vec::new();
+        while let Ok(pkt) = rx0.try_recv() {
+            first.push(pkt);
+        }
+        assert!(first.iter().any(|p| p.contains("game_lost")));
+
+        // Second surrender from the already-dead player must emit nothing.
+        game.handle(0, &surrender, dir.path());
+        rx0.try_recv().unwrap_err();
     }
 }

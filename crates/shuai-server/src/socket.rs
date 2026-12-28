@@ -65,6 +65,11 @@ impl Event {
 pub struct Client(UnboundedSender<String>);
 
 impl Client {
+    #[cfg(test)]
+    pub(crate) fn from_sender(sender: UnboundedSender<String>) -> Self {
+        Self(sender)
+    }
+
     /// Sends an event with a tuple or array of arguments.
     pub fn emit(&self, name: &str, data: impl Serialize) {
         let mut packet = json!([name]);
@@ -142,6 +147,7 @@ async fn exchange(
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     ping.reset();
+    let mut joined = false;
     loop {
         let reply = tokio::select! {
             _ = ping.tick() => "2".to_owned(),
@@ -150,10 +156,14 @@ async fn exchange(
                 let Some(Ok(frame)) = frame else { return };
                 let Frame::Text(text) = frame else { continue };
                 match text.as_str() {
+                    "2" => "3".to_owned(),
                     "2probe" => "3probe".to_owned(),
                     // A client that upgrades has already asked for the namespace over HTTP.
                     "5" | "40" => {
-                        let _ = messages.send(Message::Joined(id, client.clone()));
+                        if !joined {
+                            joined = true;
+                            let _ = messages.send(Message::Joined(id, client.clone()));
+                        }
                         format!("40{}", json!({ "sid": id.to_string() }))
                     }
                     "1" | "41" => return,

@@ -82,6 +82,9 @@ impl Rooms {
     }
 
     fn answer(&mut self, id: ClientId, event: &Event) {
+        if !self.clients.contains_key(&id) {
+            return;
+        }
         let text = |index| event.read::<String>(index);
         match event.name.as_str() {
             "get_username" => {
@@ -91,13 +94,17 @@ impl Rooms {
                         Some(_) => Some(self.username(&user)),
                         None => self.usernames.get(&user).cloned(),
                     };
-                    self.clients[&id].acknowledge(ack, &json!(username));
+                    if let Some(client) = self.clients.get(&id) {
+                        client.acknowledge(ack, &json!(username));
+                    }
                 }
             }
             "set_username" => {
                 if let (Some(user), Some(username)) = (text(0), text(1)) {
                     self.usernames.insert(user, username);
-                    self.clients[&id].emit("error_set_username", [""]);
+                    if let Some(client) = self.clients.get(&id) {
+                        client.emit("error_set_username", [""]);
+                    }
                 }
             }
             "join_private" => {
@@ -162,10 +169,12 @@ impl Rooms {
             return;
         }
         let running = (self.matches.iter_mut())
-            .filter(|(_, game)| game.room == room)
+            .filter(|(_, game)| game.room == room && !game.is_over())
             .max_by_key(|(number, _)| **number);
-        if let Some((&number, game)) = running {
-            game.watch(id, self.clients[&id].clone());
+        if let Some((&number, game)) = running
+            && let Some(client) = self.clients.get(&id)
+        {
+            game.watch(id, client.clone());
             self.places.insert(id, Place::Match(number));
             return;
         }
@@ -197,7 +206,18 @@ impl Rooms {
         let Some(lobby) = self.lobbies.remove(&room) else {
             return;
         };
-        let teams: Vec<u8> = (1..).take(lobby.members.len()).collect();
+        let players = (lobby.members.into_iter())
+            .filter_map(|(id, username)| {
+                self.clients
+                    .get(&id)
+                    .cloned()
+                    .map(|client| (id, client, username))
+            })
+            .collect::<Vec<_>>();
+        if players.len() < 2 {
+            return;
+        }
+        let teams: Vec<u8> = (1..).take(players.len()).collect();
         let (setup, max_turns) = if let Some(duel) = &self.config.duel {
             (duel.setup.clone(), duel.max_turns)
         } else {
@@ -207,16 +227,15 @@ impl Rooms {
         let number = self.next_match;
         self.next_match += 1;
         let clock = tokio::spawn(tick(self.messages.clone(), number, self.config.timing));
-        let players = (lobby.members.into_iter())
-            .map(|(id, username)| (id, self.clients[&id].clone(), username))
-            .collect::<Vec<_>>();
         for (id, ..) in &players {
             self.places.insert(*id, Place::Match(number));
         }
         let mut game = Match::new(room, setup, players, max_turns, clock);
         for id in lobby.watchers {
-            self.places.insert(id, Place::Match(number));
-            game.watch(id, self.clients[&id].clone());
+            if let Some(client) = self.clients.get(&id) {
+                self.places.insert(id, Place::Match(number));
+                game.watch(id, client.clone());
+            }
         }
         self.matches.insert(number, game);
     }
@@ -300,7 +319,9 @@ impl Rooms {
                 "teams": teams,
                 "usernames": usernames,
             });
-            self.clients[id].emit("queue_update", [update]);
+            if let Some(client) = self.clients.get(id) {
+                client.emit("queue_update", [update]);
+            }
         }
     }
 }
@@ -318,5 +339,58 @@ async fn tick(messages: UnboundedSender<Message>, number: u64, timing: Timing) {
         if messages.send(Message::Tick(number)).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn ignores_pre_handshake_events_without_crashing_rooms_task() {
+        let (messages, inbox) = mpsc::unbounded_channel();
+        let config = Config {
+            replays: PathBuf::from("/tmp/shuai-test-unused"),
+            site: PathBuf::from("/tmp/shuai-test-unused"),
+            seed: Some(1),
+            timing: Timing::default(),
+            duel: None,
+        };
+        let task = tokio::spawn(run(config, messages.clone(), inbox));
+        // Send events for an unregistered client ID before Joined; must not panic.
+        for name in ["get_username", "set_username", "join_private", "watch_private"] {
+            messages
+                .send(Message::Event(
+                    99,
+                    Event {
+                        name: name.to_owned(),
+                        data: vec![json!("r"), json!("u")],
+                        ack: Some("1".to_owned()),
+                    },
+                ))
+                .unwrap();
+        }
+        // Now verify a legitimate client still gets answered after the rogue packets.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        messages
+            .send(Message::Joined(1, Client::from_sender(tx)))
+            .unwrap();
+        messages
+            .send(Message::Event(
+                1,
+                Event {
+                    name: "set_username".to_owned(),
+                    data: vec![json!("u1"), json!("Alice")],
+                    ack: None,
+                },
+            ))
+            .unwrap();
+        let packet = rx.recv().await.expect("rooms task stayed alive");
+        assert!(packet.contains("error_set_username"));
+        task.abort();
     }
 }
