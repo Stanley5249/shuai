@@ -57,7 +57,7 @@ The page also lists saved replays and opens `.gior` files and replay IDs from ge
 pixi run cargo shuai play rollout:V4800 --device openvino
 ```
 
-Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone plays 64 short games per move and starts no new batch after 150 ms.
+Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone looks at the board from eight sides, plays 64 short games per move and starts no new batch after 150 ms.
 
 ```sh
 pixi run cargo shuai play "rollout[games=32]:V4800" --device openvino --cpu-threads 4

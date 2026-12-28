@@ -8,6 +8,8 @@ A speed-1 tick lasts 500 ms. Start with a legal policy move, improve it while ti
 
 **Answered for V4800 and rollouts.** One batch of about 107 ms helps, and three batches do not help more. The [budget test](../experiments/2026-12-27-search-budget.md) judged 5,037 decisions on new maps. Tripling the games changed the gain by 0.06, with an interval from -0.32 to 0.44. The smallest useful gain was 0.8. One batch raised the score by 8.2 points on average against a panel of five opponents, and from 57.5% to 78.3% against Human.exe in 60 pairs.
 
+Averaging the policy and the belief over eight views of the root costs one more small batch. It [won 73 of 120 games](../experiments/2026-12-29-from-scratch.md#does-search-still-help-v4800) at equal rollouts.
+
 Reopen this with a critic that ranks moves better or with better guesses of the hidden board. Run `trial games` first, because it can reject a budget effect without a match. A larger ceiling can also leave the work unchanged. At 200 ms a second batch never fit.
 
 Log how often search changes the first choice. At those positions, replay both moves with fresh continuations. Keep the samples used to choose a move separate from the samples used to judge it. Otherwise a lucky rollout can win both comparisons.
@@ -40,9 +42,9 @@ Use policy probabilities to give promising moves an early visit and an explorati
 
 ## Can we keep work across ticks?
 
-**Open.** Match the executed order and what became visible to a child. Discard impossible worlds, reweight survivors and draw replacements. Encode the fresh observation at the root. Test retaining counts, discounting them and starting over. Old values may depend on a threat that is no longer possible.
+**Answered for sampled worlds.** Keeping half of the worlds from the last turn, after dropping those that disagree with the new observation, [lost 72 of 120 games](../experiments/2026-12-29-from-scratch.md#does-search-still-help-v4800) against drawing all of them again. The kept worlds may repeat older guesses about the enemy.
 
-A new defender on the planned route can invalidate a whole [gather and strike](strategy.md). A distant one-army change rarely does. Compare route-specific checks with a threshold on the distance between predicted and observed features. Measure missed ambushes and unnecessary resets. The tree and the server queue have separate lifetimes.
+Keeping a tree is a different question, and it stays parked because Shuai has no tree. Encode the fresh observation at the root. Test retaining counts, discounting them and starting over. A new defender on the planned route can invalidate a whole [gather and strike](strategy.md). The tree and the server queue have separate lifetimes.
 
 ## Should the network simulate the future?
 

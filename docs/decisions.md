@@ -83,3 +83,17 @@ Running AdamW on the host required a gradient download and a weight upload every
 An account is a few bytes that must not get lost, and several commands may change it. So the accounts and defaults are in a small Turso database, behind `shuai-store`. Only that crate depends on Turso.
 
 A run never changes after it ends, and most of them come from processes that run at the same time. A folder of files needs no lock, survives a crash and copies with `rsync`. DuckDB reads JSON and Parquet directly, so the queries need no import and no second copy that could become stale.
+
+## Start close and reward land
+
+Training from random weights starts with the generals close together on full-size maps, moves them apart on a timed schedule and rewards changes in land and army. [Runs without close starts](experiments/2026-12-29-from-scratch.md) finished almost no games. The hand-written strategy, planned openings and human games are not needed to begin, so they stay off by default for new runs.
+
+A run that rewards only the result needs `gated_curriculum`, because on a timed schedule both seats learned to pass.
+
+## Tag weights with their inputs
+
+One input of the network once held a turn feature and now says which seat wins a tie. The file names that meaning, and every reader encodes the inputs that the weights expect. A file without a name keeps the older meaning, so V4800 still plays as it did.
+
+## Promote only with a paired match
+
+A new checkpoint replaces the reference after `scripts/promote.py` accepts it on unseen maps, with and without the planned opening. Training metrics cannot decide this. GeoViT r400 finished 99% of its training games with a winner and still lost all 128 games against V4800 without the planned opening.

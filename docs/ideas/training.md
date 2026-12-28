@@ -6,19 +6,17 @@ Count ticks, rounds and updates separately. A game tick advances one board. A tr
 
 ## How does the first game produce a useful signal?
 
-**Open.** A random policy may never reach another general. Count completed games, timeouts, first sightings, attacks on generals and updates that used a terminal result. A lower loss on a handful of short wins can hide a growing pile of timeouts.
+**Answered for the first ten minutes.** A random policy on full maps with normal starts finished fewer than 1% of its games in 600 rounds, with either reward and with two seeds of one of them. The same maps with both generals moved 2 to 6 steps apart gave winners at once. Growing the distance over the run then carried the skill to normal starts on [unseen replay maps](../experiments/2026-12-29-from-scratch.md).
 
-Compare closer starts, smaller boards, tactical positions and full maps. Increase separation and obstacles as the policy learns to finish. Mix phases so it still sees long games. Check the transition to full maps on fixed seeds. Test later starting positions only when recordings show that late decisions are missing.
+Still open is how the recipe scales. Compare a small and a base network at equal time over several hours. Watch for the point where the last distance stops producing progress, and test later starting positions only when recordings show that late decisions are missing.
 
-A separate starting point is behavior cloning, which learns the moves in independent demonstrations. Split by game. Check idle players, missing moves, rules versions and activity filters. A player waiting for production may be playing well. Keep external test games out. V4800 started this way. A [formal candidate](../evaluation.md#train) starts from random weights. See the [PPO comparison](../experiments/2026-12-26-ppo.md).
-
-One concrete curriculum starts with homes four path steps apart and increases separation as decisive games become common. Compare with a normal map and a shorter tactical subgame. Exclude demonstrations used to evaluate the same candidate. Keep policy-only, opening-assisted and sampled play distinct.
+A separate starting point is behavior cloning, which learns the moves in independent demonstrations. Split by game. Check idle players, missing moves, rules versions and activity filters. Keep external test games out. V4800 started this way. A [formal candidate](../evaluation.md#train) starts from random weights. See the [PPO comparison](../experiments/2026-12-26-ppo.md).
 
 ## Is the final result enough?
 
-**Answered for the warm start.** After imitation, the [small network](../experiments/2026-12-27-latent-economy.md) improved through self-play with the final result as its reward. This leaves open how to bootstrap from random weights. A lead on land or army is never a win.
+**Answered with conditions.** After imitation, the [small network](../experiments/2026-12-27-latent-economy.md) improved with the final result as its only reward. From random weights the result is enough only if the distance waits for decided games. On a timed schedule both seats [learned to pass](../experiments/2026-12-29-from-scratch.md#why-did-two-runs-stop-fighting), because a player that stays at home rarely loses and a draw costs nothing.
 
-A competing idea pays for changes in a potential, a score of land, troops and cities. Use the discounted next score minus the current one and handle terminal potential consistently. Check two victories reached with very different leads. A larger lead at the end should not earn a larger terminal result. Compare against outcome alone before choosing prices for resources.
+A reward for changes in land and army prevented that without a gate, and gave the stronger network after 600 rounds. Test whether it still helps after a day. Fade it out in one arm and keep it in the other, from the same checkpoint. A lead on land or army is never a win.
 
 ## What does a timeout teach?
 

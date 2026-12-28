@@ -100,6 +100,7 @@ impl Settings {
         Self {
             budget: 150,
             deadline: 240,
+            views: 8,
             ..Self::default()
         }
     }
