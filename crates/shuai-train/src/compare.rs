@@ -9,7 +9,7 @@ use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Device};
 use crate::load;
 use crate::loss::logits;
 use crate::seat::{Labels, Seat};
-use shuai_search::push;
+use shuai_search::tick_with_moves;
 
 const MOST_TURNS: u32 = 1500;
 
@@ -26,16 +26,19 @@ struct Match {
     /// Which player each side is.
     players: [usize; 2],
     seats: [Seat; 2],
+    pending: [Option<Attack>; 2],
 }
 
 impl Match {
-    /// Plays the turn and updates both seats.
+    /// Plays the turn, notifies observers of actually executed moves, and updates both seats.
     fn finish_turn(&mut self) {
         if self.game.winning_team().is_some() {
             return;
         }
-        self.game.tick();
-        for seat in &mut self.seats {
+        let chosen = std::mem::take(&mut self.pending);
+        let executed = tick_with_moves(&mut self.game, chosen);
+        for (seat, &player) in self.seats.iter_mut().zip(&self.players) {
+            seat.observer.moved(executed[player]);
             seat.update(&self.game);
         }
     }
@@ -62,6 +65,7 @@ pub fn play_all(
                 game,
                 players,
                 seats,
+                pending: [None; 2],
             }
         })
         .collect();
@@ -79,11 +83,10 @@ pub fn play_all(
             (matches.par_iter_mut())
                 .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
                 .for_each(|(one, outputs)| {
-                    let attack = decide(&one.seats[index], outputs);
                     if one.game.winning_team().is_none() {
-                        push(&mut one.game, one.players[index], attack);
+                        let attack = decide(&one.seats[index], outputs);
+                        one.pending[one.players[index]] = attack;
                     }
-                    one.seats[index].observer.moved(attack);
                 });
         }
         matches.par_iter_mut().for_each(Match::finish_turn);

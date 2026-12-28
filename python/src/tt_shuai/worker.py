@@ -281,9 +281,9 @@ def _state(model: ShuaiModel, weights: torch.Tensor, parts: list[str]) -> str:
     elif cmd == "export_weights":
         weights.copy_(model.read_weights())
     elif cmd == "save_checkpoint":
-        model.save_checkpoint(Path(" ".join(parts[1:])))
+        model.save_checkpoint(Path(parts[1]))
     elif cmd == "load_checkpoint":
-        model.load_checkpoint(Path(" ".join(parts[1:])))
+        model.load_checkpoint(Path(parts[1]))
         return f"done {model.steps}"
     else:
         raise ValueError(f"unknown worker command: {cmd}")
@@ -299,31 +299,52 @@ class _Waiter:
 
     def __init__(self) -> None:
         self.items: queue.SimpleQueue[Any] = queue.SimpleQueue()
+        self.error: BaseException | None = None
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
     def _run(self) -> None:
-        while (item := self.items.get()) is not None:
-            event, answer = item
-            if event is None and isinstance(answer, threading.Event):
-                answer.set()
-                continue
-            ttnn.event_synchronize(event)
-            _reply(answer())
+        try:
+            while (item := self.items.get()) is not None:
+                event, answer = item
+                if event is None and isinstance(answer, threading.Event):
+                    answer.set()
+                    continue
+                ttnn.event_synchronize(event)
+                _reply(answer())
+        except BaseException as exc:
+            self.error = exc
+            # Unblock any caller waiting on drain() so the worker exits cleanly instead of hanging.
+            while True:
+                try:
+                    pending = self.items.get_nowait()
+                except queue.Empty:
+                    break
+                if pending is not None and pending[0] is None and isinstance(pending[1], threading.Event):
+                    pending[1].set()
+
+    def _check_error(self) -> None:
+        if self.error is not None:
+            raise RuntimeError("background stream waiter failed") from self.error
 
     def add(self, event: Any, answer: Callable[[], str] = lambda: "done") -> None:
         """Sends the reply once the event has passed, after all earlier replies."""
+        self._check_error()
         self.items.put((event, answer))
 
     def drain(self) -> None:
         """Waits until every previously queued asynchronous reply has been sent."""
+        self._check_error()
         done = threading.Event()
         self.items.put((None, done))
-        done.wait()
+        while not done.wait(timeout=0.05):
+            self._check_error()
+        self._check_error()
 
     def close(self) -> None:
         self.items.put(None)
         self.thread.join()
+        self._check_error()
 
 
 def _run_stream(stream: Stream, waiter: _Waiter, parts: list[str]) -> None:
@@ -385,7 +406,16 @@ def _serve_stream(
     _reply("ready")
     busy = {"play", "learn", "backward", "update"}
     for raw_line in sys.stdin:
-        parts = raw_line.split()
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        cmd_head = stripped.split(maxsplit=1)
+        if cmd_head[0] in {"save_checkpoint", "load_checkpoint"} and len(cmd_head) == 2:
+            waiter.drain()
+            ttnn.synchronize_device(mesh)
+            _reply(_state(model, weights, cmd_head))
+            continue
+        parts = stripped.split()
         tag: list[str] = []
         if len(parts) >= 6 and parts[-5] == "@":
             parts, tag = parts[:-5], parts[-4:]
@@ -597,7 +627,14 @@ def main() -> None:
 
         _reply("ready")
         for raw_line in sys.stdin:
-            parts = raw_line.strip().split()
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            cmd_head = stripped.split(maxsplit=1)
+            if cmd_head[0] in {"save_checkpoint", "load_checkpoint"} and len(cmd_head) == 2:
+                _reply(state.dispatch(cmd_head))
+                continue
+            parts = stripped.split()
             if parts:
                 _reply(state.dispatch(parts))
         profile.print_summary()

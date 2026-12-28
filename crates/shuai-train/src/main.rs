@@ -144,6 +144,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     });
     let minutes = |text: Option<&&str>| -> Result<Duration, Box<dyn Error>> {
         let minutes: f32 = text.map_or(Ok(60.0), |text| text.parse())?;
+        if !minutes.is_finite() || minutes <= 0.0 {
+            return Err("minutes must be a positive finite number".into());
+        }
         Ok(Duration::from_secs_f32(60.0 * minutes))
     };
     match arguments.as_slice() {
@@ -255,6 +258,9 @@ fn save(
     schema: shuai_net::ObservationSchema,
     weights: &[f32],
 ) -> Result<(), Box<dyn Error>> {
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
     let mut name = output.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".partial.{}", std::process::id()));
     let partial = output.with_file_name(name);

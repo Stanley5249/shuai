@@ -38,6 +38,7 @@ export class Room {
   readonly isSpectator: boolean;
   stage = $state.raw<Stage>({ name: "connecting" });
   #socket: Socket;
+  #won = false;
 
   constructor(name: string, isSpectator: boolean) {
     this.name = name;
@@ -58,6 +59,7 @@ export class Room {
         this.stage = { name: "lobby", lobby, isStarting: true };
       })
       .on("game_start", (start: GameStart) => {
+        this.#won = false;
         this.stage = { name: "playing", live: new Live(this.#socket, start) };
         this.showThoughts(settings.showsThoughts);
       })
@@ -65,11 +67,18 @@ export class Room {
       .on("bot_thoughts", (player: number, thoughts: Thoughts) =>
         this.#live?.thoughts.set(player, thoughts),
       )
+      .on("game_won", () => {
+        this.#won = true;
+      })
       .on("game_lost", (defeat: Defeat) => {
         if (this.stage.name !== "playing") return;
         const { live } = this.stage;
         const killer = live.start.usernames[defeat.killer ?? -1];
-        const reason = killer ? `You were defeated by ${killer}.` : "You surrendered.";
+        const reason = killer
+          ? `You were defeated by ${killer}.`
+          : defeat.surrender
+            ? "You surrendered."
+            : "You were defeated.";
         this.stage = { name: "defeated", live, reason };
       })
       .on("game_over", () => this.#finish());
@@ -106,14 +115,24 @@ export class Room {
   #finish() {
     const live = this.#live;
     if (!live) return;
-    const winners = (live.frame?.scores ?? []).filter(({ dead }) => !dead).map(({ i }) => i);
-    const names = winners.map((player) => live.start.usernames[player]).join(" and ");
-    const hasWon = live.player !== undefined && winners.includes(live.player);
+    const survivors = (live.frame?.scores ?? []).filter(({ dead }) => !dead).map(({ i }) => i);
+    const hasWon = this.#won;
+    const isDraw = !hasWon && this.stage.name !== "defeated" && survivors.length > 1;
+    const names = survivors.map((player) => live.start.usernames[player]).join(" and ");
     this.stage = {
       name: "over",
       live,
-      title: hasWon ? "You Win!" : "Game Over",
-      reason: this.stage.name === "defeated" ? this.stage.reason : hasWon ? "" : `${names} won.`,
+      title: hasWon ? "You Win!" : isDraw ? "Draw" : "Game Over",
+      reason:
+        this.stage.name === "defeated"
+          ? this.stage.reason
+          : hasWon
+            ? ""
+            : isDraw
+              ? "The game ended in a draw."
+              : names
+                ? `${names} won.`
+                : "",
     };
   }
 }

@@ -7,13 +7,8 @@ use std::time::Instant;
 #[derive(Default, Clone, Copy)]
 pub struct TableTiming {
     pub total_ns: u64,
-    pub opening_ns: u64,
-    pub thoughts_ns: u64,
-    pub rank_ns: u64,
     pub tick_update_ns: u64,
     pub table_new_ns: u64,
-    pub opening_calls: u32,
-    pub search_calls: u32,
     pub table_new_calls: u32,
 }
 
@@ -55,16 +50,10 @@ pub struct RoundProfile {
     turn_decide_step: Series,
     turn_bookkeeping: Series,
     turn_max_table: Series,
-    turn_max_rank: Series,
     turn_max_table_new: Series,
     cpu_decide_total_ns: u128,
-    cpu_opening_ns: u128,
-    cpu_thoughts_ns: u128,
-    cpu_rank_ns: u128,
     cpu_tick_update_ns: u128,
     cpu_table_new_ns: u128,
-    opening_calls: u64,
-    search_calls: u64,
     table_new_calls: u64,
     learn_total: Series,
     learn_read_advance: Series,
@@ -87,16 +76,10 @@ impl RoundProfile {
             turn_decide_step: Series::default(),
             turn_bookkeeping: Series::default(),
             turn_max_table: Series::default(),
-            turn_max_rank: Series::default(),
             turn_max_table_new: Series::default(),
             cpu_decide_total_ns: 0,
-            cpu_opening_ns: 0,
-            cpu_thoughts_ns: 0,
-            cpu_rank_ns: 0,
             cpu_tick_update_ns: 0,
             cpu_table_new_ns: 0,
-            opening_calls: 0,
-            search_calls: 0,
             table_new_calls: 0,
             learn_total: Series::default(),
             learn_read_advance: Series::default(),
@@ -135,24 +118,16 @@ impl RoundProfile {
         self.turn_bookkeeping.push(bookkeeping_ns);
 
         let mut max_table = 0_u64;
-        let mut max_rank = 0_u64;
         let mut max_new = 0_u64;
         for t in tables {
             max_table = max_table.max(t.total_ns);
-            max_rank = max_rank.max(t.rank_ns);
             max_new = max_new.max(t.table_new_ns);
             self.cpu_decide_total_ns += u128::from(t.total_ns);
-            self.cpu_opening_ns += u128::from(t.opening_ns);
-            self.cpu_thoughts_ns += u128::from(t.thoughts_ns);
-            self.cpu_rank_ns += u128::from(t.rank_ns);
             self.cpu_tick_update_ns += u128::from(t.tick_update_ns);
             self.cpu_table_new_ns += u128::from(t.table_new_ns);
-            self.opening_calls += u64::from(t.opening_calls);
-            self.search_calls += u64::from(t.search_calls);
             self.table_new_calls += u64::from(t.table_new_calls);
         }
         self.turn_max_table.push(max_table);
-        self.turn_max_rank.push(max_rank);
         self.turn_max_table_new.push(max_new);
     }
 
@@ -200,7 +175,6 @@ impl RoundProfile {
         print_row("decide_step", &self.turn_decide_step);
         print_row("bookkeeping", &self.turn_bookkeeping);
         print_row("max_table_wall", &self.turn_max_table);
-        print_row("max_table_rank", &self.turn_max_rank);
         print_row("max_table_new", &self.turn_max_table_new);
 
         let cpu_tot = self.cpu_decide_total_ns as f64 / 1e6;
@@ -212,19 +186,11 @@ impl RoundProfile {
             }
         };
         eprintln!(
-            "  decide_cpu_sum={cpu_tot:.1}ms: opening={:.1}ms({:.1}%) thoughts={:.1}ms({:.1}%) rank={:.1}ms({:.1}%) tick_upd={:.1}ms({:.1}%) table_new={:.1}ms({:.1}%) | calls: opening={} search={} new={}",
-            self.cpu_opening_ns as f64 / 1e6,
-            pct(self.cpu_opening_ns),
-            self.cpu_thoughts_ns as f64 / 1e6,
-            pct(self.cpu_thoughts_ns),
-            self.cpu_rank_ns as f64 / 1e6,
-            pct(self.cpu_rank_ns),
+            "  decide_cpu_sum={cpu_tot:.1}ms: tick_upd={:.1}ms({:.1}%) table_new={:.1}ms({:.1}%) | new_calls={}",
             self.cpu_tick_update_ns as f64 / 1e6,
             pct(self.cpu_tick_update_ns),
             self.cpu_table_new_ns as f64 / 1e6,
             pct(self.cpu_table_new_ns),
-            self.opening_calls,
-            self.search_calls,
             self.table_new_calls,
         );
 

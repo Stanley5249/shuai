@@ -13,7 +13,7 @@ import duckdb
 
 FILES = {
     "runs": "**/run.json",
-    "finishes": "runs/*/finish.json",
+    "finishes": "**/finish.json",
     "games": "**/games.jsonl",
     "metrics": "runs/*/metrics.jsonl",
 }

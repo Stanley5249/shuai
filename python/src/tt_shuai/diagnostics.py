@@ -5,7 +5,7 @@ from typing import TypedDict
 
 import ttnn
 
-from tt_shuai.mesh import FP32, first
+from tt_shuai.mesh import FP32, first, free
 from tt_shuai.ops.optimizer import StateLayout
 from tt_shuai.shape import TILE
 
@@ -55,13 +55,16 @@ def matrix_statistics(
         energy, peak, zeros, weight, change = (
             float(first(value).float().item()) for value in values
         )
+        free(*values)
         samples.append(
             {
                 "matrix": entry.name,
-                "gradient_l2": math.sqrt(energy),
+                "gradient_l2": math.sqrt(max(energy, 0.0)),
                 "max_abs": peak,
                 "zero_ratio": zeros / (entry.rows * entry.columns),
-                "update_ratio": math.sqrt(change / weight) if weight else None,
+                "update_ratio": (
+                    math.sqrt(max(change, 0.0) / weight) if weight > 0.0 else None
+                ),
             }
         )
     return samples

@@ -10,7 +10,7 @@ export type Score = {
 /** What the server sends each turn. Lists named `diff` hold the change since the last one. */
 export type GameUpdate = {
   turn: number;
-  attackIndex: number;
+  attackIndex?: number | null | undefined;
   generals: number[];
   map_diff: number[];
   cities_diff: number[];
@@ -53,7 +53,7 @@ export function advance(previous: Frame | undefined, update: GameUpdate): Frame 
   const size = width * height;
   return {
     turn: update.turn,
-    attackIndex: update.attackIndex,
+    attackIndex: typeof update.attackIndex === "number" ? update.attackIndex : (previous?.attackIndex ?? 0),
     width,
     height,
     armies: map.slice(2, 2 + size),

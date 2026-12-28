@@ -219,6 +219,13 @@ pub fn fill(
             serde_json::from_str(value)?;
     }
     let limits: Sizes = serde_json::from_value(limits)?;
+    let depth = limits.depth;
+    if !DEPTHS.contains(&depth) {
+        return Err(format!("the depth must be one of {DEPTHS:?}").into());
+    }
+    if limits.positions == 0 || limits.worlds == 0 || limits.judged == 0 {
+        return Err("positions, worlds, and judged must be at least 1".into());
+    }
     fs::create_dir_all(folder)?;
     let open = |name| File::create_new(folder.join(name)).map(BufWriter::new);
     let (mut lines, mut search, mut judge) = (
@@ -228,10 +235,6 @@ pub fn fill(
     );
     let mut card = Card::start(python, network)?;
     let samples = collect(&mut card, network.schema(), seed, games, limits)?;
-    let depth = limits.depth;
-    if !DEPTHS.contains(&depth) {
-        return Err(format!("the depth must be one of {DEPTHS:?}").into());
-    }
     let depths: Vec<usize> = DEPTHS.into_iter().filter(|&one| one <= depth).collect();
     // Few positions at a time keep the games in memory.
     let mut samples = samples.into_iter();

@@ -13,8 +13,9 @@
 
   function find(event: SubmitEvent) {
     event.preventDefault();
-    // A link of the site ends with the ID.
-    const name = id.trim().split("/").at(-1);
+    // A link of the site ends with the ID; strip query strings, fragments, and trailing slashes.
+    const cleaned = id.trim().split(/[?#]/)[0]?.replace(/\/+$/, "") ?? "";
+    const name = cleaned.split("/").at(-1);
     if (name) router.go(`/replays/${encodeURIComponent(name)}`);
   }
 

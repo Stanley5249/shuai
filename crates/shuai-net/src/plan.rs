@@ -158,7 +158,9 @@ impl Board<'_> {
         few.extend(roots.iter().copied().take(4));
         few.into_iter().max_by_key(|&root| {
             let steps = i32::try_from(distances[root]).unwrap_or(i32::MAX / STEP);
-            self.gather(root, moves, reserve).1 - STEP * steps
+            self.gather(root, moves, reserve)
+                .1
+                .saturating_sub(STEP.saturating_mul(steps))
         })
     }
 

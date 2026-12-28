@@ -42,7 +42,10 @@ export class Live {
   update(update: GameUpdate) {
     const isFirst = !this.frame;
     this.frame = advance(this.frame, update);
-    this.queue = this.queue.filter(({ index }) => index > update.attackIndex);
+    if (typeof update.attackIndex === "number") {
+      const acked = update.attackIndex;
+      this.queue = this.queue.filter(({ index }) => index > acked);
+    }
     if (isFirst) this.selectHome();
   }
 

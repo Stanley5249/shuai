@@ -25,6 +25,7 @@ CREATE TEMP TABLE runs AS
            coalesce(info->>'seed', info->>'$.config.seed')::HUGEINT AS seed,
            coalesce((info->>'games')::BIGINT, 2 * (info->>'pairs')::BIGINT) AS games_each,
            (info->>'pool') IS NOT NULL AS uses_pool,
+           info->>'terrain' AS terrain,
            inputs_changed,
            info
     FROM files LEFT JOIN finishes USING (run);

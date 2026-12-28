@@ -75,7 +75,7 @@ fn check(replay: Replay) -> Option<Record> {
     let game = replay.finish();
     let winner = (0..2).find(|&player| game.is_dead(1 - player))?;
     // Surrenders also decide a game, but a game that broke off early teaches nothing.
-    let lost = replay.moves.len() - game.moves().len();
+    let lost = replay.moves.len().saturating_sub(game.moves().len());
     (game.turn() >= 60 && lost * 100 <= replay.moves.len()).then(|| Record {
         turns: game.turn(),
         winner,

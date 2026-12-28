@@ -124,7 +124,14 @@ export function press<Target>(keys: Key<Target>[], target: Target, event: Keyboa
   if (event.defaultPrevented || event.altKey || event.metaKey) return;
   if (document.querySelector("dialog[open]")) return;
   const element = event.target;
-  if (element instanceof HTMLInputElement && element.type !== "checkbox") return;
+  if (
+    (element instanceof HTMLInputElement && element.type !== "checkbox") ||
+    element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLSelectElement ||
+    (element instanceof HTMLElement && element.isContentEditable)
+  ) {
+    return;
+  }
   if (event.code === "Space" && element instanceof Element && element.matches(":focus-visible")) {
     return;
   }

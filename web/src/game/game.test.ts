@@ -80,3 +80,16 @@ test("a dot marks the second half of a turn", () => {
     undefined,
   ]);
 });
+
+test("null or omitted attackIndex preserves the previous acked index", () => {
+  const after = advance(
+    { ...FRAME, attackIndex: 7 },
+    { ...FIRST, turn: 10, attackIndex: null, map_diff: [18], cities_diff: [1] },
+  );
+  expect(after.attackIndex).toBe(7);
+  const omitted = advance(
+    { ...FRAME, attackIndex: 9 },
+    { ...FIRST, turn: 11, attackIndex: undefined, map_diff: [18], cities_diff: [1] },
+  );
+  expect(omitted.attackIndex).toBe(9);
+});

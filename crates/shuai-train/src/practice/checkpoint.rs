@@ -162,8 +162,11 @@ impl State {
     }
 
     pub fn save(&self, path: &Path, device: &mut Device) -> Result<(), Box<dyn Error>> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
         let mut staging = path.as_os_str().to_owned();
-        staging.push(".pending");
+        staging.push(format!(".pending.{}", std::process::id()));
         let staging = Path::new(&staging);
         device.save_checkpoint(staging)?;
         let bytes = fs::read(staging)?;

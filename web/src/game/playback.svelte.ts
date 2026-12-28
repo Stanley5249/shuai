@@ -25,10 +25,17 @@ export class Playback {
     return frame;
   });
 
-  /** What the bots thought when they saw this frame. */
-  readonly thoughts = $derived.by(() =>
-    this.replay.thoughts.filter(([, { turn }]) => turn === this.frame.turn),
-  );
+  /** What the bots thought when they saw this frame (latest entry per player). */
+  readonly thoughts = $derived.by(() => {
+    const latest: [player: number, thoughts: Thoughts][] = [];
+    for (const [player, entry] of this.replay.thoughts) {
+      if (entry.turn !== this.frame.turn) continue;
+      const existing = latest.findIndex(([known]) => known === player);
+      if (existing >= 0) latest[existing] = [player, entry];
+      else latest.push([player, entry]);
+    }
+    return latest;
+  });
 
   constructor(replay: Replay) {
     this.replay = replay;
