@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use shuai_sim::prelude::{Attack, Bot, View};
+use fastrand::Rng;
+use shuai_sim::prelude::{Attack, Bot, Terrain, View};
 
 use crate::{
     Answer, CELLS, Evaluator, Frame, INPUTS, Network, OUTPUTS, Observer, OpeningPlan, OpeningStep,
@@ -20,6 +21,9 @@ pub struct Shuai {
     planned_opening: bool,
     strategy: strategy::Strategy,
     views: usize,
+    /// Draws moves with the policy's logits times this, or plays the favorite without it.
+    sharpness: Option<f32>,
+    rng: Option<Rng>,
     thoughts: Option<Thoughts>,
     mode: Mode,
 }
@@ -105,6 +109,8 @@ impl Shuai {
             planned_opening: false,
             strategy: strategy::Strategy::default(),
             views: 1,
+            sharpness: None,
+            rng: None,
             thoughts: None,
             mode: Mode::Standard,
         }
@@ -122,6 +128,15 @@ impl Shuai {
     #[must_use]
     pub fn with_views(mut self, views: usize) -> Self {
         self.views = views;
+        self
+    }
+
+    /// Draws each move from the policy, with its logits times `sharpness`, as in training.
+    ///
+    /// The first position that the network decides seeds the draws, so a game can be repeated.
+    #[must_use]
+    pub fn with_sharpness(mut self, sharpness: Option<f32>) -> Self {
+        self.sharpness = sharpness;
         self
     }
 
@@ -378,6 +393,9 @@ impl Shuai {
         let (_, thoughts) = self.evaluate(view)?;
         let attack = if self.mode == Mode::Standard {
             self.strategy.choose(view, observer, &thoughts)
+        } else if let Some(sharpness) = self.sharpness {
+            let rng = self.rng.get_or_insert_with(|| Rng::with_seed(seed(view)));
+            draw(&thoughts.moves, sharpness, rng)
         } else {
             thoughts.moves.first()?.0
         };
@@ -402,6 +420,36 @@ impl Bot for Shuai {
             self.strategy.reset();
         }
     }
+}
+
+/// Returns a number that differs between maps and seats.
+fn seed(view: &View) -> u64 {
+    let home = view.generals.iter().flatten().next().copied();
+    let mountains = (view.terrain.iter().enumerate())
+        .filter(|(_, terrain)| **terrain != Terrain::Empty)
+        .fold(0_u64, |hash, (tile, _)| {
+            hash.wrapping_mul(31).wrapping_add(tile as u64)
+        });
+    mountains
+        .wrapping_mul(1021)
+        .wrapping_add(home.unwrap_or(0) as u64)
+}
+
+/// Draws a move, where `moves` holds the chances at a sharpness of one, best first.
+fn draw(moves: &[(Option<Attack>, f32)], sharpness: f32, rng: &mut Rng) -> Option<Attack> {
+    let most = moves[0].1;
+    let weights: Vec<f32> = moves
+        .iter()
+        .map(|(_, chance)| (chance / most).powf(sharpness))
+        .collect();
+    let mut left = rng.f32() * weights.iter().sum::<f32>();
+    for ((attack, _), weight) in moves.iter().zip(weights) {
+        left -= weight;
+        if left < 0.0 {
+            return *attack;
+        }
+    }
+    moves[0].0
 }
 
 fn sigmoid(logit: f32) -> f32 {
@@ -443,7 +491,7 @@ mod tests {
             dynamics: 0,
             spatial: false,
         };
-        let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(0)));
+        let network = Arc::new(Network::random(shape, &mut Rng::with_seed(0)));
         let mut game = Game::new(&random_map(&[1, 2], 7)).unwrap();
         let mut standard = Shuai::new(Arc::clone(&network));
         let mut planned = Shuai::planned(Arc::clone(&network));
@@ -462,6 +510,27 @@ mod tests {
     }
 
     #[test]
+    fn drawn_moves_follow_the_sharpened_chances() {
+        let attack = |start| {
+            Some(Attack {
+                start,
+                end: 0,
+                half: false,
+            })
+        };
+        let moves = [(attack(1), 0.6), (None, 0.3), (attack(2), 0.1)];
+        let mut rng = Rng::with_seed(5);
+        let mut count = |sharpness| {
+            let draws = (0..10_000).map(|_| draw(&moves, sharpness, &mut rng));
+            draws.filter(Option::is_none).count()
+        };
+        // The chance to pass is 0.3, and with squared chances 0.09 of 0.46.
+        assert!((2_850..3_150).contains(&count(1.0)));
+        assert!((1_800..2_120).contains(&count(2.0)));
+        assert_eq!(count(200.0), 0);
+    }
+
+    #[test]
     fn standard_and_raw_play_32x32_and_50x50_maps() {
         let shape = Shape {
             width: 32,
@@ -471,7 +540,7 @@ mod tests {
             dynamics: 0,
             spatial: false,
         };
-        let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(4)));
+        let network = Arc::new(Network::random(shape, &mut Rng::with_seed(4)));
         for side in [32, 50] {
             let grid = Grid {
                 width: side,
@@ -516,7 +585,7 @@ mod tests {
             dynamics: 0,
             spatial: false,
         };
-        let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(13)));
+        let network = Arc::new(Network::random(shape, &mut Rng::with_seed(13)));
         let setup = random_map(&[1, 2], 7);
         let mut game = Game::new(&setup).unwrap();
         for _ in 0..20 {

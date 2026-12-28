@@ -173,10 +173,12 @@ impl Spec {
         }
     }
 
-    /// Returns the style of the strategy, and how many views of the board to average.
-    pub fn style(&self) -> Result<(Style, usize)> {
+    /// Returns the style of the strategy, how many views of the board to average, and how
+    /// sharply to draw moves, if at all.
+    pub fn style(&self) -> Result<(Style, usize, Option<f32>)> {
         let mut style = Style::default();
         let mut views = 1;
+        let mut sharpness = None;
         for option in self.options.split(',').filter(|option| !option.is_empty()) {
             let (key, value) = (option.split_once('='))
                 .ok_or_else(|| miette!("`{option}` should be key=value"))?;
@@ -238,15 +240,21 @@ impl Spec {
                     }
                     views = number;
                 }
+                "sharpness" => {
+                    if self.policy == Policy::Standard {
+                        return Err(miette!("the `standard` policy does not draw its moves"));
+                    }
+                    sharpness = Some(number()?);
+                }
                 _ => {
                     return Err(miette!(
                         "`{key}` is not an option of this policy, which takes patience, caution, \
-                         growth, reach, cities, strike, watch and views"
+                         growth, reach, cities, strike, watch, views and sharpness"
                     ));
                 }
             }
         }
-        Ok((style, views))
+        Ok((style, views, sharpness))
     }
 }
 
@@ -324,6 +332,7 @@ mod tests {
         for bad in [
             "raw[views=0]:v1",
             "raw[patience=1]:v1",
+            "standard[sharpness=4]:v1",
             "planned[caution=1]:v1",
             "standard[patience=-1]:v1",
             "standard[growth=NaN]:v1",

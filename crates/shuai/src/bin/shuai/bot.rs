@@ -30,6 +30,7 @@ enum Source {
         model: Model,
         style: Style,
         views: usize,
+        sharpness: Option<f32>,
     },
     Search {
         model: Model,
@@ -126,11 +127,12 @@ impl Player {
                             model,
                         }
                     } else {
-                        let (style, views) = spec.style()?;
+                        let (style, views, sharpness) = spec.style()?;
                         Source::Network {
                             model,
                             style,
                             views,
+                            sharpness,
                         }
                     }
                 };
@@ -150,6 +152,7 @@ impl Player {
                 model,
                 style,
                 views,
+                sharpness,
             } => {
                 let build = match self.spec.policy {
                     Policy::Raw => Shuai::raw,
@@ -160,7 +163,8 @@ impl Player {
                     bot: build(Arc::clone(&model.network))
                         .with_evaluator(Arc::clone(&model.evaluators[0]))
                         .with_style(*style)
-                        .with_views(*views),
+                        .with_views(*views)
+                        .with_sharpness(*sharpness),
                     report,
                 })
             }
