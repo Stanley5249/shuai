@@ -165,53 +165,8 @@ impl Side {
 
     /// Returns the moves to compare, best first.
     pub fn choices<N: Copy + Into<f32>>(&mut self, view: &View, outputs: &[N]) -> Vec<Choice> {
-        let settings = self.settings;
-        let actions = self.seat.actions();
-        let chances = move_chances(outputs, &actions, SHARPNESS);
-        let mut choices: Vec<Choice> = (actions.iter().zip(chances))
-            .map(|(&action, chance)| {
-                let attack = if usize::from(action) == PASS {
-                    None
-                } else {
-                    self.seat.observer.frame().attack(action.into())
-                };
-                Choice::new(attack, chance)
-            })
-            .collect();
-        choices.sort_by(|a, b| b.chance.total_cmp(&a.chance));
-        let most = choices[0].chance;
-        // No position to play forward agrees with a game that is over.
-        let is_decided = self.seat.observer.is_decided();
-        choices.truncate(if is_decided { 1 } else { settings.candidates });
-        choices.retain(|choice| choice.chance >= most * settings.least);
-        if !settings.takes_advice && settings.plans == 0.0 {
-            return choices;
-        }
-        let observer = &self.seat.observer;
-        let thoughts = Thoughts::read(observer, &floats(outputs));
-        if settings.takes_advice {
-            let attack = self.strategy.choose(view, observer, &thoughts);
-            let mut advice = Choice::new(attack, 1.001 * most);
-            if settings.follows_advice {
-                advice.guide = Guide::Strategy(self.strategy.clone());
-            } else {
-                choices.retain(|choice| choice.attack != attack);
-            }
-            choices.insert(0, advice);
-        }
-        if settings.plans > 0.0 {
-            let current = (self.plan.take()).map(|plan| (plan, most));
-            let new = (plans(view, observer, &thoughts).into_iter())
-                .map(|plan| (plan, settings.plans * most));
-            for (mut plan, chance) in current.into_iter().chain(new) {
-                if let Some(attack) = plan.step(observer) {
-                    let mut choice = Choice::new(Some(attack), chance);
-                    choice.guide = Guide::Plan(plan);
-                    choices.push(choice);
-                }
-            }
-        }
-        choices
+        let frame = self.seat.observer.frame().clone();
+        self.choices_multi(view, &[frame], &[outputs])
     }
 
     /// Returns the moves to compare, best first, averaging probabilities across multiple viewpoints.
@@ -224,9 +179,6 @@ impl Side {
         frames: &[Frame],
         view_outputs: &[&[N]],
     ) -> Vec<Choice> {
-        if frames.len() <= 1 || view_outputs.len() <= 1 {
-            return self.choices(view, view_outputs[0]);
-        }
         let settings = self.settings;
         let base_actions = self.seat.actions();
         let attacks: Vec<Option<Attack>> = base_actions
@@ -261,6 +213,7 @@ impl Side {
             .collect();
         choices.sort_by(|a, b| b.chance.total_cmp(&a.chance));
         let most = choices[0].chance;
+        // No position to play forward agrees with a game that is over.
         let is_decided = self.seat.observer.is_decided();
         choices.truncate(if is_decided { 1 } else { settings.candidates });
         choices.retain(|choice| choice.chance >= most * settings.least);

@@ -16,7 +16,12 @@ use crate::side::{Choice, Turn};
 const PHASE_MARGIN: f32 = 1.25;
 
 /// A turn to search, with its multi-view frames, network outputs, and moves to compare.
-type Job<'a, 'b, N> = (&'a mut Turn<'b>, &'a [Frame], &'a [&'a [N]], &'a mut Vec<Choice>);
+type Job<'a, 'b, N> = (
+    &'a mut Turn<'b>,
+    &'a [Frame],
+    &'a [&'a [N]],
+    &'a mut Vec<Choice>,
+);
 
 /// Decides for many games at once on one [`Backend`].
 pub struct Searcher<B> {
@@ -82,9 +87,7 @@ impl<B: Backend> Searcher<B> {
             .map(|(_, turn)| turn)
             .collect();
         let choices = self.backend.team().map(
-            asked
-                .into_iter()
-                .zip(root_frames.iter().zip(&answers)),
+            asked.into_iter().zip(root_frames.iter().zip(&answers)),
             |(turn, (frames, view_outs))| turn.side.choices_multi(&turn.view, frames, view_outs),
         );
         for ((index, choices), place) in open.iter().zip(choices).zip(0..) {
