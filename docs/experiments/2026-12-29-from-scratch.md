@@ -49,6 +49,19 @@ A likely cause is that, with the result as the only reward, a player that keeps 
 
 With the land reward the gate made the network weaker. Use it for runs that reward only the result.
 
+## Should a timeout count as a zero?
+
+No. Two more runs repeated `dist_shape_ent` and scored a timeout as a finished game worth nothing. The default leaves the last step before a timeout out of the loss, and earlier steps use the critic's estimate there.
+
+| Default | Timeout as zero | Seeds | Wins, losses, draws of the default | 95% interval |
+| --- | --- | --- | --- | --- |
+| `dist_shape_ent` | `dist_shape_ent_zero` | 731, 731 | 81-44-3 |  |
+| `dist_shape_ent_s2` | `dist_shape_ent_zero_s2` | 732, 732 | 107-15-6 | 77% to 91% |
+| `dist_shape_ent` | `dist_shape_ent_zero_s2` | 731, 732 | 104-15-9 | 73% to 88% |
+| `dist_shape_ent_s2` | `dist_shape_ent_zero` | 732, 731 | 60-67-1 |  |
+
+The default won with both matched seeds. The last row shows how much two seeds can differ, so one pair of runs cannot settle a small effect. With close starts only about 6% of the last games reach the limit. Without them nearly all do, and neither rule produces a winner to learn from.
+
 ## Why did earlier evaluations show nothing?
 
 The arena plays the favorite move. A young network's favorite moves form loops, so earlier trials of these settings ended 0-0 with 64 draws. Round 250 and round 50 of `dist_win_ent` drew all 64 games at 6 to 13 steps with favorite moves, but 55-0 with 9 draws when both drew their moves. Judge young networks with `raw[sharpness=4]:`. V4800 does not need this.

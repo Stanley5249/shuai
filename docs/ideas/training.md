@@ -20,7 +20,9 @@ A reward for changes in land and army prevented that without a gate, and gave th
 
 ## What does a timeout teach?
 
-**Open.** A long game can end because the policy avoids combat, the opponent defends well or the recorder stops early. Separate a game-rule draw, a training cutoff and a failed client. Compare bootstrapping from the last estimate with waiting for completed trajectories. A penalty for taking too long can encourage a losing attack. Track the fraction of long games that reach the update, alongside win rate and non-loss rate.
+**Answered for short runs.** Leaving the last step of a timed-out game out of the loss [beat scoring the timeout as zero](../experiments/2026-12-29-from-scratch.md#should-a-timeout-count-as-a-zero) with both seeds. Close starts matter more, because they cut timeouts from nearly all games to about 6%.
+
+Still open is a week-long run, where long defensive games may return. A game can end because the policy avoids combat, the opponent defends well or the recorder stops early. Separate a game-rule draw, a training cutoff and a failed client. A penalty for taking too long can encourage a losing attack. Track the share of long games that reach the update, alongside win rate and non-loss rate.
 
 ## Can the bot learn the value of a city?
 
