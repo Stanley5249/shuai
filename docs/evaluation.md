@@ -184,7 +184,7 @@ Use a fresh directory and the native optimizer. Replace `42` with the flight num
 cargo build --release -p shuai-train
 out=$(mktemp -d)
 export SHUAI_RECORD="$out"
-SHUAI_SHAPE=small SHUAI_PPO="burn_in=0" tt-pilot record -- target/release/shuai-train ppo 731 "$out/model.safetensors" 2
+SHUAI_SHAPE=small SHUAI_PPO="burn_in=0" tt-pilot run --record ops -- target/release/shuai-train ppo 731 "$out/model.safetensors" 2
 tt-pilot query 42 --json "SELECT name, text AS run_id, c AS attempt_id, a AS round_id, b AS optimizer_step, end_ns - start_ns AS host_ns FROM events WHERE name LIKE 'shuai.%'" > "$out/spans.json"
 ```
 

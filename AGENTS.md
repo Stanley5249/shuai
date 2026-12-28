@@ -29,7 +29,7 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `pyproject.toml` declares the environments of OpenVINO (the default), `tt` and `verus`.
 
-After changing `python/`, run `pixi run -e tt check` and, on an available N300d, `tt-pilot run pixi run -e tt pytest -m device`. Put `tt-pilot run` before each command that opens the N300d, or `tt-pilot record` for profiling, add `-d` for long runs, and reset with `tt-pilot run tt-smi -r`. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state.
+After changing `python/`, run `pixi run -e tt check` and, on an available N300d, `tt-pilot run pixi run -e tt pytest -m device`. Use [tt-pilot](https://github.com/Stanley5249/tt-pilot/blob/main/docs/usage.md) for N300d jobs and recovery. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state.
 
 ### Accounts
 

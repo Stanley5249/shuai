@@ -32,7 +32,7 @@ Run raw, planned, single-view rollout and multi-view rollout on matched developm
 
 ## 4. Decide whether to scale
 
-Profile each architecture before and after the change on matched workloads. Queue each N300d command through `tt-pilot run` or capture a bounded profile with `tt-pilot record`. Check both chips when training. Separate startup, host waits, transfers and device time. Confirm throughput and live tail latency without the profiler. Recheck CPU and device agreement before interpreting speed.
+Profile each architecture before and after the change on matched workloads. Use a [short recording](../evaluation.md#match-a-training-update-to-a-tt-flight) on the N300d. Check both chips when training. Separate startup, host waits, transfers and device time. Confirm throughput and live tail latency without the profiler. Recheck CPU and device agreement before interpreting speed.
 
 First compare replay starts alone with a curriculum that also samples validated late positions. Use the same corrected encoder, random initialization schedule, opponents and time budget. Change one factor per comparison. Measure decisive games, timeouts, wasted batches, map reuse, games per hour and score against frozen opponents. Compare equal rounds and equal elapsed time. Stop on nonzero first KL, inconsistent resume, leakage or unexplained rules failures.
 
