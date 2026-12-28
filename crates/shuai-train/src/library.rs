@@ -204,7 +204,8 @@ impl Reader {
             .iter()
             .position(|&other| usize::from(other) == action)?;
         let (game, player) = (self.playback.game(), self.seat.player);
-        let home = self.record.replay.setup.generals[1 - player];
+        let home = game.view(1 - player, true).generals[1 - player]
+            .unwrap_or(self.record.replay.setup.generals[1 - player]);
         Some(Example {
             actions,
             choice,
@@ -239,14 +240,22 @@ impl Reader {
 
     /// Plays one turn, and opens another game at the end of this one.
     fn advance(&mut self, library: &[Arc<Record>]) {
-        let attack = self.attack();
+        let before = self.playback.game().moves().len();
         self.playback.tick();
         if self.playback.is_finished() || self.playback.game().winning_team().is_some() {
             let mut rng = self.rng.fork();
             *self = Self::open(library, self.schema, &mut rng);
             return;
         }
-        self.seat.observer.moved(attack);
+        let executed = self.playback.game().moves()[before..]
+            .iter()
+            .find(|step| step.player == self.seat.player)
+            .map(|step| Attack {
+                start: step.start,
+                end: step.end,
+                half: step.half,
+            });
+        self.seat.observer.moved(executed);
         self.seat.update(self.playback.game());
     }
 }

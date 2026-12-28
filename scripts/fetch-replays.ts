@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 type Entry = { id: string; started: number };
@@ -57,7 +57,9 @@ for (let i = 0; i < games.length; i += 6) {
       const path = join(folder, id + ".gior");
       if (await Bun.file(path).exists()) return;
       const response = await request(`https://generalsio-replays-na.s3.amazonaws.com/${id}.gior`);
-      await writeFile(path, await response.bytes(), { flag: "wx" });
+      const tmp = `${path}.partial.${process.pid}`;
+      await writeFile(tmp, await response.bytes());
+      await rename(tmp, path);
     }),
   );
   if (i % 600 === 0) console.log(i, "of", games.length);

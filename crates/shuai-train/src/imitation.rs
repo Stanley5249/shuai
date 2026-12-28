@@ -195,7 +195,8 @@ fn read(
 }
 
 fn grade(examples: &[Option<Example>], Batch { outputs, slopes }: Batch<'_>) -> Score {
-    let share = 1.0 / BOARDS as f32;
+    let valid = examples.iter().filter(|e| e.is_some()).count().max(1);
+    let share = 1.0 / valid as f32;
     (examples.par_iter())
         .zip(outputs.par_chunks_exact(BOARD_OUTPUTS))
         .zip(slopes.par_chunks_exact_mut(BOARD_OUTPUTS))

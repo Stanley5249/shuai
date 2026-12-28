@@ -7,7 +7,7 @@
 
 ## Check a change
 
-Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for checks, tests, API docs and [cargo-deny](https://embarkstudios.github.io/cargo-deny/). After changing `python/`, run `pixi run fmt` and `pixi run check` on Linux.
+Run `just` to list commands. Use `just fmt` before committing, `just check` for a quick check and `just ci` for checks, tests, API docs and [cargo-deny](https://embarkstudios.github.io/cargo-deny/). After changing `python/`, run `pixi run -e tt fmt` and `pixi run -e tt check` on Linux.
 
 To investigate an intermittent failure, run `just test-targets --stress-count 10`. Leave retries off so you can see each failure.
 
