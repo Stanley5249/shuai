@@ -322,8 +322,16 @@ pub(crate) struct Recorder {
     pub(crate) run_id: String,
     pub(crate) attempt_id: usize,
     root: PathBuf,
-    _lock: File,
+    lock: File,
     gradients: Vec<crate::device::MatrixGradient>,
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        // Explicit unlock releases flock immediately even if a concurrent fork/exec briefly
+        // duplicated the fd before O_CLOEXEC ran.
+        let _ = self.lock.unlock();
+    }
 }
 
 pub(crate) struct Round {
@@ -354,6 +362,7 @@ impl Recorder {
             "schema": 2, "seed": std::env::args().nth(2), "initial_rng": rng,
             "rounds": total.get(), "tables": TABLES, "ticks_per_round": TURNS,
             "width": shape.width, "layers": shape.layers, "heads": shape.heads, "hidden": shape.hidden,
+            "dynamics": shape.dynamics, "spatial": shape.spatial,
             "candidates": candidates, "native_optimizer": native,
         });
         Self::open(root, start, &config)
@@ -364,14 +373,6 @@ impl Recorder {
     pub(crate) fn open(root: PathBuf, start: usize, config: &Value) -> Result<Self> {
         let rounds = root.join("rounds");
         fs::create_dir_all(&rounds)?;
-        // Windows cannot lock a handle opened only for appending.
-        let lock = File::options()
-            .read(true)
-            .create(true)
-            .append(true)
-            .open(root.join(".lock"))?;
-        lock.try_lock()?;
-        let manifest = root.join("run.json");
         let git = |args: &[&str]| {
             Command::new("git")
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -383,6 +384,14 @@ impl Recorder {
         };
         let revision = git(&["rev-parse", "HEAD"]);
         let dirty = git(&["status", "--porcelain"]).map(|status| !status.is_empty());
+        // Windows cannot lock a handle opened only for appending.
+        let lock = File::options()
+            .read(true)
+            .create(true)
+            .append(true)
+            .open(root.join(".lock"))?;
+        lock.try_lock()?;
+        let manifest = root.join("run.json");
         let mut run = if manifest.exists() {
             let old: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
             if start == 1 || old["config"] != *config {
@@ -431,9 +440,34 @@ impl Recorder {
                 fs::rename(entry.path(), archive.join(entry.file_name()))?;
             }
         }
+        let metrics = root.join("metrics.jsonl");
+        if start > 1 && metrics.exists() {
+            let raw = fs::read_to_string(&metrics)?;
+            let mut kept = String::with_capacity(raw.len());
+            let mut rolled_back = false;
+            for line in raw.lines() {
+                let keep = serde_json::from_str::<Value>(line)
+                    .ok()
+                    .and_then(|v| v.get("round").and_then(Value::as_u64))
+                    .is_none_or(|round| round < start as u64);
+                if keep {
+                    kept.push_str(line);
+                    kept.push('\n');
+                } else {
+                    rolled_back = true;
+                }
+            }
+            if rolled_back {
+                fs::create_dir_all(&archive)?;
+                fs::write(archive.join("metrics.jsonl"), &raw)?;
+                let tmp = tempfile::NamedTempFile::new_in(&root)?;
+                fs::write(tmp.path(), kept)?;
+                tmp.persist(&metrics)?;
+            }
+        }
         Ok(Self {
             root,
-            _lock: lock,
+            lock,
             gradients: Vec::new(),
             run_id,
             attempt_id,

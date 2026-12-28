@@ -35,6 +35,21 @@ impl Plan {
         })
     }
 
+    /// Returns the steps and cursor of this plan for checkpointing.
+    #[must_use]
+    pub fn parts(&self) -> (&[Attack], usize) {
+        (&self.steps, self.next)
+    }
+
+    /// Reconstructs a plan from saved steps and cursor.
+    #[must_use]
+    pub fn from_parts(steps: Vec<Attack>, next: usize) -> Option<Self> {
+        (!steps.is_empty() && next <= steps.len()).then(|| Self {
+            steps: steps.into(),
+            next,
+        })
+    }
+
     /// Takes the next move that is still possible, or `None` once the plan is over.
     pub fn step(&mut self, observer: &Observer) -> Option<Attack> {
         while let Some(&step) = self.steps.get(self.next) {

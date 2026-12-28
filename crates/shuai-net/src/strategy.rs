@@ -59,6 +59,16 @@ fn scale(number: i32, by: f32) -> i32 {
     (number as f32 * by).round() as i32
 }
 
+/// Serializable snapshot of a [`Strategy`]'s style and sticky state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrategySnapshot {
+    pub style: Style,
+    pub attack_tile: Option<usize>,
+    pub city_target: Option<usize>,
+    pub rally_tile: Option<usize>,
+    pub gathering: Option<(Vec<Attack>, usize, usize)>,
+}
+
 /// Sticky macro state across turns so attack waves and city takes never oscillate.
 #[derive(Debug, Default, Clone)]
 pub struct Strategy {
@@ -80,6 +90,35 @@ impl Strategy {
         Self {
             style,
             ..Self::default()
+        }
+    }
+
+    /// Captures the strategy's full style and sticky state for exact checkpoint recovery.
+    #[must_use]
+    pub fn snapshot(&self) -> StrategySnapshot {
+        StrategySnapshot {
+            style: self.style,
+            attack_tile: self.attack_tile,
+            city_target: self.city_target,
+            rally_tile: self.rally_tile,
+            gathering: self.gathering.as_ref().map(|(plan, target)| {
+                let (steps, next) = plan.parts();
+                (steps.to_vec(), next, *target)
+            }),
+        }
+    }
+
+    /// Restores a strategy from a previously captured [`StrategySnapshot`].
+    #[must_use]
+    pub fn from_snapshot(snapshot: StrategySnapshot) -> Self {
+        Self {
+            style: snapshot.style,
+            attack_tile: snapshot.attack_tile,
+            city_target: snapshot.city_target,
+            rally_tile: snapshot.rally_tile,
+            gathering: snapshot.gathering.and_then(|(steps, next, target)| {
+                Plan::from_parts(steps, next).map(|plan| (plan, target))
+            }),
         }
     }
 

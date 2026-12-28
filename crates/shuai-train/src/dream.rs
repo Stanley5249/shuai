@@ -45,6 +45,7 @@ pub struct Score {
     pub entropy: f32,
     pub policy_boards: f32,
     pub other: f32,
+    pub other_boards: f32,
     pub win: f32,
     /// The error against the critic at the real position, and that of its first answer.
     pub critic: f32,
@@ -71,6 +72,7 @@ impl Score {
             entropy: self.entropy + other.entropy,
             policy_boards: self.policy_boards + other.policy_boards,
             other: self.other + other.other,
+            other_boards: self.other_boards + other.other_boards,
             win: self.win + other.win,
             critic: self.critic + other.critic,
             still_critic: self.still_critic + other.still_critic,
@@ -90,7 +92,7 @@ impl Score {
         serde_json::json!({
             "boards": self.boards,
             "policy_kl": (self.policy - self.entropy) / self.policy_boards.max(1.0),
-            "other_nll": self.other / self.policy_boards.max(1.0),
+            "other_nll": self.other / self.other_boards.max(1.0),
             "win_mse": mean(self.win),
             "critic_mse": mean(self.critic),
             "still_critic_mse": mean(self.still_critic),
@@ -135,7 +137,7 @@ pub fn plan(
             order[batch + step * boards + place % boards] =
                 u32::try_from(at).expect("a round fits in u32");
             // A game that ends leaves no later position, so its last one stays.
-            if at == start + step * BOARDS && !decisions[at].is_last {
+            if at == start + step * BOARDS && !decisions[at].is_last() {
                 at += BOARDS;
             }
         }
@@ -148,13 +150,23 @@ pub fn plan(
         |(batch, moves)| {
             for (place, &start) in starts[batch * boards..][..boards].iter().enumerate() {
                 let (chip, place_in_chip) = (place / share, place % share);
+                let mut ended = false;
                 for step in 0..steps {
                     let decision = &decisions[start + step * BOARDS];
                     let line = (chip * steps + step) * share + place_in_chip;
-                    write_moves(
-                        decision.moves(hidden[batch * boards + place]),
-                        &mut moves[line * MOVE_WORDS..][..MOVE_WORDS],
-                    );
+                    let step_moves = if ended {
+                        Moves {
+                            own: PASS,
+                            other: None,
+                            turn: decision.turn(),
+                        }
+                    } else {
+                        decision.moves(hidden[batch * boards + place])
+                    };
+                    write_moves(step_moves, &mut moves[line * MOVE_WORDS..][..MOVE_WORDS]);
+                    if decision.is_last() {
+                        ended = true;
+                    }
                 }
             }
         },
@@ -251,7 +263,7 @@ pub fn grade(
             } else {
                 sight_slopes.fill(Bf16::default());
             }
-            if end.is_none() && decision.is_last {
+            if end.is_none() && decision.is_last() {
                 end = Some(decision.result());
             }
             scores.push(score);
@@ -281,6 +293,7 @@ fn learn_answer(
                 .map(|(&action, &chance)| (action.into(), chance))
                 .collect()
         };
+        score.policy_boards = 1.0;
         score.policy = lesson.learn_every_action(&wanted, sharpness, weights.policy);
         score.entropy = -wanted
             .iter()
@@ -322,7 +335,7 @@ fn look(
     logits.push(sight.other_action(PASS));
     softmax_in_place(&mut logits);
     if let Some(action) = decision.other_action {
-        score.policy_boards = 1.0;
+        score.other_boards = 1.0;
         score.other = -logits[action].max(1e-9).ln();
         logits[action] -= 1.0;
         for (token, logits) in

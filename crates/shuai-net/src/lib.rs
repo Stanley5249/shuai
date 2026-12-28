@@ -29,7 +29,7 @@ pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::{ObservationSchema, Observer};
 pub use plan::{Plan, plans};
 pub use search::{SelfPlayCandidate, propose_selfplay_candidates};
-pub use strategy::{Strategy, Style};
+pub use strategy::{Strategy, StrategySnapshot, Style};
 use tactics::is_safe_move;
 pub use tactics::{OpeningPlan, OpeningStep, tactical_move};
 

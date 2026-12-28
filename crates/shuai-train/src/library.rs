@@ -90,10 +90,19 @@ pub struct Script {
 }
 
 impl Script {
-    pub fn pick(library: &[Arc<Record>], rng: &mut Rng) -> Self {
+    pub fn at(library: &[Arc<Record>], index: usize) -> Self {
         Self {
-            record: Arc::clone(&library[rng.usize(..library.len())]),
+            record: Arc::clone(&library[index]),
             next: 0,
+        }
+    }
+
+    pub fn advance_to(&mut self, turn: u32) {
+        let moves = &self.record.replay.moves;
+        while let Some(step) = moves.get(self.next)
+            && step.turn < turn
+        {
+            self.next += 1;
         }
     }
 

@@ -8,20 +8,21 @@ use std::error::Error;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use parquet_derive::ParquetRecordWriter;
 use rayon::prelude::*;
+use safetensors::tensor::{Dtype, SafeTensors, TensorView, serialize_to_file};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
     Answer, HORIZONS, Moves, Network, ObservationSchema, OpeningPlan, OpeningStep, PASS, RESOURCES,
-    Strategy, Style, Thoughts, resources, tactical_move,
+    Strategy, StrategySnapshot, Style, Thoughts, resources, tactical_move,
 };
 use shuai_sim::prelude::*;
 
@@ -38,8 +39,8 @@ use crate::save;
 use crate::seat::{Labels, Seat};
 use crate::sparse::{Place, Sheet};
 use shuai_search::tick_with_moves;
-use shuai_search::{Cores, Team, run_when_idle};
-use shuai_search::{mean_output, move_chances, sigmoid, softmax_in_place};
+use shuai_search::{Cores, Team};
+use shuai_search::{mean_output, sigmoid};
 
 const TABLES: usize = BOARDS / 2;
 const HALF_TABLES: usize = HALF / 2;
@@ -48,11 +49,7 @@ const WARMUP_STEPS: f32 = 200.0;
 const SAVE: usize = 10;
 /// Turns at which a round reports the policy's land.
 const GROWTH: [u32; 3] = [100, 150, 200];
-/// Threads that plan the openings of the next games while the others play.
-const PLANNERS: usize = 5;
-/// Planned openings to choose from. New ones keep replacing others.
-const SHELF: usize = 2048;
-/// Cores that the team leaves to the threads of TTNN, which wait for the card, and to planners.
+/// Cores that the team leaves to the threads of TTNN, which wait for the card.
 pub const SPARE_CORES: usize = 8;
 /// Decisions that a thread grades at a time.
 const GRADED: usize = 8;
@@ -135,6 +132,10 @@ struct Settings {
     dream_board: f32,
     #[serde(default)]
     dream_economy: f32,
+    /// Optional legacy ablation flag: treat time-limit truncations as 0-value terminals.
+    /// Defaults to `false` (mask truncated boundary steps so earlier steps bootstrap cleanly).
+    #[serde(default)]
+    truncate_as_terminal: bool,
     /// Ends a short test after this round but keeps the schedule of the whole run.
     last_round: usize,
 }
@@ -183,6 +184,7 @@ impl Default for Settings {
             dream_latent: 0.0,
             dream_board: 2.0,
             dream_economy: 5.0,
+            truncate_as_terminal: false,
             last_round: usize::MAX,
         }
     }
@@ -190,26 +192,82 @@ impl Default for Settings {
 
 impl Settings {
     fn from_env() -> Result<Self, Box<dyn Error>> {
+        Self::parse(std::env::var("SHUAI_PPO").ok().as_deref().unwrap_or(""))
+    }
+
+    fn parse(text: &str) -> Result<Self, Box<dyn Error>> {
         let mut settings = serde_json::to_value(Self::default())?;
-        if let Ok(text) = std::env::var("SHUAI_PPO") {
-            for item in text.split(',').filter(|item| !item.is_empty()) {
-                let (key, number) = item.split_once('=').ok_or("SHUAI_PPO needs key=number")?;
-                let known = settings
-                    .get_mut(key)
-                    .ok_or_else(|| format!("unknown PPO setting {key}"))?;
-                *known = serde_json::from_str(number)?;
-            }
+        for item in text.split(',').filter(|item| !item.is_empty()) {
+            let (key, number) = item.split_once('=').ok_or("SHUAI_PPO needs key=number")?;
+            let known = settings
+                .get_mut(key)
+                .ok_or_else(|| format!("unknown PPO setting {key}"))?;
+            *known = serde_json::from_str(number)?;
         }
         let settings: Self = serde_json::from_value(settings)?;
-        if settings.ticks == 0 || settings.epochs == 0 {
+        settings.validate()?;
+        Ok(settings)
+    }
+
+    fn validate(&self) -> Result<(), Box<dyn Error>> {
+        if self.ticks == 0 || self.epochs == 0 {
             return Err("PPO needs at least one tick and one epoch".into());
         }
-        if !matches!(settings.keep_percent, 25 | 50 | 100)
-            || !settings.ticks.is_multiple_of(100 / settings.keep_percent)
+        if !matches!(self.keep_percent, 25 | 50 | 100)
+            || !self.ticks.is_multiple_of(100 / self.keep_percent)
         {
             return Err("keep_percent must be 25, 50 or 100 and retain whole batches".into());
         }
-        Ok(settings)
+        if !(0.0..=1.0).contains(&self.gamma) || self.gamma == 0.0 {
+            return Err("gamma must be in (0, 1]".into());
+        }
+        if !(0.0..=1.0).contains(&self.lambda) {
+            return Err("lambda must be in [0, 1]".into());
+        }
+        if self.clip <= 0.0 || !self.clip.is_finite() {
+            return Err("clip must be positive and finite".into());
+        }
+        if self.rate <= 0.0 || !self.rate.is_finite() {
+            return Err("rate must be positive and finite".into());
+        }
+        if self.grad_clip <= 0.0 || !self.grad_clip.is_finite() {
+            return Err("grad_clip must be positive and finite".into());
+        }
+        if self.sharpness <= 0.0 || !self.sharpness.is_finite() {
+            return Err("sharpness must be positive and finite".into());
+        }
+        if self.entropy < 0.0 || !self.entropy.is_finite() {
+            return Err("entropy must be non-negative and finite".into());
+        }
+        if self.lesson < 0.0 || self.rival < 0.0 || self.lesson + self.rival > 1.0 {
+            return Err("lesson and rival must be non-negative with lesson + rival <= 1".into());
+        }
+        if !(0.0..=1.0).contains(&self.humans) || !(0.0..=1.0).contains(&self.league) {
+            return Err("humans and league must be in [0, 1]".into());
+        }
+        if self.dreams > 0
+            && (self.dream_steps == 0
+                || self.ticks <= self.dream_steps
+                || !self.dreams.is_multiple_of(CHIPS)
+                || self.dreams > BOARDS)
+        {
+            return Err(
+                "dreams requires 0 < dream_steps < ticks and dreams divisible by CHIPS and <= BOARDS"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns whether two configs agree on all training-affecting fields (ignoring `last_round`).
+    fn matches_for_resume(&self, other: &Self) -> bool {
+        Self {
+            last_round: 0,
+            ..*self
+        } == Self {
+            last_round: 0,
+            ..*other
+        }
     }
 
     fn dreams(&self) -> Option<Dreams> {
@@ -255,9 +313,14 @@ pub struct Start {
 }
 
 impl Start {
-    /// Repeats a game of people from its first turn.
-    fn repeat(library: &[Arc<Record>], schema: ObservationSchema, rng: &mut Rng) -> Self {
-        let script = Script::pick(library, rng);
+    /// Repeats a specific recorded game from its first turn.
+    fn repeat_at(
+        library: &[Arc<Record>],
+        index: usize,
+        schema: ObservationSchema,
+        rng: &mut Rng,
+    ) -> Self {
+        let script = Script::at(library, index);
         let setup = script.setup().clone();
         let game = Game::new(&setup).expect("the library plays its games");
         Self {
@@ -297,21 +360,6 @@ impl Start {
             homes,
             seats,
             limit,
-            script: None,
-        }
-    }
-
-    /// Starts the same game once more.
-    fn again(&self) -> Self {
-        Self {
-            seed: self.seed,
-            setup: self.setup.clone(),
-            log: None,
-            tier: self.tier,
-            game: self.game.clone(),
-            homes: self.homes,
-            seats: self.seats.clone(),
-            limit: self.limit,
             script: None,
         }
     }
@@ -375,8 +423,23 @@ fn play_opening(game: &mut Game, seats: &mut [Seat; 2], end: u32) {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+enum TableOrigin {
+    Generated {
+        seed: u64,
+        progress_bits: u32,
+        small_maps_bits: u32,
+    },
+    Script {
+        index: usize,
+        seat_seed: u64,
+    },
+}
+
 struct Table {
+    origin: TableOrigin,
     now: Start,
+    moves: [Vec<Option<Attack>>; 2],
     rng: Rng,
     potential: f32,
     /// Land of the policy's seats at the turns of [`GROWTH`], and how many seats that sums.
@@ -389,15 +452,17 @@ struct Table {
 }
 
 impl Table {
-    fn new(planners: &Planners, settings: Settings, has_rival: bool, mut rng: Rng) -> Self {
-        let now = planners.next(settings, &mut rng);
+    fn new(starts: &StartSource, settings: Settings, has_rival: bool, mut rng: Rng) -> Self {
+        let (now, origin) = starts.next(settings, &mut rng);
         let meets_rival = has_rival && now.script.is_none() && rng.f32() < settings.league;
         Self {
+            origin,
             strategies: now.strategies(settings, meets_rival, &mut rng),
             has_rival,
             meets_rival,
             potential: now.potential(),
             growth: Default::default(),
+            moves: [Vec::new(), Vec::new()],
             now,
             rng,
         }
@@ -408,8 +473,12 @@ impl Table {
         [0, 1].map(|seat| sheet.add(2 * table + seat, &self.now.seats[seat].observer))
     }
 
-    fn restart(&mut self, planners: &Planners, settings: Settings) {
-        self.now = planners.next(settings, &mut self.rng);
+    fn restart(&mut self, starts: &StartSource, settings: Settings) {
+        let (now, origin) = starts.next(settings, &mut self.rng);
+        self.origin = origin;
+        self.now = now;
+        self.moves[0].clear();
+        self.moves[1].clear();
         self.potential = self.now.potential();
         self.growth = Default::default();
         self.meets_rival =
@@ -458,102 +527,91 @@ fn pick_style(rng: &mut Rng) -> Style {
     }
 }
 
-/// Threads that keep a shelf of games past their planned opening.
-///
-/// Planning takes longer than some rounds, so a table takes any game from the shelf instead of
-/// waiting. A game that comes twice still goes another way, because the policy samples.
-struct Planners {
+/// Deterministic generator of new PPO games, replacing the old nondeterministic background shelf.
+struct StartSource {
     library: Vec<Arc<Record>>,
+    small_maps: f32,
     schema: ObservationSchema,
-    shelf: Arc<Shelf>,
-    threads: Vec<JoinHandle<()>>,
-}
-
-struct Shelf {
-    starts: Mutex<Vec<Arc<Start>>>,
-    /// The bits of how far the run is, from 0 to 1.
+    /// The bits of how far the run is, from 0 to 1 (updated only between rounds).
     progress: AtomicU32,
-    is_over: AtomicBool,
 }
 
-impl Planners {
-    fn start(
+impl StartSource {
+    fn new(
         library: Vec<Arc<Record>>,
         progress: f32,
         small_maps: f32,
         schema: ObservationSchema,
-        rng: &mut Rng,
     ) -> Self {
-        let seeds: Vec<u64> = (0..TABLES).map(|_| rng.u64(..)).collect();
-        let starts = (seeds.into_par_iter())
-            .map(|seed| Arc::new(Start::new(seed, progress, small_maps, schema)))
-            .collect();
-        let shelf = Arc::new(Shelf {
-            starts: Mutex::new(starts),
-            progress: AtomicU32::new(progress.to_bits()),
-            is_over: AtomicBool::new(false),
-        });
-        let threads = (0..PLANNERS)
-            .map(|_| {
-                let (shelf, rng) = (Arc::clone(&shelf), rng.fork());
-                std::thread::spawn(move || {
-                    run_when_idle();
-                    shelf.fill(small_maps, schema, rng);
-                })
-            })
-            .collect();
         Self {
             library,
+            small_maps,
             schema,
-            shelf,
-            threads,
+            progress: AtomicU32::new(progress.to_bits()),
         }
     }
 
-    fn next(&self, settings: Settings, rng: &mut Rng) -> Start {
+    fn next(&self, settings: Settings, rng: &mut Rng) -> (Start, TableOrigin) {
         if !self.library.is_empty() && rng.f32() < settings.humans {
-            Start::repeat(&self.library, self.schema, rng)
+            let index = rng.usize(..self.library.len());
+            let seat_seed = rng.u64(..);
+            let start = Start::repeat_at(
+                &self.library,
+                index,
+                self.schema,
+                &mut Rng::with_seed(seat_seed),
+            );
+            (start, TableOrigin::Script { index, seat_seed })
         } else {
-            self.take(rng)
+            let seed = rng.u64(..);
+            let progress_bits = self.progress.load(Ordering::Relaxed);
+            let start = Start::new(
+                seed,
+                f32::from_bits(progress_bits),
+                self.small_maps,
+                self.schema,
+            );
+            (
+                start,
+                TableOrigin::Generated {
+                    seed,
+                    progress_bits,
+                    small_maps_bits: self.small_maps.to_bits(),
+                },
+            )
         }
     }
 
-    fn take(&self, rng: &mut Rng) -> Start {
-        let start = {
-            let starts = self.shelf.starts.lock().expect("no planner panics");
-            Arc::clone(&starts[rng.usize(..starts.len())])
-        };
-        start.again()
-    }
-
-    fn set_progress(&self, progress: f32) {
-        (self.shelf.progress).store(progress.to_bits(), Ordering::Relaxed);
-    }
-}
-
-impl Shelf {
-    fn fill(&self, small_maps: f32, schema: ObservationSchema, mut rng: Rng) {
-        let mut place = rng.usize(..SHELF);
-        while !self.is_over.load(Ordering::Relaxed) {
-            let progress = f32::from_bits(self.progress.load(Ordering::Relaxed));
-            let start = Arc::new(Start::new(rng.u64(..), progress, small_maps, schema));
-            let mut starts = self.starts.lock().expect("no planner panics");
-            if starts.len() < SHELF {
-                starts.push(start);
-            } else {
-                starts[place] = start;
-                place = (place + 1) % SHELF;
+    fn rebuild(&self, origin: TableOrigin) -> Result<Start, String> {
+        match origin {
+            TableOrigin::Generated {
+                seed,
+                progress_bits,
+                small_maps_bits,
+            } => Ok(Start::new(
+                seed,
+                f32::from_bits(progress_bits),
+                f32::from_bits(small_maps_bits),
+                self.schema,
+            )),
+            TableOrigin::Script { index, seat_seed } => {
+                if index >= self.library.len() {
+                    return Err(
+                        "checkpoint references a human replay missing from SHUAI_HUMANS".to_owned(),
+                    );
+                }
+                Ok(Start::repeat_at(
+                    &self.library,
+                    index,
+                    self.schema,
+                    &mut Rng::with_seed(seat_seed),
+                ))
             }
         }
     }
-}
 
-impl Drop for Planners {
-    fn drop(&mut self) {
-        self.shelf.is_over.store(true, Ordering::Relaxed);
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
+    fn set_progress(&self, progress: f32) {
+        self.progress.store(progress.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -573,6 +631,8 @@ pub struct Decision {
     pub choice: usize,
     /// The chance of each action when it was played.
     pub chances: Vec<f32>,
+    /// Exact log-probability of the chosen action when it was played.
+    pub old_log_prob: f32,
     pub truth: Truth,
     turn: u32,
     /// The moves of both players on the seat's board, even if they did not come from the policy.
@@ -588,7 +648,10 @@ pub struct Decision {
     win: f32,
     /// The shaped reward of the tick and the reward of its result.
     rewards: [f32; 2],
-    pub is_last: bool,
+    /// True when the game ended with a natural winner/loser on this tick.
+    pub is_terminated: bool,
+    /// True when the game hit its turn limit without a winner on this tick.
+    pub is_truncated: bool,
     pub source: Source,
     advantage: f32,
     pub value_target: f32,
@@ -596,6 +659,18 @@ pub struct Decision {
 }
 
 impl Decision {
+    /// Returns whether this tick ended the episode (naturally or by time limit).
+    #[must_use]
+    pub const fn is_last(&self) -> bool {
+        self.is_terminated || self.is_truncated
+    }
+
+    /// Returns the turn of this decision.
+    #[must_use]
+    pub const fn turn(&self) -> u32 {
+        self.turn
+    }
+
     /// Returns what both players did, or only the own move for a dream that is `blind`.
     pub fn moves(&self, blind: bool) -> Moves {
         Moves {
@@ -672,6 +747,10 @@ struct PpoUpdate {
 #[derive(Default, Clone, Copy)]
 struct Score {
     boards: f32,
+    /// Active `Source::Policy` (non-truncated) decisions that received PPO policy metrics.
+    policy_boards: f32,
+    /// On-policy decisions that received critic (`value`/`win`) updates.
+    critic_boards: f32,
     /// Decisions to imitate, and the sum of the policy's chances for them.
     taught: f32,
     taught_chance: f32,
@@ -696,6 +775,8 @@ impl Score {
     fn plus(self, other: Self) -> Self {
         Self {
             boards: self.boards + other.boards,
+            policy_boards: self.policy_boards + other.policy_boards,
+            critic_boards: self.critic_boards + other.critic_boards,
             taught: self.taught + other.taught,
             taught_chance: self.taught_chance + other.taught_chance,
             policy_loss: self.policy_loss + other.policy_loss,
@@ -722,7 +803,254 @@ struct Progress {
     round: usize,
     updates: usize,
     shape: [usize; 5],
+    #[serde(default)]
+    spatial: bool,
+    #[serde(default = "default_legacy_obs")]
+    obs: String,
     settings: Settings,
+    #[serde(default)]
+    rng: u64,
+}
+
+fn default_legacy_obs() -> String {
+    ObservationSchema::LegacyTurnLog
+        .as_metadata_str()
+        .to_owned()
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedStyle {
+    patience: f32,
+    caution: f32,
+    growth: f32,
+    reach: f32,
+    cities: f32,
+    watch: f32,
+    strike: f32,
+}
+
+impl From<Style> for SavedStyle {
+    fn from(s: Style) -> Self {
+        Self {
+            patience: s.patience,
+            caution: s.caution,
+            growth: s.growth,
+            reach: s.reach,
+            cities: s.cities,
+            watch: s.watch,
+            strike: s.strike,
+        }
+    }
+}
+
+impl From<SavedStyle> for Style {
+    fn from(s: SavedStyle) -> Self {
+        Self {
+            patience: s.patience,
+            caution: s.caution,
+            growth: s.growth,
+            reach: s.reach,
+            cities: s.cities,
+            watch: s.watch,
+            strike: s.strike,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedStrategy {
+    style: SavedStyle,
+    attack_tile: Option<usize>,
+    city_target: Option<usize>,
+    rally_tile: Option<usize>,
+    gathering: Option<(Vec<Attack>, usize, usize)>,
+}
+
+impl From<StrategySnapshot> for SavedStrategy {
+    fn from(s: StrategySnapshot) -> Self {
+        Self {
+            style: s.style.into(),
+            attack_tile: s.attack_tile,
+            city_target: s.city_target,
+            rally_tile: s.rally_tile,
+            gathering: s.gathering,
+        }
+    }
+}
+
+impl From<SavedStrategy> for Strategy {
+    fn from(s: SavedStrategy) -> Self {
+        Self::from_snapshot(StrategySnapshot {
+            style: s.style.into(),
+            attack_tile: s.attack_tile,
+            city_target: s.city_target,
+            rally_tile: s.rally_tile,
+            gathering: s.gathering,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedTable {
+    origin: TableOrigin,
+    moves: [Vec<Option<Attack>>; 2],
+    rng: u64,
+    potential: f32,
+    growth: [[f32; 2]; GROWTH.len()],
+    strategies: [Option<SavedStrategy>; 2],
+    has_rival: bool,
+    meets_rival: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedLeague {
+    now: serde_json::Value,
+    past_rounds: Vec<usize>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PpoCheckpoint {
+    progress: Progress,
+    tables: Vec<SavedTable>,
+    league: SavedLeague,
+}
+
+type LoadedCheckpoint = (PpoCheckpoint, Option<Vec<f32>>);
+
+impl PpoCheckpoint {
+    fn capture(progress: &Progress, tables: &[Table], league: &League) -> Self {
+        Self {
+            progress: Progress {
+                seed: progress.seed,
+                rounds: progress.rounds,
+                round: progress.round,
+                updates: progress.updates,
+                shape: progress.shape,
+                spatial: progress.spatial,
+                obs: progress.obs.clone(),
+                settings: progress.settings,
+                rng: progress.rng,
+            },
+            tables: tables
+                .iter()
+                .map(|table| SavedTable {
+                    origin: table.origin,
+                    moves: table.moves.clone(),
+                    rng: table.rng.get_seed(),
+                    potential: table.potential,
+                    growth: table.growth,
+                    strategies: table
+                        .strategies
+                        .each_ref()
+                        .map(|s| s.as_ref().map(|one| one.snapshot().into())),
+                    has_rival: table.has_rival,
+                    meets_rival: table.meets_rival,
+                })
+                .collect(),
+            league: SavedLeague {
+                now: league.now.clone(),
+                past_rounds: league.past.iter().map(|&(round, _)| round).collect(),
+            },
+        }
+    }
+
+    fn save_atomic(
+        &self,
+        path: &Path,
+        stream: &mut Stream,
+        rival_weights: Option<&[f32]>,
+    ) -> Result<(), Box<dyn Error>> {
+        let mut staging_name = path.file_name().unwrap_or_default().to_os_string();
+        staging_name.push(format!(".pending.{}", std::process::id()));
+        let staging = path.with_file_name(staging_name);
+        stream.device().save_checkpoint(&staging)?;
+        let bytes = fs::read(&staging)?;
+        let (_, header) = SafeTensors::read_metadata(&bytes)?;
+        let mut tensors = SafeTensors::deserialize(&bytes)?.tensors();
+        let data = serde_json::to_vec(self)?;
+        tensors.push((
+            "ppo_v1".into(),
+            TensorView::new(Dtype::U8, vec![data.len()], &data)?,
+        ));
+        let rival_bytes: Vec<u8>;
+        if let Some(weights) = rival_weights {
+            rival_bytes = weights.iter().flat_map(|w| w.to_le_bytes()).collect();
+            tensors.push((
+                "league_rival".into(),
+                TensorView::new(Dtype::F32, vec![weights.len()], &rival_bytes)?,
+            ));
+        }
+        serialize_to_file(tensors, header.metadata().clone(), &staging)?;
+        fs::rename(&staging, path)?;
+        Ok(())
+    }
+
+    fn load(path: &Path) -> Result<LoadedCheckpoint, Box<dyn Error>> {
+        let bytes = fs::read(path)?;
+        let safetensors = SafeTensors::deserialize(&bytes)?;
+        let tensor = safetensors.tensor("ppo_v1").map_err(|_| {
+            "PPO resume requires an atomic ppo_v1 checkpoint (not raw optimizer state or weights)"
+        })?;
+        let checkpoint: Self = serde_json::from_slice(tensor.data())?;
+        let rival = match safetensors.tensor("league_rival") {
+            Ok(tensor) if tensor.dtype() == Dtype::F32 => {
+                let (chunks, _) = tensor.data().as_chunks::<4>();
+                Some(chunks.iter().map(|&b| f32::from_le_bytes(b)).collect())
+            }
+            _ => None,
+        };
+        Ok((checkpoint, rival))
+    }
+
+    fn restore_tables(
+        self,
+        starts: &StartSource,
+    ) -> Result<(Progress, Vec<Table>, SavedLeague), Box<dyn Error>> {
+        if self.tables.len() != TABLES {
+            return Err(format!(
+                "checkpoint has {} tables, expected {TABLES}",
+                self.tables.len()
+            )
+            .into());
+        }
+        let tables: Result<Vec<Table>, String> = self
+            .tables
+            .into_par_iter()
+            .map(|saved| -> Result<Table, String> {
+                if saved.moves[0].len() != saved.moves[1].len() {
+                    return Err("unequal move counts in saved PPO table".to_owned());
+                }
+                let mut now = starts.rebuild(saved.origin)?;
+                for (&m0, &m1) in saved.moves[0].iter().zip(&saved.moves[1]) {
+                    let executed = tick_with_moves(&mut now.game, [m0, m1]);
+                    for (player, seat) in now.seats.iter_mut().enumerate() {
+                        seat.observer.moved(executed[player]);
+                    }
+                    if now.game.winning_team().is_some() || now.game.turn() >= now.limit {
+                        return Err("checkpoint contains a finished active PPO table".to_owned());
+                    }
+                    for seat in &mut now.seats {
+                        seat.update(&now.game);
+                    }
+                }
+                if let Some(script) = &mut now.script {
+                    script.advance_to(now.game.turn());
+                }
+                Ok(Table {
+                    origin: saved.origin,
+                    now,
+                    moves: saved.moves,
+                    rng: Rng::with_seed(saved.rng),
+                    potential: saved.potential,
+                    growth: saved.growth,
+                    strategies: saved.strategies.map(|s| s.map(Strategy::from)),
+                    has_rival: saved.has_rival,
+                    meets_rival: saved.meets_rival,
+                })
+            })
+            .collect();
+        Ok((self.progress, tables?, self.league))
+    }
 }
 
 enum RecordJob {
@@ -830,8 +1158,9 @@ impl Drop for BackgroundRecorder {
 
 /// Trains from `first` for a fixed number of rounds.
 ///
-/// `SHUAI_CHECKPOINT` stores the optimizer. A run that resumes from it with `SHUAI_RESUME`
-/// keeps its schedule but starts new games. `SHUAI_RECORD` receives Parquet rounds and `metrics.jsonl`.
+/// `SHUAI_CHECKPOINT` stores an atomic single-file checkpoint (`ppo_v1` + optimizer tensors).
+/// Resuming with `SHUAI_RESUME` restores the exact optimizer, RNGs, active games, and schedule.
+/// `SHUAI_RECORD` receives Parquet rounds and `metrics.jsonl`.
 #[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
 pub fn train(
     python: &str,
@@ -843,6 +1172,9 @@ pub fn train(
     let settings = Settings::from_env()?;
     let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let (checkpoint, resume) = (path("SHUAI_CHECKPOINT"), path("SHUAI_RESUME"));
+    if checkpoint.as_deref() == Some(output) || resume.as_deref() == Some(output) {
+        return Err("use separate paths for inference weights and PPO checkpoints".into());
+    }
     let (snapshots, record) = (path("SHUAI_SNAPSHOTS"), path("SHUAI_RECORD"));
     for folder in [&snapshots, &record].into_iter().flatten() {
         fs::create_dir_all(folder)?;
@@ -850,6 +1182,8 @@ pub fn train(
     let gradient_interval =
         std::env::var("SHUAI_GRADIENT_INTERVAL").map_or(Ok(64_usize), |value| value.parse())?;
     let shape = first.shape();
+    let schema = first.schema();
+    let last_round = rounds.get().min(settings.last_round);
     let mut state = Progress {
         seed: rng.get_seed(),
         rounds: rounds.get(),
@@ -862,8 +1196,38 @@ pub fn train(
             shape.hidden,
             shape.dynamics,
         ],
+        spatial: shape.spatial,
+        obs: schema.as_metadata_str().to_owned(),
         settings,
+        rng: rng.get_seed(),
     };
+    let library = match path("SHUAI_HUMANS") {
+        Some(folder) if settings.humans > 0.0 => library::read(&folder)?,
+        _ => Vec::new(),
+    };
+    let loaded_checkpoint = if let Some(path) = &resume {
+        let (ckpt, rival_weights) = PpoCheckpoint::load(path)?;
+        let saved = &ckpt.progress;
+        if saved.shape != state.shape
+            || saved.spatial != state.spatial
+            || saved.obs != state.obs
+            || saved.rounds != state.rounds
+            || saved.seed != state.seed
+            || !saved.settings.matches_for_resume(&settings)
+            || saved.round == 0
+            || saved.round >= saved.rounds
+            || saved.round >= last_round
+        {
+            return Err(
+                "incompatible or complete PPO checkpoint: use the original seed, shape, obs schema, settings, and total rounds"
+                    .into(),
+            );
+        }
+        Some((ckpt, rival_weights))
+    } else {
+        None
+    };
+
     let cores = Cores::split(SPARE_CORES);
     cores.leave_team();
     let mut stream = Stream::start(
@@ -874,23 +1238,55 @@ pub fn train(
         settings.dreams(),
         settings.league > 0.0,
     )?;
-    if let Some(path) = &resume {
-        let saved: Progress = serde_json::from_slice(&fs::read(schedule_path(path))?)?;
-        if saved.shape != state.shape || saved.rounds != state.rounds || saved.seed != state.seed {
-            return Err("resume with the original seed, shape and total rounds".into());
+    let starts = StartSource::new(library, 0.0, settings.small_maps, schema);
+    let mut league = League::open(snapshots.as_deref(), 0, first)?;
+    let (mut tables, resumed) = if let (Some(path), Some((ckpt, rival_weights))) =
+        (&resume, loaded_checkpoint)
+    {
+        let opt_steps = stream.device().load_checkpoint(path)?;
+        if opt_steps != ckpt.progress.updates {
+            return Err("PPO optimizer step mismatch between checkpoint tensors and state".into());
         }
-        state = Progress { settings, ..saved };
-        state.updates = stream.device().load_checkpoint(path)?;
-        rng = Rng::with_seed(state.seed ^ state.round as u64);
+        let (saved_progress, restored_tables, saved_league) = ckpt.restore_tables(&starts)?;
+        state = Progress {
+            settings,
+            ..saved_progress
+        };
+        rng = Rng::with_seed(state.rng);
+        league = League::open(snapshots.as_deref(), state.round, first)?;
+        league.now = saved_league.now;
+        if let Some(weights) = rival_weights {
+            if settings.league > 0.0 {
+                stream.load_rival(&weights)?;
+            }
+            league.current_weights = Some(weights);
+        }
+        (restored_tables, true)
     } else {
         stream
             .device()
             .init_optimizer(first.weights(), AVERAGE_KEEP)?;
-    }
+        let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
+        let tables: Vec<Table> = (rngs.into_par_iter().enumerate())
+            .map(|(index, rng)| {
+                let has_rival = (2 * index + 2).is_multiple_of(RIVAL_STRIDE);
+                Table::new(&starts, settings, has_rival, rng)
+            })
+            .collect();
+        (tables, false)
+    };
     let recorder = record
         .map(|root| {
-            let config = json!({"schema": 2, "trainer": "ppo", "seed": state.seed, "rounds": state.rounds,
-                "shape": state.shape, "tables": TABLES});
+            let config = json!({
+                "schema": 2,
+                "trainer": "ppo",
+                "seed": state.seed,
+                "rounds": state.rounds,
+                "shape": state.shape,
+                "spatial": state.spatial,
+                "obs": state.obs,
+                "tables": TABLES,
+            });
             if state.round == 0 && root.join("metrics.jsonl").exists() {
                 return Err("choose a fresh SHUAI_RECORD directory for PPO".into());
             }
@@ -905,42 +1301,34 @@ pub fn train(
         })));
     }
 
-    let begin = state.round as f32 / state.rounds as f32;
-    let library = match path("SHUAI_HUMANS") {
-        Some(folder) if settings.humans > 0.0 => library::read(&folder)?,
-        _ => Vec::new(),
-    };
-    let schema = first.schema();
-    let planners = Planners::start(library, begin, settings.small_maps, schema, &mut rng);
-    let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
-    let mut tables: Vec<Table> = (rngs.into_par_iter().enumerate())
-        .map(|(index, rng)| {
-            let has_rival = (2 * index + 2).is_multiple_of(RIVAL_STRIDE);
-            Table::new(&planners, settings, has_rival, rng)
-        })
-        .collect();
     let mut team = Team::on(&cores);
-    let mut league = League::open(snapshots.as_deref(), state.round, first)?;
-    if settings.league > 0.0 {
-        stream.load_rival(league.pick(&mut rng))?;
+    if !resumed {
+        if settings.league > 0.0 {
+            let rival = league.pick(&mut rng).to_vec();
+            stream.load_rival(&rival)?;
+            league.current_weights = Some(rival);
+        }
+        if settings.burn_in > 0 {
+            play(
+                &mut stream,
+                &mut team,
+                &mut tables,
+                &starts,
+                settings,
+                settings.burn_in,
+                &mut Rollout::default(),
+            )?;
+        }
     }
-    play(
-        &mut stream,
-        &mut team,
-        &mut tables,
-        &planners,
-        settings,
-        settings.burn_in,
-        &mut Rollout::default(),
-    )?;
     let profile = std::env::var("SHUAI_PROFILE").as_deref() == Ok("1");
     let started = Instant::now();
-    let last_round = state.rounds.min(settings.last_round);
     while state.round < last_round {
         let progress = state.round as f32 / state.rounds as f32;
-        planners.set_progress(progress);
-        if settings.league > 0.0 && state.round.is_multiple_of(League::ROUNDS) {
-            stream.load_rival(league.pick(&mut rng))?;
+        starts.set_progress(progress);
+        if settings.league > 0.0 && state.round > 0 && state.round.is_multiple_of(League::ROUNDS) {
+            let rival = league.pick(&mut rng).to_vec();
+            stream.load_rival(&rival)?;
+            league.current_weights = Some(rival);
         }
         state.round += 1;
         let clock = Instant::now();
@@ -958,7 +1346,7 @@ pub fn train(
             &mut stream,
             &mut team,
             &mut tables,
-            &planners,
+            &starts,
             settings,
             settings.ticks,
             &mut rollout,
@@ -974,14 +1362,15 @@ pub fn train(
         let played = clock.elapsed().as_secs_f32();
 
         let decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
-        let (mean, deviation) = spread(&decisions);
+        let (mean, deviation) = spread(&decisions, settings);
         let grader = Grader {
             settings,
             teaches_policy,
             mean,
             deviation,
         };
-        let mut pools = training_pools(&decisions, mean, deviation, settings.keep_percent);
+        let mut pools =
+            training_pools(&decisions, mean, deviation, settings.keep_percent, settings);
         let mut total = Score::default();
         let mut dreamt = vec![dream::Score::default(); settings.dream_steps + 1];
         let mut norms = 0.0;
@@ -1032,7 +1421,11 @@ pub fn train(
                     grading += clock.elapsed();
                 }
                 total = total.plus(part);
-                first_kl.get_or_insert(part.kl / part.boards);
+                let policy_denom = part.policy_boards.max(1.0);
+                let critic_denom = part.critic_boards.max(1.0);
+                if part.policy_boards > 0.0 {
+                    first_kl.get_or_insert(part.kl / policy_denom);
+                }
                 state.updates += 1;
                 let warmup = (state.updates as f32 / WARMUP_STEPS).min(1.0);
                 let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * progress).cos());
@@ -1067,17 +1460,17 @@ pub fn train(
                         learning_rate,
                         gradient_norm: norm,
                         grad_clip: settings.grad_clip,
-                        samples: part.boards,
-                        policy_loss: part.policy_loss / part.boards,
-                        entropy: part.entropy / part.boards,
-                        uniform_entropy: part.uniform_entropy / part.boards,
-                        kl: part.kl / part.boards,
-                        ratio_outside_clip: part.clipped / part.boards,
-                        value_mse: part.value_error / part.boards,
-                        win_mse: part.win_error / part.boards,
+                        samples: part.policy_boards,
+                        policy_loss: part.policy_loss / policy_denom,
+                        entropy: part.entropy / policy_denom,
+                        uniform_entropy: part.uniform_entropy / policy_denom,
+                        kl: part.kl / policy_denom,
+                        ratio_outside_clip: part.clipped / policy_denom,
+                        value_mse: part.value_error / critic_denom,
+                        win_mse: part.win_error / critic_denom,
                         hidden_samples: part.hidden,
-                        policy_logit_span: part.logit_span / part.boards,
-                        policy_grad_rms: (part.policy_gradient_sq / part.boards).sqrt(),
+                        policy_logit_span: part.logit_span / policy_denom,
+                        policy_grad_rms: (part.policy_gradient_sq / policy_denom).sqrt(),
                         hidden_nll_sum: part.hidden_nll,
                         critic_only: !teaches_policy,
                         learn_ms: waited.as_secs_f32() * 1000.0,
@@ -1099,7 +1492,8 @@ pub fn train(
         }
 
         let updates = (state.updates - before) as f32;
-        let mean_of = |sum: f32| sum / total.boards.max(1.0);
+        let policy_mean = |sum: f32| sum / total.policy_boards.max(1.0);
+        let critic_mean = |sum: f32| sum / total.critic_boards.max(1.0);
         let games = |tier: Tier| {
             let one = rollout.tally[tier as usize];
             let ticks = one.ticks.checked_div(one.decided as u64).unwrap_or(0);
@@ -1108,7 +1502,7 @@ pub fn train(
         };
         stream.device().end_round();
         let learned = clock.elapsed().as_secs_f32() - played;
-        let value_explained = explained(&decisions);
+        let value_explained = explained(&decisions, settings);
         let line = json!({
             "run_id": recorder.as_ref().map(|w| &w.run_id),
             "attempt_id": recorder.as_ref().map(|w| w.attempt_id),
@@ -1118,16 +1512,18 @@ pub fn train(
             "learned_s": learned,
             "updates": updates,
             "step": state.updates,
-            "policy_loss": mean_of(total.policy_loss),
-            "kl": mean_of(total.kl),
+            "policy_share": total.policy_boards / total.boards.max(1.0),
+            "taught_share": total.taught / total.boards.max(1.0),
+            "policy_loss": policy_mean(total.policy_loss),
+            "kl": policy_mean(total.kl),
             "first_kl": first_kl,
-            "clipped": mean_of(total.clipped),
-            "entropy": mean_of(total.entropy),
-            "uniform_entropy": mean_of(total.uniform_entropy),
-            "value_mse": mean_of(total.value_error),
-            "win_mse": mean_of(total.win_error),
-            "economy_mse": total.economy_error.map(mean_of),
-            "still_economy_mse": total.still_error.map(mean_of),
+            "clipped": policy_mean(total.clipped),
+            "entropy": policy_mean(total.entropy),
+            "uniform_entropy": policy_mean(total.uniform_entropy),
+            "value_mse": critic_mean(total.value_error),
+            "win_mse": critic_mean(total.win_error),
+            "economy_mse": total.economy_error.map(critic_mean),
+            "still_economy_mse": total.still_error.map(critic_mean),
             "dream": dreamt.iter().map(|one| one.show()).collect::<Vec<_>>(),
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
             "advantage_deviation": deviation,
@@ -1159,7 +1555,7 @@ pub fn train(
             });
         }
 
-        if state.round.is_multiple_of(SAVE) || state.round == last_round {
+        if state.round == 1 || state.round.is_multiple_of(SAVE) || state.round == last_round {
             if let Some(writer) = &recorder {
                 writer.flush();
             }
@@ -1175,8 +1571,9 @@ pub fn train(
                 save(&path, shape, schema, &average)?;
             }
             if let Some(path) = &checkpoint {
-                stream.device().save_checkpoint(path)?;
-                fs::write(schedule_path(path), serde_json::to_vec(&state)?)?;
+                state.rng = rng.get_seed();
+                let ckpt = PpoCheckpoint::capture(&state, &tables, &league);
+                ckpt.save_atomic(path, &mut stream, league.current_weights.as_deref())?;
             }
         }
         if profile {
@@ -1187,10 +1584,6 @@ pub fn train(
     Ok(())
 }
 
-fn schedule_path(checkpoint: &Path) -> PathBuf {
-    checkpoint.with_extension("schedule.json")
-}
-
 /// The snapshots of a run that its policy keeps playing, so that it does not forget how to beat
 /// what it beat before.
 struct League {
@@ -1199,6 +1592,8 @@ struct League {
     guests: Vec<(String, Vec<f32>)>,
     /// The round of the snapshot that plays, or the name of the guest.
     now: serde_json::Value,
+    /// Currently loaded rival weights on device, persisted in checkpoints for bit-exact resume.
+    current_weights: Option<Vec<f32>>,
 }
 
 impl League {
@@ -1211,7 +1606,13 @@ impl League {
             if let Some(folder) = folder
                 && let Ok(file) = fs::read(folder.join(format!("round-{number:05}.safetensors")))
             {
-                past.push((number, Network::decode(&file)?.weights().to_vec()));
+                let net = Network::decode(&file)?;
+                if net.schema() != first.schema() {
+                    return Err(
+                        format!("snapshot round {number} has incompatible obs schema").into(),
+                    );
+                }
+                past.push((number, net.weights().to_vec()));
             }
         }
         let mut guests = Vec::new();
@@ -1222,9 +1623,12 @@ impl League {
             paths.sort();
             for path in paths {
                 let mut guest = Network::decode(&fs::read(&path)?)?;
+                if guest.schema() != first.schema() {
+                    return Err(format!("{} has incompatible obs schema", path.display()).into());
+                }
                 if guest.shape().dynamics == 0 {
                     // It only plays, so its dynamics do not matter.
-                    guest = guest.with_dynamics(first.shape().dynamics, &mut Rng::new());
+                    guest = guest.with_dynamics(first.shape().dynamics, &mut Rng::with_seed(0));
                 }
                 if guest.shape() != first.shape() {
                     return Err(format!("{} has another shape", path.display()).into());
@@ -1237,6 +1641,7 @@ impl League {
             past,
             guests,
             now: 0.into(),
+            current_weights: None,
         })
     }
 
@@ -1256,17 +1661,20 @@ impl League {
     }
 }
 
-type Played = (Vec<Vec<Decision>>, Vec<([f32; 2], Economy)>);
+type Played = (
+    Vec<Vec<Decision>>,
+    Vec<([f32; 2], [f32; RESOURCES], Economy)>,
+);
 
 /// Plays `ticks` ticks of all games.
 ///
-/// Returns the decisions of each tick, and the critic's estimates for the positions after them.
-/// While the card answers one half of the games, the host moves the other half.
+/// Returns the decisions of each tick, and the critic's estimates + resources for the positions
+/// after them. While the card answers one half of the games, the host moves the other half.
 fn play(
     stream: &mut Stream,
     team: &mut Team,
     tables: &mut [Table],
-    planners: &Planners,
+    starts: &StartSource,
     settings: Settings,
     ticks: usize,
     rollout: &mut Rollout,
@@ -1309,7 +1717,7 @@ fn play(
             let games = tables.iter_mut().zip(outputs).enumerate();
             let played = team.map(games, |(index, (table, outputs))| {
                 let (pair, finish) =
-                    play_table(table, outputs, planners, settings, rollout.recording);
+                    play_table(table, outputs, starts, settings, rollout.recording);
                 (pair, finish, table.show(index, &sheet))
             });
             let places: Vec<[Place; 2]> = played.iter().map(|&(_, _, places)| places).collect();
@@ -1354,6 +1762,7 @@ fn play(
                             mean_output(outputs, Answer::value_outputs()),
                             2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
                         ],
+                        economy,
                         read_economy(outputs, &economy),
                     )
                 }),
@@ -1418,11 +1827,52 @@ fn ask(strategy: &mut Strategy, game: &Game, seat: &Seat, outputs: &[Bf16]) -> O
     tactical_move(&view).or_else(|| strategy.choose(&view, &seat.observer, &thoughts))
 }
 
+/// Computes exact `(probs, log_probs)` from scaled `logits` in `f64` without probability floors.
+fn log_softmax_into(logits: &[f32], probs: &mut Vec<f32>, logs: &mut Vec<f32>) {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0_f64;
+    for &logit in logits {
+        sum += f64::from(logit - max).exp();
+    }
+    let lse = f64::from(max) + sum.ln();
+    probs.clear();
+    logs.clear();
+    probs.reserve(logits.len());
+    logs.reserve(logits.len());
+    for &logit in logits {
+        #[expect(clippy::cast_possible_truncation, reason = "log-softmax fits in f32")]
+        let log_p = (f64::from(logit) - lse) as f32;
+        logs.push(log_p);
+        probs.push(log_p.exp());
+    }
+}
+
+/// Computes exact `(probs, log_probs)` for `actions` from BF16 outputs.
+fn action_distribution(outputs: &[Bf16], actions: &[u16], sharpness: f32) -> (Vec<f32>, Vec<f32>) {
+    let scaled: Vec<f32> = actions
+        .iter()
+        .map(|&action| {
+            let raw = if usize::from(action) == PASS {
+                mean_output(outputs, Answer::pass_outputs())
+            } else {
+                f32::from(outputs[Answer::action_output(action.into())])
+            };
+            raw * sharpness
+        })
+        .collect();
+    let (mut probs, mut logs) = (
+        Vec::with_capacity(actions.len()),
+        Vec::with_capacity(actions.len()),
+    );
+    log_softmax_into(&scaled, &mut probs, &mut logs);
+    (probs, logs)
+}
+
 #[expect(clippy::too_many_lines, reason = "one tick reads best in order")]
 fn play_table(
     table: &mut Table,
     outputs: &[Bf16],
-    planners: &Planners,
+    starts: &StartSource,
     settings: Settings,
     recording: bool,
 ) -> ([Decision; 2], Option<Finish>) {
@@ -1437,7 +1887,7 @@ fn play_table(
         let seat = &now.seats[player];
         let outputs = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
         let actions = seat.actions();
-        let chances = move_chances(outputs, &actions, settings.sharpness);
+        let (chances, log_probs) = action_distribution(outputs, &actions, settings.sharpness);
         let mut rest = table.rng.f32();
         let mut choice = chances
             .iter()
@@ -1488,8 +1938,10 @@ fn play_table(
             [lands[player], lands[1 - player]],
             [armies[player], armies[1 - player]],
         );
+        let old_log_prob = log_probs[choice];
         Decision {
             chances,
+            old_log_prob,
             choice,
             truth: seat.truth(&now.game, now.homes[1 - player]),
             turn: now.game.turn(),
@@ -1502,7 +1954,8 @@ fn play_table(
             value: mean_output(outputs, Answer::value_outputs()),
             win: 2.0 * sigmoid(mean_output(outputs, Answer::win_outputs())) - 1.0,
             rewards: [0.0; 2],
-            is_last: false,
+            is_terminated: false,
+            is_truncated: false,
             source,
             advantage: 0.0,
             value_target: 0.0,
@@ -1515,6 +1968,7 @@ fn play_table(
         let code = |attack: Option<Attack>| attack.map_or(Some(PASS), |one| frame.action(one));
         decision.own_action = code(chosen[player]).unwrap_or(PASS);
         decision.other_action = code(chosen[1 - player]);
+        table.moves[player].push(chosen[player]);
     }
     let executed = tick_with_moves(&mut now.game, chosen);
     for (seat, attack) in now.seats.iter_mut().zip(executed) {
@@ -1527,7 +1981,9 @@ fn play_table(
         winner = Some(script.winner());
     }
     let ticks = now.game.turn();
-    let is_last = winner.is_some() || ticks >= now.limit;
+    let is_terminated = winner.is_some();
+    let is_truncated = !is_terminated && ticks >= now.limit;
+    let is_last = is_terminated || is_truncated;
     if let Some(place) = GROWTH.iter().position(|&turn| turn == ticks) {
         table.growth[place] = policy_land(&now.game, &table.strategies);
     }
@@ -1536,27 +1992,33 @@ fn play_table(
         Some(_) => -1.0,
         None => 0.0,
     };
-    let potential = if is_last { 0.0 } else { now.potential() };
+    let collapse_potential = is_terminated || (is_truncated && settings.truncate_as_terminal);
+    let potential = if collapse_potential {
+        0.0
+    } else {
+        now.potential()
+    };
     let shaped = result + settings.shape(table.potential, potential);
     table.potential = potential;
     for (decision, sign) in decisions.iter_mut().zip([1.0, -1.0]) {
         decision.rewards = [sign * shaped, sign * result];
-        decision.is_last = is_last;
+        decision.is_terminated = is_terminated;
+        decision.is_truncated = is_truncated;
     }
-    if is_last {
+    if is_terminated {
         // The winner takes everything, which is where the economy ends.
         let (lands, armies) = count_resources(&now.game);
         for (player, decision) in decisions.iter_mut().enumerate() {
             let (all_land, all_army) = (lands[0] + lands[1], armies[0] + armies[1]);
             let (land, army) = match winner {
                 Some(one) if one == player => ([all_land, 0], [all_army, 0]),
-                Some(_) => ([0, all_land], [0, all_army]),
-                None => (
-                    [lands[player], lands[1 - player]],
-                    [armies[player], armies[1 - player]],
-                ),
+                _ => ([0, all_land], [0, all_army]),
             };
             decision.economy_target = [resources(land, army); HORIZONS.len()];
+        }
+    } else if is_truncated {
+        for decision in &mut decisions {
+            decision.economy_target = decision.expected;
         }
     }
     let finish = is_last.then(|| Finish {
@@ -1572,11 +2034,11 @@ fn play_table(
             .take()
             .map(|log| Box::new(log.finish(&now.setup, &now.game, &now.seats))),
         tier: now.tier,
-        is_decided: winner.is_some(),
+        is_decided: is_terminated,
         ticks,
     });
     if is_last {
-        table.restart(planners, settings);
+        table.restart(starts, settings);
     } else {
         for seat in &mut now.seats {
             seat.update(&now.game);
@@ -1608,7 +2070,11 @@ fn read_economy(outputs: &[Bf16], now: &[f32; RESOURCES]) -> Economy {
 }
 
 /// Fills in the advantages and targets with generalized advantage estimation.
-fn judge(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)], settings: Settings) {
+fn judge(
+    rounds: &mut [Vec<Decision>],
+    last: &[([f32; 2], [f32; RESOURCES], Economy)],
+    settings: Settings,
+) {
     let mut next: Vec<[f32; 2]> = last.iter().map(|one| one.0).collect();
     foresee_economy(rounds, last);
     let mut advantages = vec![[0.0_f32; 2]; last.len()];
@@ -1617,8 +2083,21 @@ fn judge(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)], settings: S
             decisions.iter_mut().zip(&mut next).zip(&mut advantages)
         {
             let now = [decision.value, decision.win];
+            if decision.is_truncated && !settings.truncate_as_terminal {
+                // Masked truncation boundary (Average Joe convention): do not bootstrap from
+                // the restarted game's state and do not treat timeout as a 0-value terminal.
+                // Setting `advantages = 0` and `*next = now` lets step `t - 1` bootstrap cleanly
+                // from `V(s_t)` while step `t` itself is masked out of policy/critic loss.
+                advantages[0] = 0.0;
+                advantages[1] = 0.0;
+                decision.advantage = 0.0;
+                decision.value_target = now[0];
+                decision.win_target = f32::midpoint(now[1], 1.0).clamp(0.0, 1.0);
+                *next = now;
+                continue;
+            }
             for kind in 0..2 {
-                let keep = if decision.is_last {
+                let keep = if decision.is_last() {
                     0.0
                 } else {
                     settings.gamma
@@ -1635,17 +2114,15 @@ fn judge(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)], settings: S
 }
 
 /// Fills in the average economy over each horizon, which later predictions continue.
-fn foresee_economy(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)]) {
+fn foresee_economy(rounds: &mut [Vec<Decision>], last: &[([f32; 2], [f32; RESOURCES], Economy)]) {
     /// How much a target trusts what came later over the next prediction.
     const TRUST: f32 = 0.97;
     // The resources, predictions and targets after the tick.
-    let mut later: Vec<(Option<[f32; RESOURCES]>, Economy, Economy)> =
-        last.iter().map(|one| (None, one.1, one.1)).collect();
+    let mut later: Vec<([f32; RESOURCES], Economy, Economy)> =
+        last.iter().map(|one| (one.1, one.2, one.2)).collect();
     for decisions in rounds.iter_mut().rev() {
-        for (decision, (now, expected, target)) in decisions.iter_mut().zip(&mut later) {
-            if !decision.is_last {
-                // The last tick of a round has no later resources to read.
-                let reached = now.unwrap_or(decision.economy);
+        for (decision, (reached, expected, target)) in decisions.iter_mut().zip(&mut later) {
+            if !decision.is_last() {
                 for (horizon, ticks) in HORIZONS.into_iter().enumerate() {
                     let keep = 1.0 - 1.0 / ticks;
                     for resource in 0..RESOURCES {
@@ -1656,41 +2133,82 @@ fn foresee_economy(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)]) {
                     }
                 }
             }
-            *now = Some(decision.economy);
+            *reached = decision.economy;
             *expected = decision.expected;
             *target = decision.economy_target;
         }
     }
 }
 
+/// Returns whether a decision is eligible for on-policy PPO updates and advantage stats.
+fn is_active_policy(decision: &Decision, settings: Settings) -> bool {
+    decision.source == Source::Policy && (!decision.is_truncated || settings.truncate_as_terminal)
+}
+
 /// Returns the decisions to learn from, apart for each chip that keeps their observations.
 ///
-/// Below 100 percent, each chip keeps its share with the largest normalized advantages.
+/// Below 100 percent, each chip keeps its proportional share of teacher decisions and fills
+/// the rest with the policy decisions that have the largest `|normalized advantage|`, preventing
+/// teacher decisions from starving policy learning.
 fn training_pools(
     decisions: &[Decision],
     mean: f32,
     deviation: f32,
     percent: usize,
+    settings: Settings,
 ) -> [Vec<u32>; CHIPS] {
     let mut pools = [const { Vec::new() }; CHIPS];
     for index in 0..decisions.len() {
         pools[chip_of(index)].push(u32::try_from(index).expect("a round fits in u32"));
     }
     if percent < 100 {
-        let magnitude = |i: u32| {
-            let decision = &decisions[i as usize];
-            match decision.source {
-                Source::Policy => ((decision.advantage - mean) / deviation).abs(),
-                Source::Teacher => f32::INFINITY,
-                Source::Rival => -1.0,
-            }
-        };
         for pool in &mut pools {
             let keep = pool.len() / (100 / percent);
-            pool.select_nth_unstable_by(keep, |&i, &j| {
-                magnitude(j).total_cmp(&magnitude(i)).then(i.cmp(&j))
-            });
-            pool.truncate(keep);
+            let mut policy = Vec::new();
+            let mut teacher = Vec::new();
+            let mut other = Vec::new();
+            for &i in pool.iter() {
+                let d = &decisions[i as usize];
+                if is_active_policy(d, settings) {
+                    policy.push(i);
+                } else if d.source == Source::Teacher {
+                    teacher.push(i);
+                } else {
+                    other.push(i);
+                }
+            }
+            let keep_teacher = (teacher.len() * percent / 100).min(keep);
+            let keep_policy = (keep - keep_teacher).min(policy.len());
+            if keep_policy < policy.len() {
+                let magnitude =
+                    |i: u32| ((decisions[i as usize].advantage - mean) / deviation).abs();
+                policy.select_nth_unstable_by(keep_policy, |&i, &j| {
+                    magnitude(j).total_cmp(&magnitude(i)).then(i.cmp(&j))
+                });
+                policy.truncate(keep_policy);
+            }
+            pool.clear();
+            pool.extend_from_slice(&policy);
+            if keep_teacher > 0 {
+                let stride = teacher.len();
+                for k in 0..keep_teacher {
+                    pool.push(teacher[k * stride / keep_teacher]);
+                }
+            }
+            if pool.len() < keep {
+                let need = keep - pool.len();
+                let extra_teacher: Vec<u32> = teacher
+                    .iter()
+                    .copied()
+                    .filter(|i| !pool.contains(i))
+                    .take(need)
+                    .collect();
+                pool.extend(extra_teacher);
+            }
+            if pool.len() < keep {
+                let need = keep - pool.len();
+                pool.extend(other.into_iter().take(need));
+            }
         }
     }
     pools
@@ -1709,19 +2227,28 @@ fn batches_of(pools: &mut [Vec<u32>; CHIPS], rng: &mut Rng) -> Vec<u32> {
         .collect()
 }
 
-fn spread(decisions: &[Decision]) -> (f32, f32) {
-    let own = || decisions.iter().filter(|one| one.source == Source::Policy);
+fn spread(decisions: &[Decision], settings: Settings) -> (f32, f32) {
+    let own = || {
+        decisions
+            .iter()
+            .filter(|one| is_active_policy(one, settings))
+    };
     let count = own().count().max(1) as f32;
     let mean = own().map(|one| one.advantage).sum::<f32>() / count;
     let square = own().map(|one| (one.advantage - mean).powi(2)).sum::<f32>();
     (mean, (square / count).sqrt().max(1e-6))
 }
 
-/// Returns the share of the variance of the returns that the critic predicted.
-fn explained(decisions: &[Decision]) -> f32 {
-    let count = decisions.len().max(1) as f32;
-    let mean = decisions.iter().map(|one| one.value_target).sum::<f32>() / count;
-    let (missed, spread) = (decisions.iter()).fold((0.0, 0.0), |(missed, spread), one| {
+/// Returns the share of the variance of the returns that the critic predicted on policy decisions.
+fn explained(decisions: &[Decision], settings: Settings) -> f32 {
+    let own = || {
+        decisions
+            .iter()
+            .filter(|one| is_active_policy(one, settings))
+    };
+    let count = own().count().max(1) as f32;
+    let mean = own().map(|one| one.value_target).sum::<f32>() / count;
+    let (missed, spread) = own().fold((0.0, 0.0), |(missed, spread), one| {
         (
             missed + (one.value_target - one.value).powi(2),
             spread + (one.value_target - mean).powi(2),
@@ -1733,6 +2260,7 @@ fn explained(decisions: &[Decision]) -> f32 {
 #[derive(Default)]
 struct GradeScratch {
     lesson: Lesson,
+    scaled: Vec<f32>,
     chances: Vec<f32>,
     logs: Vec<f32>,
 }
@@ -1791,30 +2319,37 @@ impl Grader {
         } = self;
         let lesson = &mut scratch.lesson;
         lesson.reset(outputs);
+        if decision.source == Source::Rival
+            || (decision.is_truncated && !settings.truncate_as_terminal)
+        {
+            lesson.finish(0.0, slopes);
+            return Score {
+                boards: 1.0,
+                ..Score::default()
+            };
+        }
         let answer = lesson.answer();
-        scratch.chances.clear();
+        scratch.scaled.clear();
         let mut min_raw = f32::INFINITY;
         let mut max_raw = f32::NEG_INFINITY;
         for &action in &decision.actions {
             let value = answer.action(action.into());
             min_raw = min_raw.min(value);
             max_raw = max_raw.max(value);
-            scratch.chances.push(value * settings.sharpness);
+            scratch.scaled.push(value * settings.sharpness);
         }
         let logit_span = max_raw - min_raw;
-        softmax_in_place(&mut scratch.chances);
+        log_softmax_into(&scratch.scaled, &mut scratch.chances, &mut scratch.logs);
         let mut policy_gradient_sq = 0.0;
-        scratch.logs.clear();
         let mut entropy = 0.0;
-        for &chance in &scratch.chances {
-            let log = chance.max(1e-9).ln();
-            scratch.logs.push(log);
-            entropy -= chance * log;
+        for (&chance, &log) in scratch.chances.iter().zip(&scratch.logs) {
+            if chance > 0.0 {
+                entropy -= chance * log;
+            }
         }
         let is_taught = decision.source == Source::Teacher;
         let advantage = (decision.advantage - mean) / deviation;
-        let change =
-            scratch.logs[decision.choice] - decision.chances[decision.choice].max(1e-9).ln();
+        let change = scratch.logs[decision.choice] - decision.old_log_prob;
         let ratio = change.clamp(-10.0, 10.0).exp();
         let cut = ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip);
         let is_clipped = cut * advantage < ratio * advantage;
@@ -1827,11 +2362,11 @@ impl Grader {
         .enumerate()
         {
             let before = decision.chances[number];
-            kl += before * (before.max(1e-9).ln() - log);
+            if before > 0.0 {
+                kl += before * (before.ln() - log);
+            }
             let is_choice = f32::from(u8::from(number == decision.choice));
-            let slope = if decision.source == Source::Rival {
-                0.0
-            } else if is_taught {
+            let slope = if is_taught {
                 settings.imitate * (chance - is_choice)
             } else if teaches_policy {
                 pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
@@ -1841,6 +2376,16 @@ impl Grader {
             let scaled = settings.sharpness * slope;
             policy_gradient_sq += scaled * scaled;
             lesson.push_action(action.into(), scaled);
+        }
+        let found = lesson.learn_truth(&decision.truth, settings.truth);
+        if is_taught {
+            lesson.finish(1.0 / BOARDS as f32, slopes);
+            return Score {
+                boards: 1.0,
+                taught: 1.0,
+                taught_chance: scratch.chances[decision.choice],
+                ..Score::default()
+            };
         }
         let value_error = lesson.learn_value(decision.value_target, settings.value);
         let win_error = lesson.learn_win(decision.win_target, settings.win);
@@ -1853,36 +2398,14 @@ impl Grader {
             let errors = target.iter().zip(&decision.economy);
             errors.map(|(a, b)| (a - b).powi(2)).sum::<f32>() / RESOURCES as f32
         });
-        let found = lesson.learn_truth(&decision.truth, settings.truth);
         lesson.finish(1.0 / BOARDS as f32, slopes);
         let is_hidden = f32::from(u8::from(!decision.truth.is_known));
-        if decision.source == Source::Rival {
-            return Score {
-                boards: 1.0,
-                value_error,
-                win_error,
-                economy_error,
-                still_error,
-                ..Score::default()
-            };
-        }
-        if is_taught {
-            // Its chance says nothing about how far the policy moved.
-            return Score {
-                boards: 1.0,
-                taught: 1.0,
-                taught_chance: scratch.chances[decision.choice],
-                value_error,
-                win_error,
-                economy_error,
-                still_error,
-                ..Score::default()
-            };
-        }
         Score {
+            boards: 1.0,
+            policy_boards: 1.0,
+            critic_boards: 1.0,
             taught: 0.0,
             taught_chance: 0.0,
-            boards: 1.0,
             policy_loss: -(ratio * advantage).min(cut * advantage),
             kl,
             clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
@@ -1914,6 +2437,7 @@ mod tests {
             actions: vec![0, u16::try_from(PASS).unwrap()],
             choice: 0,
             chances: vec![0.5; 2],
+            old_log_prob: 0.5_f32.ln(),
             truth: Truth {
                 general: 0,
                 is_known: false,
@@ -1931,7 +2455,8 @@ mod tests {
             value,
             win: value,
             rewards: [reward; 2],
-            is_last,
+            is_terminated: is_last,
+            is_truncated: false,
             source: Source::Policy,
             advantage: 0.0,
             value_target: 0.0,
@@ -2025,10 +2550,13 @@ mod tests {
         let sharp: Vec<f32> = (logits(answer, &actions).iter())
             .map(|logit| logit * settings.sharpness)
             .collect();
-        assert_eq!(
-            move_chances(&outputs, &actions, settings.sharpness),
-            softmax(&sharp)
-        );
+        let (probs, logs) = action_distribution(&outputs, &actions, settings.sharpness);
+        let expected = softmax(&sharp);
+        assert_eq!(probs.len(), expected.len());
+        for ((&p, &lp), &exp_p) in probs.iter().zip(&logs).zip(&expected) {
+            assert!((p - exp_p).abs() < 1e-6, "p={p} exp={exp_p}");
+            assert!((lp.exp() - p).abs() < 1e-7, "lp={lp} p={p}");
+        }
         assert_eq!(
             mean_output(&outputs, Answer::value_outputs()).to_bits(),
             answer.value().to_bits()
@@ -2048,13 +2576,13 @@ mod tests {
                 ..decision(0.0, 0.0, false)
             })
             .collect();
-        let (mean, deviation) = spread(&decisions);
+        let (mean, deviation) = spread(&decisions, Settings::default());
         for (percent, places) in [
             (100, &[0, 1, 2, 3, 4, 5, 6, 7][..]),
             (50, &[0, 2, 3, 5]),
             (25, &[2, 3]),
         ] {
-            let pools = training_pools(&decisions, mean, deviation, percent);
+            let pools = training_pools(&decisions, mean, deviation, percent, Settings::default());
             for (chip, mut pool) in pools.into_iter().enumerate() {
                 pool.sort_unstable();
                 let wanted: Vec<u32> = (0..u32::try_from(BOARDS).unwrap())
@@ -2068,7 +2596,7 @@ mod tests {
     #[test]
     fn batches_visit_every_decision_once_on_its_own_chip() {
         let decisions: Vec<Decision> = (0..3 * BOARDS).map(|_| decision(0.0, 0.0, false)).collect();
-        let mut pools = training_pools(&decisions, 0.0, 1.0, 100);
+        let mut pools = training_pools(&decisions, 0.0, 1.0, 100, Settings::default());
         let mut order = batches_of(&mut pools, &mut Rng::with_seed(9));
         for (place, &index) in order.iter().enumerate() {
             assert_eq!(chip_of(index as usize), chip_of(place));
@@ -2099,7 +2627,11 @@ mod tests {
             vec![decision(0.4, 1.0, true)],
             vec![decision(-0.5, 0.0, false)],
         ];
-        judge(&mut rounds, &[([0.8, 0.8], Economy::default())], settings);
+        judge(
+            &mut rounds,
+            &[([0.8, 0.8], [0.0; RESOURCES], Economy::default())],
+            settings,
+        );
         let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-6, "{a} {b}");
         close(rounds[2][0].advantage, 0.5 * 0.8 + 0.5);
         close(rounds[1][0].advantage, 0.6);
@@ -2228,5 +2760,321 @@ mod tests {
             assert!(seat.actions().len() > 1);
         }
         assert!(start.potential().abs() < 0.3);
+    }
+
+    #[test]
+    fn truncation_masks_boundary_and_preserves_prior_step_bootstrap() {
+        let settings = Settings {
+            gamma: 0.9,
+            lambda: 0.5,
+            truncate_as_terminal: false,
+            ..Settings::default()
+        };
+        let mut trunc = decision(0.7, 0.0, false);
+        trunc.is_truncated = true;
+        let mut rounds = [
+            vec![decision(0.2, 0.1, false)],
+            vec![trunc],
+            // Restarted game on same table has completely unrelated value -0.9.
+            vec![decision(-0.9, 0.0, false)],
+        ];
+        judge(
+            &mut rounds,
+            &[([0.0, 0.0], [0.0; RESOURCES], Economy::default())],
+            settings,
+        );
+        // Step 1 (truncated boundary) is masked: zero advantage, value_target == V(s_1).
+        assert_eq!(rounds[1][0].advantage, 0.0);
+        assert_eq!(rounds[1][0].value_target, 0.7);
+        // Step 0 bootstraps cleanly from V(s_1) = 0.7 without leaking the restarted game's -0.9!
+        let expected_a0 = 0.1 + 0.9 * 0.7 - 0.2;
+        assert!((rounds[0][0].advantage - expected_a0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn teacher_does_not_starve_policy_under_keep_percent_25() {
+        // Replicate Group D's ~24% teacher mix under keep_percent=25: previously teachers filled
+        // 96% of the kept batch! With proportional reservation, teachers stay at ~24%.
+        let decisions: Vec<Decision> = (0..BOARDS)
+            .map(|i| {
+                let mut d = decision(0.0, 0.0, false);
+                d.source = if i % 4 == 0 {
+                    Source::Teacher
+                } else {
+                    Source::Policy
+                };
+                d.advantage = (i % 17) as f32;
+                d
+            })
+            .collect();
+        let settings = Settings::default();
+        let (mean, deviation) = spread(&decisions, settings);
+        let pools = training_pools(&decisions, mean, deviation, 25, settings);
+        let kept: Vec<&Decision> = pools
+            .iter()
+            .flatten()
+            .map(|&idx| &decisions[idx as usize])
+            .collect();
+        let policy_kept = kept.iter().filter(|d| d.source == Source::Policy).count();
+        let teacher_kept = kept.iter().filter(|d| d.source == Source::Teacher).count();
+        assert_eq!(kept.len(), BOARDS / 4);
+        assert_eq!(teacher_kept, (BOARDS / 4) / 4);
+        assert_eq!(policy_kept, kept.len() - teacher_kept);
+    }
+
+    #[test]
+    fn mixed_batch_reports_true_policy_entropy_and_zeroes_rival_and_truncated_gradients() {
+        let settings = Settings {
+            imitate: 1.0,
+            entropy: 0.01,
+            value: 1.0,
+            win: 1.0,
+            truth: 0.1,
+            ..Settings::default()
+        };
+        let mut policy = decision(0.0, 0.0, false);
+        policy.advantage = 0.5;
+        let mut teacher = decision(0.0, 0.0, false);
+        teacher.source = Source::Teacher;
+        let mut rival = decision(0.0, 0.0, false);
+        rival.source = Source::Rival;
+        let mut trunc = decision(0.0, 0.0, false);
+        trunc.is_truncated = true;
+        let decisions = [policy, teacher, rival, trunc];
+
+        let outputs = vec![Bf16::default(); 4 * BOARD_OUTPUTS];
+        let mut slopes = vec![Bf16::default(); 4 * BOARD_OUTPUTS];
+        let grader = Grader {
+            settings,
+            teaches_policy: true,
+            mean: 0.0,
+            deviation: 1.0,
+        };
+        let score = grader.grade(
+            &mut Team::new(1),
+            &decisions,
+            &[0, 1, 2, 3],
+            Batch {
+                outputs: &outputs,
+                slopes: &mut slopes,
+            },
+        );
+        assert_eq!(score.boards, 4.0);
+        assert_eq!(score.policy_boards, 1.0);
+        assert_eq!(score.critic_boards, 1.0);
+        assert_eq!(score.taught, 1.0);
+        // True policy entropy on 2 uniform actions is ln(2) ≈ 0.693, NOT diluted by 4x!
+        assert!((score.entropy / score.policy_boards - 2.0_f32.ln()).abs() < 1e-5);
+        // Rival (board 2) and truncated (board 3) must receive exact zero gradients.
+        assert!(
+            slopes[2 * BOARD_OUTPUTS..4 * BOARD_OUTPUTS]
+                .iter()
+                .all(|&s| f32::from(s) == 0.0)
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "verifies finite differences across policy, entropy, value and win heads"
+    )]
+    fn ppo_grader_matches_finite_differences_for_policy_entropy_value_and_win() {
+        let settings = Settings {
+            clip: 0.2,
+            entropy: 0.05,
+            value: 2.0,
+            win: 1.5,
+            truth: 0.0,
+            economy: 0.0,
+            sharpness: 1.5,
+            ..Settings::default()
+        };
+        let mut rng = Rng::with_seed(123);
+        let mut outputs = vec![Bf16::default(); BOARD_OUTPUTS];
+        let actions = vec![0, 1, 2, u16::try_from(PASS).unwrap()];
+        for &a in &actions {
+            let v = Bf16::from(rng.f32() - 0.5);
+            if usize::from(a) == PASS {
+                for slot in Answer::pass_outputs() {
+                    outputs[slot] = v;
+                }
+            } else {
+                outputs[Answer::action_output(a.into())] = v;
+            }
+        }
+        let (chances, log_probs) = action_distribution(&outputs, &actions, settings.sharpness);
+        let mut d = decision(0.1, 0.0, false);
+        d.actions = actions;
+        d.choice = 1;
+        d.chances = chances;
+        d.old_log_prob = log_probs[1];
+        d.advantage = 0.7;
+        d.value_target = 0.4;
+        d.win_target = 0.8;
+
+        // Slightly shift logits so ratio != 1.0 while staying unclipped.
+        let mut shifted = outputs.clone();
+        shifted[Answer::action_output(1)] =
+            Bf16::from(f32::from(shifted[Answer::action_output(1)]) + 0.05);
+        let mut slopes = vec![Bf16::default(); BOARD_OUTPUTS];
+        let grader = Grader {
+            settings,
+            teaches_policy: true,
+            mean: 0.0,
+            deviation: 1.0,
+        };
+        grader.grade(
+            &mut Team::new(1),
+            std::slice::from_ref(&d),
+            &[0],
+            Batch {
+                outputs: &shifted,
+                slopes: &mut slopes,
+            },
+        );
+
+        let total_loss = |buf: &[Bf16]| -> f64 {
+            let scaled: Vec<f32> = d
+                .actions
+                .iter()
+                .map(|&a| {
+                    let raw = if usize::from(a) == PASS {
+                        mean_output(buf, Answer::pass_outputs())
+                    } else {
+                        f32::from(buf[Answer::action_output(a.into())])
+                    };
+                    raw * settings.sharpness
+                })
+                .collect();
+            let (mut probs, mut logs) = (Vec::new(), Vec::new());
+            log_softmax_into(&scaled, &mut probs, &mut logs);
+            let ratio = f64::from((logs[d.choice] - d.old_log_prob).clamp(-10.0, 10.0).exp());
+            let adv = f64::from(d.advantage);
+            let clip = f64::from(settings.clip);
+            let ppo = -(ratio * adv).min(ratio.clamp(1.0 - clip, 1.0 + clip) * adv);
+            let ent: f64 = probs
+                .iter()
+                .zip(&logs)
+                .map(|(&p, &lp)| -f64::from(p) * f64::from(lp))
+                .sum();
+            let val = f64::from(mean_output(buf, Answer::value_outputs()));
+            let val_loss =
+                0.5 * f64::from(settings.value) * (val - f64::from(d.value_target)).powi(2);
+            let win_logit = f64::from(mean_output(buf, Answer::win_outputs()));
+            let win_p = 1.0 / (1.0 + (-win_logit).exp());
+            let wt = f64::from(d.win_target);
+            let win_loss =
+                -f64::from(settings.win) * (wt * win_p.ln() + (1.0 - wt) * (1.0 - win_p).ln());
+            (ppo - f64::from(settings.entropy) * ent + val_loss + win_loss) / BOARDS as f64
+        };
+
+        let eps = 1.0 / 64.0_f32;
+        for slot in [
+            Answer::action_output(0),
+            Answer::action_output(1),
+            Answer::value_outputs().next().unwrap(),
+            Answer::win_outputs().next().unwrap(),
+        ] {
+            let mut hi = shifted.clone();
+            let mut lo = shifted.clone();
+            hi[slot] = Bf16::from(f32::from(shifted[slot]) + eps);
+            lo[slot] = Bf16::from(f32::from(shifted[slot]) - eps);
+            let dx = f64::from(f32::from(hi[slot]) - f32::from(lo[slot]));
+            let fd = (total_loss(&hi) - total_loss(&lo)) / dx;
+            let got = f64::from(f32::from(slopes[slot]));
+            assert!(
+                (fd - got).abs() < 2e-5 + 0.05 * fd.abs(),
+                "slot {slot}: fd={fd} got={got}"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_validation_rejects_invalid_hyperparameters() {
+        for bad in [
+            "ticks=0",
+            "epochs=0",
+            "clip=0.0",
+            "rate=-1e-4",
+            "grad_clip=0.0",
+            "sharpness=0.0",
+            "gamma=0.0",
+            "gamma=1.1",
+            "lambda=-0.1",
+            "lesson=0.6,rival=0.5",
+            "dreams=16,dream_steps=64,ticks=64",
+        ] {
+            assert!(Settings::parse(bad).is_err(), "expected error for `{bad}`");
+        }
+        Settings::parse("ticks=64,keep_percent=25,lesson=0.35,rival=0.25").unwrap();
+    }
+
+    #[test]
+    fn ppo_checkpoint_round_trips_active_tables_and_strategies_bit_for_bit() {
+        let starts = StartSource::new(Vec::new(), 0.25, 1.0, ObservationSchema::SeatTiePriority);
+        let settings = Settings {
+            lesson: 0.5,
+            rival: 0.5,
+            ..Settings::default()
+        };
+        let mut rng = Rng::with_seed(99);
+        let mut table = Table::new(&starts, settings, true, rng.fork());
+        for _ in 0..6 {
+            let chosen = [0, 1].map(|p| {
+                table.now.seats[p]
+                    .observer
+                    .actions()
+                    .next()
+                    .and_then(|a| table.now.seats[p].observer.frame().attack(a))
+            });
+            for p in 0..2 {
+                table.moves[p].push(chosen[p]);
+            }
+            let executed = tick_with_moves(&mut table.now.game, chosen);
+            for (p, seat) in table.now.seats.iter_mut().enumerate() {
+                seat.observer.moved(executed[p]);
+                seat.update(&table.now.game);
+            }
+            if table.now.game.winning_team().is_some() {
+                break;
+            }
+        }
+        let saved = SavedTable {
+            origin: table.origin,
+            moves: table.moves.clone(),
+            rng: table.rng.get_seed(),
+            potential: table.potential,
+            growth: table.growth,
+            strategies: table
+                .strategies
+                .each_ref()
+                .map(|s| s.as_ref().map(|one| one.snapshot().into())),
+            has_rival: table.has_rival,
+            meets_rival: table.meets_rival,
+        };
+        let json = serde_json::to_vec(&saved).unwrap();
+        let restored_saved: SavedTable = serde_json::from_slice(&json).unwrap();
+        let mut now = starts.rebuild(restored_saved.origin).unwrap();
+        for (&m0, &m1) in restored_saved.moves[0].iter().zip(&restored_saved.moves[1]) {
+            let executed = tick_with_moves(&mut now.game, [m0, m1]);
+            for (p, seat) in now.seats.iter_mut().enumerate() {
+                seat.observer.moved(executed[p]);
+                seat.update(&now.game);
+            }
+        }
+        for p in 0..2 {
+            let (mut a, mut b) = (
+                vec![Bf16::default(); crate::device::BOARD_INPUTS],
+                vec![Bf16::default(); crate::device::BOARD_INPUTS],
+            );
+            table.now.seats[p].encode(&mut a);
+            now.seats[p].encode(&mut b);
+            assert_eq!(a, b);
+        }
+        let [s0, _] = restored_saved.strategies;
+        assert_eq!(
+            table.strategies[0].as_ref().map(Strategy::snapshot),
+            s0.map(Strategy::from).as_ref().map(Strategy::snapshot)
+        );
     }
 }

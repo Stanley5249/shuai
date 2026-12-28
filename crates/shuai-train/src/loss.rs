@@ -157,26 +157,36 @@ impl Lesson {
             }
         }
         let inv_sum = if sum > 0.0 { 1.0 / sum } else { 0.0 };
+        let mut active_tokens = [false; TOKENS];
         for &slot in truth.valid_slots.iter() {
             let idx = usize::from(slot);
+            active_tokens[idx / CELLS] = true;
             let prob = chances[idx] * inv_sum;
             chances[idx] = prob;
             let slope = prob - f32::from(u8::from(idx == truth.general));
-            self.slopes[Answer::general_output(idx)] = weight * GENERAL_WEIGHT * slope;
+            self.slopes[Answer::general_output(idx)] += weight * GENERAL_WEIGHT * slope;
         }
         let share = weight * LAND_WEIGHT / 64.0;
         for &slot in truth.valid_slots.iter() {
             let idx = usize::from(slot);
-            self.slopes[Answer::land_output(idx)] = share * sigmoid(self.answer().enemy_land(idx));
+            self.slopes[Answer::land_output(idx)] += share * sigmoid(self.answer().enemy_land(idx));
         }
         for &slot in &truth.land {
             let idx = usize::from(slot);
             self.slopes[Answer::land_output(idx)] -= share;
         }
-        let army_share = weight * ARMY_PATCH_WEIGHT / 64.0;
+        let active_count = active_tokens
+            .iter()
+            .filter(|&&active| active)
+            .count()
+            .max(1) as f32;
+        let army_share = weight * ARMY_PATCH_WEIGHT / active_count;
         for (token, &target) in truth.enemy_army_patch.iter().enumerate() {
+            if !active_tokens[token] {
+                continue;
+            }
             let pred = self.answer().enemy_army_patch(token);
-            self.slopes[Answer::enemy_army_output(token)] = army_share * (pred - target);
+            self.slopes[Answer::enemy_army_output(token)] += army_share * (pred - target);
         }
         chances[truth.general]
     }
