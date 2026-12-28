@@ -52,11 +52,21 @@ impl<'a> Belief<'a> {
             hiding.retain(|&tile| is_joined[tile]);
         }
         let logit = |tile: usize| answer.general(frame.slot(tile));
-        let most = (hiding.iter().map(|&tile| logit(tile))).fold(f32::NEG_INFINITY, f32::max);
+        let most = (hiding.iter().map(|&tile| logit(tile)))
+            .filter(|x| x.is_finite())
+            .fold(f32::NEG_INFINITY, f32::max);
         let mut sum = 0.0;
         let homes: Vec<(usize, f32)> = (hiding.iter())
             .map(|&tile| {
-                sum += (logit(tile) - most).exp();
+                let raw = logit(tile);
+                let w = if most.is_finite() && raw.is_finite() {
+                    (raw - most).exp()
+                } else if !most.is_finite() {
+                    1.0
+                } else {
+                    0.0
+                };
+                sum += w;
                 (tile, sum)
             })
             .collect();
@@ -113,12 +123,20 @@ impl<'a> Belief<'a> {
             let most = hiding
                 .iter()
                 .map(|&tile| answer.general(frame.slot(tile)))
+                .filter(|x| x.is_finite())
                 .fold(f32::NEG_INFINITY, f32::max);
             let mut sum = 0.0_f32;
             let exps: Vec<f32> = hiding
                 .iter()
                 .map(|&tile| {
-                    let e = (answer.general(frame.slot(tile)) - most).exp();
+                    let raw = answer.general(frame.slot(tile));
+                    let e = if most.is_finite() && raw.is_finite() {
+                        (raw - most).exp()
+                    } else if !most.is_finite() {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     sum += e;
                     e
                 })

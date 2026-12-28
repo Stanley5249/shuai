@@ -37,13 +37,15 @@
   let frame = 0;
 
   const fitted = $derived.by((): Camera => {
-    const largest = Math.floor(Math.min(free.width / board.width, free.height / board.height));
+    const boardW = Math.max(board.width, 1);
+    const boardH = Math.max(board.height, 1);
+    const largest = Math.floor(Math.min(free.width / boardW, free.height / boardH));
     const cell = Math.min(Math.max(largest, ZOOM.min), LARGEST_FIT);
-    const spare = free.right - board.width * cell;
+    const spare = free.right - boardW * cell;
     return {
       // In the middle of the window, or as near as the blocks beside it allow.
-      x: Math.max(free.x, Math.min((width - board.width * cell) / 2, spare)),
-      y: center.y - (board.height * cell) / 2,
+      x: Math.max(free.x, Math.min((width - boardW * cell) / 2, spare)),
+      y: center.y - (boardH * cell) / 2,
       cell,
     };
   });

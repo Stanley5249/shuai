@@ -210,11 +210,24 @@ impl Game {
     }
 }
 
-/// Returns how far `turn` is from `start` to `end`, rounded to a hundredth.
+/// Returns how far `turn` is from `start` to `end`, rounded to a hundredth in `[0.0, 1.0]`.
 fn progress(start: u32, end: u32, turn: u32) -> f64 {
     if end <= start {
-        return 100.0;
+        return 1.0;
     }
     let elapsed = turn.saturating_sub(start).min(end - start);
     (100.0 * f64::from(elapsed) / f64::from(end - start)).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::progress;
+
+    #[test]
+    fn release_progress_stays_in_unit_interval_even_for_zero_duration() {
+        assert!((progress(10, 10, 10) - 1.0).abs() < 1e-9);
+        assert!((progress(20, 10, 20) - 1.0).abs() < 1e-9);
+        assert!((progress(10, 60, 35) - 0.5).abs() < 1e-9);
+        assert!((progress(10, 60, 10) - 0.0).abs() < 1e-9);
+    }
 }

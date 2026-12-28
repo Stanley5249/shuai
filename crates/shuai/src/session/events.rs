@@ -135,6 +135,7 @@ fn is_critical_event(name: &str) -> bool {
         ErrorKicked::NAME,
         GioError::NAME,
         ErrorJoinQueue::NAME,
+        PartyJoinError::NAME,
     ]
     .contains(&name)
 }
@@ -177,6 +178,7 @@ mod tests {
             r#"["error_user_id"]"#,
             r#"["error_banned","banned"]"#,
             r#"["error_banned",{}]"#,
+            r#"["party_join_error",{}]"#,
         ] {
             assert!(admit(payload).is_err(), "{payload}");
         }

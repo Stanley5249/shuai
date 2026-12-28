@@ -41,22 +41,32 @@ pub fn sigmoid(logit: f32) -> f32 {
 }
 
 pub fn softmax_in_place(logits: &mut [f32]) {
-    let most = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let most = logits
+        .iter()
+        .copied()
+        .filter(|x| x.is_finite())
+        .fold(f32::NEG_INFINITY, f32::max);
     if !most.is_finite() {
         logits.fill(0.0);
         return;
     }
     let mut sum = 0.0_f32;
     for logit in logits.iter_mut() {
-        let p = (*logit - most).exp();
+        let p = if logit.is_finite() {
+            (*logit - most).exp()
+        } else {
+            0.0
+        };
         *logit = p;
         sum += p;
     }
-    if sum > 0.0 {
+    if sum.is_finite() && sum > 0.0 {
         let inv = 1.0 / sum;
         for prob in logits.iter_mut() {
             *prob *= inv;
         }
+    } else {
+        logits.fill(0.0);
     }
 }
 
@@ -65,4 +75,19 @@ pub fn softmax(logits: &[f32]) -> Vec<f32> {
     let mut chances = logits.to_vec();
     softmax_in_place(&mut chances);
     chances
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn softmax_ignores_nan_logits_instead_of_poisoning_probabilities() {
+        let mut logits = [1.0, f32::NAN, 1.0];
+        softmax_in_place(&mut logits);
+        assert!(logits.iter().all(|p| p.is_finite()));
+        assert!((logits[0] - 0.5).abs() < 1e-6);
+        assert_eq!(logits[1], 0.0);
+        assert!((logits[2] - 0.5).abs() < 1e-6);
+    }
 }

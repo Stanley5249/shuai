@@ -233,8 +233,8 @@ impl Spec {
                         .parse()
                         .into_diagnostic()
                         .wrap_err("`views` needs a whole number")?;
-                    if !(1..=8).contains(&number) {
-                        return Err(miette!("`views` must be between 1 and 8"));
+                    if number == 0 {
+                        return Err(miette!("`views` must be at least 1"));
                     }
                     views = number;
                 }
@@ -316,7 +316,6 @@ mod tests {
         // Reject out-of-range views, negative/NaN floats, and strategy options on raw/planned.
         for bad in [
             "raw[views=0]:v1",
-            "raw[views=9]:v1",
             "raw[patience=1]:v1",
             "planned[caution=1]:v1",
             "standard[patience=-1]:v1",
@@ -324,6 +323,11 @@ mod tests {
         ] {
             bad.parse::<Spec>().unwrap().validate_options().unwrap_err();
         }
+        "planned[views=24]:v1"
+            .parse::<Spec>()
+            .unwrap()
+            .validate_options()
+            .unwrap();
         "raw[views=4]:v1"
             .parse::<Spec>()
             .unwrap()

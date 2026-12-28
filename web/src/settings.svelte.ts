@@ -1,8 +1,20 @@
-/** Reads and keeps a text of this browser. */
+/** Reads and keeps a text of this browser, tolerating unavailable storage. */
 function stored(key: string, fallback: () => string): string {
-  const text = localStorage.getItem(key) ?? fallback();
-  localStorage.setItem(key, text);
-  return text;
+  try {
+    const text = localStorage.getItem(key) ?? fallback();
+    localStorage.setItem(key, text);
+    return text;
+  } catch {
+    return fallback();
+  }
+}
+
+function writeStorage(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private browsing or quota errors should not break in-memory settings.
+  }
 }
 
 /** What the browser remembers between visits. */
@@ -19,7 +31,7 @@ class Settings {
   }
   set username(name: string) {
     this.#username = name;
-    localStorage.setItem("username", name.trim());
+    writeStorage("username", name.trim());
   }
 
   get showsThoughts() {
@@ -27,7 +39,7 @@ class Settings {
   }
   set showsThoughts(shows: boolean) {
     this.#showsThoughts = shows;
-    localStorage.setItem("showsThoughts", String(shows));
+    writeStorage("showsThoughts", String(shows));
   }
 }
 

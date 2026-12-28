@@ -4,6 +4,7 @@ import { click, move, step } from "./cursor.ts";
 import { advance, seenBy } from "./frame.ts";
 import type { GameUpdate } from "./frame.ts";
 import { formatTurn, parseTurn } from "./turn.ts";
+import { readRoute } from "../route.ts";
 
 /** Four columns and two rows. Player 0 owns the first two tiles, and player 1 the last. */
 const FIRST: GameUpdate = {
@@ -92,4 +93,9 @@ test("null or omitted attackIndex preserves the previous acked index", () => {
     { ...FIRST, turn: 11, attackIndex: undefined, map_diff: [18], cities_diff: [1] },
   );
   expect(omitted.attackIndex).toBe(9);
+});
+
+test("readRoute handles malformed percent-encoding without throwing", () => {
+  const route = readRoute({ pathname: "/replays/bad%2", searchParams: new URLSearchParams() });
+  expect(route).toEqual({ name: "replay", id: "bad%2" });
 });
