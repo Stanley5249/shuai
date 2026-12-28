@@ -160,7 +160,24 @@ pub fn play(file: &[u8], thoughts: &[Value]) -> Result<Value, shuai_sim::replay:
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use shuai_sim::prelude::{Game, random_map};
+
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_link_does_not_hide_the_other_replays() {
+        let dir = tempfile::tempdir().unwrap();
+        let setup = random_map(&[1, 2], 3);
+        let game = Game::new(&setup).unwrap();
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        let replay = Replay::record("good".to_owned(), names, setup, &game);
+        std::fs::write(dir.path().join("good.gior"), replay.encode()).unwrap();
+        std::os::unix::fs::symlink("missing", dir.path().join("gone.gior")).unwrap();
+        let ids: Vec<_> = list(dir.path()).into_iter().map(|entry| entry.id).collect();
+        assert_eq!(ids, ["good"]);
+    }
 
     #[tokio::test]
     async fn thoughts_rejects_path_traversal_ids() {

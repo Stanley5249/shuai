@@ -259,3 +259,75 @@ impl Reader {
         self.seat.update(self.playback.game());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two players who stand next to each other and take each other's general on turn 20.
+    fn swapped() -> Arc<Record> {
+        let setup = Setup {
+            grid: Grid {
+                width: 6,
+                height: 1,
+            },
+            generals: vec![2, 3],
+            teams: vec![1, 2],
+            mountains: Vec::new(),
+            cities: Vec::new(),
+            neutrals: Vec::new(),
+            speed: 1.0,
+        };
+        let mut game = Game::new(&setup).unwrap();
+        let mut attack = |turn: u32, player, start, end| {
+            while game.turn() < turn {
+                game.tick();
+            }
+            let half = false;
+            game.push_attack(player, Attack { start, end, half }, i64::from(turn));
+        };
+        attack(10, 1, 3, 4);
+        attack(20, 0, 2, 3);
+        attack(20, 1, 3, 2);
+        // The reader opens another game after the last move.
+        attack(40, 0, 3, 4);
+        for _ in 0..4 {
+            game.tick();
+        }
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        Arc::new(Record {
+            replay: Replay::record("swap".to_owned(), names, setup, &game),
+            winner: 0,
+            turns: game.turn(),
+        })
+    }
+
+    #[test]
+    fn an_example_after_a_swap_names_the_general_where_it_stands_now() {
+        let library = [swapped()];
+        let schema = ObservationSchema::SeatTiePriority;
+        let mut reader = Reader::open(&library, schema, &mut Rng::with_seed(1));
+        let label = |reader: &mut Reader| {
+            let player = reader.seat.player;
+            let home = |tile| reader.seat.truth(reader.playback.game(), tile).general;
+            let expected = [home(3), home(2)];
+            let other = usize::from(player == 0);
+            (
+                reader.example().expect("an example").truth.general,
+                expected,
+                other,
+            )
+        };
+        let (general, homes, other) = label(&mut reader);
+        assert_eq!(general, homes[1 - other]);
+        while reader.playback.game().turn() < 21 {
+            reader.advance(&library);
+        }
+        assert_eq!(
+            reader.playback.game().view(0, true).generals,
+            [3, 2].map(Some)
+        );
+        let (general, homes, other) = label(&mut reader);
+        assert_eq!(general, homes[other]);
+    }
+}
