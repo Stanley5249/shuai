@@ -77,16 +77,41 @@ def parse_arena_output(output: str) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("challenger", type=Path, help="Candidate checkpoint (.safetensors)")
-    parser.add_argument("champion", type=Path, help="Current champion checkpoint (.safetensors)")
-    parser.add_argument("--anchors", type=Path, nargs="*", default=[], help="Additional anchor checkpoints")
-    parser.add_argument("--pool", type=Path, required=True, help="Unseen paired map pool JSON")
-    parser.add_argument("--games", type=int, default=64, help="Paired games per matchup (even)")
+    parser.add_argument(
+        "challenger", type=Path, help="Candidate checkpoint (.safetensors)"
+    )
+    parser.add_argument(
+        "champion", type=Path, help="Current champion checkpoint (.safetensors)"
+    )
+    parser.add_argument(
+        "--anchors",
+        type=Path,
+        nargs="*",
+        default=[],
+        help="Additional anchor checkpoints",
+    )
+    parser.add_argument(
+        "--pool", type=Path, required=True, help="Unseen paired map pool JSON"
+    )
+    parser.add_argument(
+        "--games", type=int, default=64, help="Paired games per matchup (even)"
+    )
     parser.add_argument("--seed", type=int, default=100, help="Pool sampling seed")
-    parser.add_argument("--device", default="cpu", help="Inference device for shuai arena")
-    parser.add_argument("--max-p95-ms", type=float, default=150.0, help="Max p95 decision latency (ms)")
-    parser.add_argument("--bin", type=Path, default=Path("target/release/shuai"), help="Path to shuai binary")
-    parser.add_argument("--out", type=Path, help="Optional Parquet output path")
+    parser.add_argument(
+        "--device", default="cpu", help="Inference device for shuai arena"
+    )
+    parser.add_argument(
+        "--max-p95-ms", type=float, default=150.0, help="Max p95 decision latency (ms)"
+    )
+    parser.add_argument(
+        "--bin",
+        type=Path,
+        default=Path("target/release/shuai"),
+        help="Path to shuai binary",
+    )
+    parser.add_argument(
+        "--out", type=Path, required=True, help="Parquet table of the matches"
+    )
     args = parser.parse_args()
 
     challenger_meta = inspect_checkpoint(args.challenger)
@@ -126,25 +151,17 @@ def main() -> int:
                 }
             )
 
-    con = duckdb.connect()
-    tmp_json = json.dumps(rows)
-    rel = con.sql(f"SELECT * FROM read_json_auto('{tmp_json}')") if False else None
-    del rel
-    table_path = args.out or Path("/tmp/shuai_promote_report.parquet")
-    jsonl_path = table_path.with_suffix(".jsonl")
-    jsonl_path.parent.mkdir(parents=True, exist_ok=True)
-    jsonl_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
-    con.sql(
-        f"COPY (SELECT * FROM read_json_auto('{jsonl_path}')) TO '{table_path}' (FORMAT PARQUET)"
-    )
-    con.sql(f"SELECT * FROM read_parquet('{table_path}')").show(max_width=240)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    jsonl_path = args.out.with_suffix(".jsonl")
+    jsonl_path.write_text("".join(json.dumps(row) + "\n" for row in rows), newline="\n")
+    table = duckdb.read_json(str(jsonl_path))
+    table.write_parquet(str(args.out))
+    table.show(max_width=240)
 
     # Promotion criteria: beat champion on BOTH raw and planned (CI low > 50%, p < 0.05),
     # no regression (< 50% CI high) against any anchor, and p95 latency within clock budget.
     champ_rows = [r for r in rows if r["opponent"] == "champion"]
-    beats_champion = all(
-        r["ci_low"] > 50.0 and r["sign_p"] < 0.05 for r in champ_rows
-    )
+    beats_champion = all(r["ci_low"] > 50.0 and r["sign_p"] < 0.05 for r in champ_rows)
     no_anchor_regression = all(
         r["ci_high"] >= 50.0 for r in rows if r["opponent"] != "champion"
     )
