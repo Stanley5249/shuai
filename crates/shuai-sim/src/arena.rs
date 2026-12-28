@@ -7,12 +7,18 @@ use crate::setup::{Setup, SetupError};
 /// Plays a game between bots, one per player, until a team wins or `max_turns` pass.
 ///
 /// # Errors
-/// Returns an error if the setup cannot start a game.
+/// Returns an error if the setup cannot start a game or `bots.len() != setup.generals.len()`.
 pub fn play(
     setup: &Setup,
     bots: &mut [Box<dyn Bot + '_>],
     max_turns: u32,
 ) -> Result<Game, SetupError> {
+    if bots.len() != setup.generals.len() {
+        return Err(SetupError::Players {
+            players: setup.generals.len(),
+            teams: bots.len(),
+        });
+    }
     let mut game = Game::new(setup)?;
     while game.winning_team().is_none() && game.turn() < max_turns {
         take_turn(&mut game, bots.iter_mut().enumerate());

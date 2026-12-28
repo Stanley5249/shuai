@@ -73,6 +73,9 @@ pub enum SetupError {
     /// Two pieces share a tile, or a tile is outside the map.
     #[error("tile {0} is outside the map or used twice")]
     Tile(usize),
+    /// A city or neutral tile has a negative army.
+    #[error("tile army {0} cannot be negative")]
+    Army(i32),
     /// A row of a text map has more or fewer tiles than the first one.
     #[error("row {0} of the map does not have as many tiles as the first")]
     Row(usize),
@@ -120,6 +123,11 @@ impl Setup {
             return Err(SetupError::Speed);
         }
         let mut used = vec![false; self.grid.size()];
+        for city in self.cities.iter().chain(&self.neutrals) {
+            if city.army < 0 {
+                return Err(SetupError::Army(city.army));
+            }
+        }
         let armies = self.cities.iter().chain(&self.neutrals);
         for tile in (self.generals.iter().chain(&self.mountains).copied())
             .chain(armies.map(|city| city.tile))

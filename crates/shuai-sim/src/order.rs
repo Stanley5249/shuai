@@ -17,9 +17,10 @@ pub struct Rank {
 
 /// Sorts moves by rank, then lets each move wait for moves entering its source.
 ///
-/// Defensive moves rank first and attacks on generals last. In between, larger armies
-/// rank first, and equal ranks keep the order they came in. Two armies that swap tiles
-/// do not wait for each other. When moves form a longer cycle, the highest rank goes.
+/// Defensive moves rank before attacks, and ordinary targets before generals within each
+/// group. Within a group, larger source armies rank first, and equal ranks keep the order
+/// they came in. Two armies that swap tiles do not wait for each other. When moves form a
+/// longer cycle, the highest rank goes.
 pub fn execution_order(mut moves: Vec<(Rank, Move)>) -> Vec<Move> {
     moves.sort_by_key(|(rank, _)| (!rank.defensive, rank.attacks_general, Reverse(rank.army)));
     let mut remaining: Vec<Move> = moves.into_iter().map(|(_, step)| step).collect();

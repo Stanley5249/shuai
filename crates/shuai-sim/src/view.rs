@@ -153,14 +153,31 @@ impl Game {
                 .iter()
                 .map(|p| p.general.filter(|&general| sees(general))),
         );
-        out.scores = self.scores();
+        self.scores_into(&mut out.scores);
     }
 
     /// Returns the leaderboard, best player first.
     #[must_use]
     pub fn scores(&self) -> Vec<Score> {
-        let mut scores: Vec<Score> = (self.players.iter().zip(self.totals()).enumerate())
-            .map(|(index, (player, (army, land)))| Score {
+        let mut scores = Vec::with_capacity(self.players.len());
+        self.scores_into(&mut scores);
+        scores
+    }
+
+    /// Writes the leaderboard into `scores`, reusing its allocation.
+    pub(crate) fn scores_into(&self, scores: &mut Vec<Score>) {
+        scores.clear();
+        let mut totals = [(0_i64, 0_u32); crate::setup::MAX_PLAYERS];
+        for (terrain, &army) in self.terrain.iter().zip(&self.armies) {
+            if let Terrain::Player(player) = *terrain {
+                let total = &mut totals[usize::from(player)];
+                total.0 += i64::from(army);
+                total.1 += 1;
+            }
+        }
+        for (index, player) in self.players.iter().enumerate() {
+            let (army, land) = totals[index];
+            scores.push(Score {
                 player: index,
                 army,
                 land,
@@ -170,8 +187,8 @@ impl Game {
                     .surrender
                     .filter(|_| land > 0)
                     .map(|(start, end)| progress(start, end, self.turn)),
-            })
-            .collect();
+            });
+        }
         scores.sort_by_key(|score| {
             let died = self.deaths.iter().position(|&dead| dead == score.player);
             // The army and land of the dead do not rank them, only how long they lasted.
@@ -183,7 +200,6 @@ impl Game {
                 score.player,
             )
         });
-        scores
     }
 
     /// Returns whether a fallen general became this city without the player seeing it.
@@ -196,5 +212,9 @@ impl Game {
 
 /// Returns how far `turn` is from `start` to `end`, rounded to a hundredth.
 fn progress(start: u32, end: u32, turn: u32) -> f64 {
-    (100.0 * f64::from(turn - start) / f64::from(end - start)).round() / 100.0
+    if end <= start {
+        return 100.0;
+    }
+    let elapsed = turn.saturating_sub(start).min(end - start);
+    (100.0 * f64::from(elapsed) / f64::from(end - start)).round() / 100.0
 }

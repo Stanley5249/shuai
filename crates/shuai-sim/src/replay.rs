@@ -148,7 +148,7 @@ impl Replay {
             if playback.game().winning_team().is_some() {
                 return Err(ReplayError::Recording("end tick after victory".into()));
             }
-            playback.tick();
+            playback.tick_before_end();
         }
         while playback.surrender() {}
         let game = playback.game();
@@ -220,13 +220,27 @@ impl Replay {
         let exits = (fields.list::<(usize, u32)>(11)?.into_iter())
             .map(|(player, turn)| Ok((in_game(player)?, turn)))
             .collect::<Result<_, ReplayError>>()?;
+        let usernames: Vec<String> = fields.read(4)?;
+        if usernames.len() != setup.generals.len() {
+            return Err(ReplayError::Field {
+                index: 4,
+                source: serde::de::Error::custom("username count differs from player count"),
+            });
+        }
+        let colors = match fields.list(18)? {
+            colors if colors.is_empty() => (0..setup.generals.len()).collect(),
+            colors if colors.len() == setup.generals.len() => colors,
+            _ => {
+                return Err(ReplayError::Field {
+                    index: 18,
+                    source: serde::de::Error::custom("color count differs from player count"),
+                });
+            }
+        };
         Ok(Self {
             id: fields.read(1)?,
-            usernames: fields.read(4)?,
-            colors: match fields.list(18)? {
-                colors if colors.is_empty() => (0..setup.generals.len()).collect(),
-                colors => colors,
-            },
+            usernames,
+            colors,
             setup,
             moves,
             exits,
@@ -358,6 +372,10 @@ impl Playback {
     ///
     /// Returns `false` if none is left. [`Self::tick`] applies the rest by itself.
     pub fn surrender(&mut self) -> bool {
+        self.apply_exit(false)
+    }
+
+    fn apply_exit(&mut self, before_end: bool) -> bool {
         let Some(&(player, turn)) = self.replay.exits.get(self.next_exit) else {
             return false;
         };
@@ -365,10 +383,25 @@ impl Playback {
             return false;
         }
         self.next_exit += 1;
+        let has_moves_now = self
+            .replay
+            .moves
+            .get(self.next_move)
+            .is_some_and(|step| step.turn <= self.game.turn());
+        let has_later_exit = self
+            .replay
+            .exits
+            .get(self.next_exit)
+            .is_some_and(|&(_, next_turn)| next_turn > turn);
         if self.game.is_dead(player) {
             self.game.release_land(player);
-        } else if self.next_move < self.replay.moves.len() {
-            // Moves after the last surrender mean that the player left instead.
+        } else if before_end
+            || self.next_move < self.replay.moves.len()
+            || has_later_exit
+            || self.game.will_time_out(has_moves_now)
+        {
+            // Moves or ticks after the exit mean the player left or timed out rather than
+            // surrendering immediately.
             self.game.leave(player);
         } else {
             self.game.surrender(player);
@@ -378,7 +411,15 @@ impl Playback {
 
     /// Plays one recorded turn. Returns who lost.
     pub fn tick(&mut self) -> Vec<Defeat> {
-        while self.surrender() {}
+        self.tick_inner(false)
+    }
+
+    fn tick_before_end(&mut self) -> Vec<Defeat> {
+        self.tick_inner(true)
+    }
+
+    fn tick_inner(&mut self, before_end: bool) -> Vec<Defeat> {
+        while self.apply_exit(before_end) {}
         while let Some(step) = self.replay.moves.get(self.next_move)
             && step.turn <= self.game.turn()
         {
@@ -417,8 +458,20 @@ impl Fields {
                 return Err(ReplayError::Unsupported(name));
             }
         }
-        let cities = |tiles, armies| -> Result<Vec<City>, ReplayError> {
-            Ok((self.list(tiles)?.into_iter().zip(self.list(armies)?))
+        let cities = |tiles_idx, armies_idx| -> Result<Vec<City>, ReplayError> {
+            let tiles: Vec<usize> = self.list(tiles_idx)?;
+            let armies: Vec<i32> = self.list(armies_idx)?;
+            if tiles.len() != armies.len() {
+                return Err(ReplayError::Field {
+                    index: armies_idx,
+                    source: serde::de::Error::custom(
+                        "tile list and army list have different lengths",
+                    ),
+                });
+            }
+            Ok(tiles
+                .into_iter()
+                .zip(armies)
                 .map(|(tile, army)| City { tile, army })
                 .collect())
         };

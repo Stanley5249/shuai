@@ -29,13 +29,16 @@ impl Game {
             self.idle_turns = 0;
             self.execute(&moves, &mut defeats);
         }
-        if self.turn > self.scaled(MAX_TURNS) || self.idle_turns > self.scaled(MAX_IDLE_TURNS) {
+        self.settle();
+        if self.winning_team.is_none()
+            && (self.turn > self.scaled(MAX_TURNS) || self.idle_turns > self.scaled(MAX_IDLE_TURNS))
+        {
             self.time_out(&mut defeats);
         }
         self.turn += 1;
         self.grow();
         for player in 0..self.players.len() {
-            if (self.players[player].surrender).is_some_and(|(_, expires)| expires == self.turn) {
+            if (self.players[player].surrender).is_some_and(|(_, expires)| expires <= self.turn) {
                 self.release_land(player);
             }
         }
@@ -78,17 +81,24 @@ impl Game {
         execution_order(ranked)
     }
 
+    pub(crate) fn will_time_out(&self, has_moves: bool) -> bool {
+        let idle = if has_moves { 0 } else { self.idle_turns + 1 };
+        self.turn > self.scaled(MAX_TURNS) || idle > self.scaled(MAX_IDLE_TURNS)
+    }
+
     fn execute(&mut self, moves: &[Move], defeats: &mut Vec<Defeat>) {
-        let mut swapped = None;
+        // Track every move already consumed by a mutual general swap (at most MAX_PLAYERS = 16).
+        let mut swapped = 0_u32;
         for (position, &step) in moves.iter().enumerate() {
-            if swapped == Some(position) || self.owner(step.start) != Some(step.player) {
+            if (swapped & (1 << position)) != 0 || self.owner(step.start) != Some(step.player) {
                 continue;
             }
             self.moves.push(step);
-            let answer = (moves.iter().enumerate().skip(position + 1))
-                .find(|&(_, &answer)| self.captures_both_generals(step, answer));
-            if let Some((position, &answer)) = answer {
-                swapped = Some(position);
+            let answer = (moves.iter().enumerate().skip(position + 1)).find(|&(other, &answer)| {
+                (swapped & (1 << other)) == 0 && self.captures_both_generals(step, answer)
+            });
+            if let Some((other, &answer)) = answer {
+                swapped |= 1 << other;
                 self.moves.push(answer);
                 self.swap_land(step, answer);
             } else {
@@ -105,7 +115,7 @@ impl Game {
     /// Returns the army a move leaves behind.
     fn reserve(&self, step: Move) -> i32 {
         if step.half {
-            (self.armies[step.start] + 1) / 2
+            halved(self.armies[step.start])
         } else {
             1
         }
@@ -224,16 +234,23 @@ impl Game {
         for (step, army) in [(step, first_army), (answer, second_army)] {
             self.armies[step.end] = army;
             self.players[step.player].general = Some(step.end);
+            self.players[step.player].home = step.end;
         }
     }
 
-    /// Leaves only the largest player alive.
+    /// Leaves only the largest player's team alive.
     fn time_out(&mut self, defeats: &mut Vec<Defeat>) {
         let mut living = self.living_players(|_| true);
         let totals = self.totals();
         living.sort_by_key(|&player| (totals[player], player));
-        living.pop();
+        let Some(&winner) = living.last() else {
+            return;
+        };
+        let winning_team = self.players[winner].team;
         for player in living {
+            if self.players[player].team == winning_team {
+                continue;
+            }
             self.exits.push((player, self.turn));
             self.kill(player);
             defeats.push(Defeat {
@@ -265,7 +282,7 @@ impl Game {
 }
 
 fn halved(army: i32) -> i32 {
-    (army + 1) / 2
+    army - army / 2
 }
 
 #[cfg(test)]

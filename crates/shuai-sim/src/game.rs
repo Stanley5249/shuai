@@ -161,7 +161,8 @@ impl Game {
     /// Continues a game for two at speed 1, without its past moves.
     ///
     /// # Panics
-    /// Panics if a player does not own the own general, or if an array does not fit the map.
+    /// Panics if a player does not own its own general, if an array does not fit the map,
+    /// if terrain contains fog or unknown player IDs, or if a city is invalid or duplicated.
     #[must_use]
     pub fn resume(position: Position) -> Self {
         let Position {
@@ -173,6 +174,22 @@ impl Game {
             generals,
         } = position;
         assert!(terrain.len() == grid.size() && armies.len() == grid.size());
+        assert!(terrain.iter().all(|t| matches!(
+            t,
+            Terrain::Empty | Terrain::Mountain | Terrain::Player(0 | 1)
+        )));
+        assert!(armies.iter().all(|&a| a >= 0));
+        let mut seen_city = vec![false; grid.size()];
+        for &city in &cities {
+            assert!(
+                city < grid.size()
+                    && !seen_city[city]
+                    && terrain[city] != Terrain::Mountain
+                    && !generals.contains(&city),
+                "invalid or duplicate city at tile {city}"
+            );
+            seen_city[city] = true;
+        }
         let players = (0..2)
             .map(|player| {
                 assert_eq!(terrain[generals[player]], as_owner(player));
@@ -315,7 +332,7 @@ impl Game {
         if self.players[player].dead || self.winning_team.is_some() {
             return;
         }
-        let land_expires = self.turn + self.scaled(SURRENDER_TURNS);
+        let land_expires = self.turn.saturating_add(self.scaled(SURRENDER_TURNS).max(1));
         self.players[player].surrender = Some((self.turn, land_expires));
         self.exits.push((player, self.turn));
         self.kill(player);
@@ -323,11 +340,15 @@ impl Game {
 
     /// Gives a dead player's land to an ally, or back to nobody.
     ///
-    /// The game does this by itself after a surrender. A second call does nothing.
+    /// The game does this by itself after a surrender. A second call, or a call on a living
+    /// player, does nothing.
     ///
     /// # Panics
     /// Panics if there is no such player.
     pub fn release_land(&mut self, player: usize) {
+        if !self.players[player].dead {
+            return;
+        }
         let Some(general) = self.players[player].general.take() else {
             return;
         };
@@ -354,6 +375,7 @@ impl Game {
                 self.players[killer].has_kill = true;
             }
         }
+        self.refresh_visibility();
     }
 
     #[expect(

@@ -3,5 +3,5 @@
 mod connected;
 mod ladder;
 
-pub use connected::connected_mountains;
+pub use connected::{connected_mountains, spanning_tree_map};
 pub use ladder::random_map;
