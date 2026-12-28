@@ -3093,6 +3093,7 @@ dependencies = [
  "shuai-sim",
  "shuai-store",
  "sioc",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.30.0",

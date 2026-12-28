@@ -3,11 +3,11 @@
 //! `scripts/catalog.sql` queries all of them.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use miette::{IntoDiagnostic, Result, WrapErr};
+use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -145,10 +145,10 @@ impl Run {
         let name = name.replace(|letter| !is_safe(letter), "-");
         let runs = shuai_store::directory()?.join("runs");
         fs::create_dir_all(&runs).into_diagnostic()?;
-        let folder = runs.join(format!("{}-{name}", now.strftime("%Y-%m-%d-%H%M%S")));
-        fs::create_dir(&folder)
-            .into_diagnostic()
-            .wrap_err_with(|| format!("a run needs the new folder {}", folder.display()))?;
+        let folder = create_folder(
+            &runs,
+            &format!("{}-{name}", now.strftime("%Y-%m-%d-%H%M%S")),
+        )?;
         let run = Self { folder };
         run.write("run.json", &info)?;
         println!("Recording {}", run.folder.display());
@@ -178,6 +178,25 @@ impl Run {
         let file = OpenOptions::new().create(true).append(true).open(path);
         (file.and_then(|mut file| file.write_all(text.as_bytes()))).into_diagnostic()
     }
+}
+
+/// Creates a folder that no other run has. Runs of the same bots may start in the same second.
+fn create_folder(runs: &Path, name: &str) -> Result<PathBuf> {
+    for copy in 1_u32.. {
+        let folder = match copy {
+            1 => runs.join(name),
+            _ => runs.join(format!("{name}-{copy}")),
+        };
+        match fs::create_dir(&folder) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            made => {
+                return (made.into_diagnostic())
+                    .wrap_err_with(|| format!("cannot create the run folder {}", folder.display()))
+                    .map(|()| folder);
+            }
+        }
+    }
+    Err(miette!("too many runs are named {name}"))
 }
 
 /// Hashes this program and the files of its bots.
@@ -291,6 +310,15 @@ pub fn print_paired_summary(pair_wins: &[u32], pair_losses: &[u32], total_games:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runs_of_the_same_second_get_their_own_folders() {
+        let runs = tempfile::tempdir().unwrap();
+        let names = [(); 3].map(|()| create_folder(runs.path(), "run").unwrap());
+        let names = names.map(|path| path.file_name().unwrap().to_owned());
+        assert_eq!(names, ["run", "run-2", "run-3"]);
+        create_folder(&runs.path().join("missing"), "run").unwrap_err();
+    }
 
     #[test]
     fn paired_bootstrap_keeps_both_seats_together() {
