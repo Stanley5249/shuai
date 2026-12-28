@@ -57,7 +57,19 @@ A path after the round count continues from those weights. `SHUAI_PPO="rate=1e-4
 
 Set `keep_percent` in `SHUAI_PPO` to 25, 50 or 100 (default). PPO normalizes advantages across the full rollout and keeps the largest absolute values before shuffling. Ties favor earlier decisions. With 64 ticks and one epoch this gives 16, 32 or 64 optimizer updates. Choose a tick count that keeps whole batches. Repeat the setting on resume.
 
-A resumed run keeps the schedule and starts new games, so it does not repeat the uninterrupted run.
+`SHUAI_CHECKPOINT` stores the optimizer, the running games, the random streams and the league. A run that continues with `SHUAI_RESUME` repeats the uninterrupted run bit for bit. It needs the original seed, total rounds, settings, map pool and shape, and refuses others. A run that was killed loses at most the ten rounds since the last checkpoint.
+
+These settings matter for a run from random weights.
+
+- `SHUAI_TRAIN_MAPS` names a pool of replay maps for the starts. Without it the generator makes them.
+- `SHUAI_ARCH=geovit` picks the spatial network and `SHUAI_SHAPE` its size.
+- `skip_opening=true` starts at turn zero. The default plays the proved opening first.
+- `distance_curriculum=true` moves both generals on a full-size map, first 2 to 6 steps apart and at last 17 to 28. Each distance gets a fifth of the run.
+- `gated_curriculum=true` replaces that schedule. The distance grows when 75% of recent games have a winner, and shrinks at 35%. `stage` in the log is the current distance.
+- `entropy` falls to `entropy_end` over the run.
+- `truncate_as_terminal=true` scores a timeout as zero. The default leaves the last step out of the loss.
+
+Watch the share of `full.decided` games. When it falls to zero while `entropy` falls too, both seats have learned to pass. See the [runs that collapsed](experiments/2026-12-29-from-scratch.md).
 
 ### Learn dynamics and the economy
 
@@ -218,13 +230,14 @@ p="$out/model.safetensors"
 cargo shuai arena "planned:$p" "$p" --games 20 --all-replays
 ```
 
-The arena starts at seed 0 and swaps seats after each game. Use an even count. Name several opponents to play against each of them. The results go to a new folder in `runs`, in the [data folder](architecture.md#data). `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
+The arena starts at seed 0 and swaps seats after each game. Use an even count. `--pool <maps.json>` plays on replay maps and refuses a pool that is too small. The arena reports whole map pairs, a sign test and a paired bootstrap interval. Name several opponents to play against each of them. The results go to a new folder in `runs`, in the [data folder](architecture.md#data). `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
 
 For a change to the standard fighter, freeze the previous fighter and aim for 55% wins in 1,000 games with swapped seats. Stop after five ideas without improvement. This target measures development progress only.
 
 If all games hit the turn limit, report the lack of decisive results. Check whether training ever sees a terminal reward before scaling up. If a change helps only against one opponent, keep the baseline and test the hypothesis on other development opponents. A policy can adapt to moves observed in the current game. Stop if the change depends on the opponent name, a known replay or a test seed.
 
 - An unprefixed path, or `raw:`, picks the highest policy probability. It is the default because the other policies hold back a strong network. On 2026-12-27, V4800 alone beat itself with `standard:` by 187-13 and with `planned:` by 111-89, on 100 map pairs each.
+- `raw[sharpness=4]:` draws moves from the policy, with its logits times four. Use the `sharpness` of the training run for a network that has trained for less than a few hours, because its favorite move can loop until the turn limit.
 - `planned:` adds the opening planner and tactical checks to `raw:`.
 - `planned[views=24]:<weights>` averages the policy over turned and shifted views of the map.
 - `standard:` uses the planned opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
@@ -232,6 +245,15 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - `rollout[games=64,depth=16]:<weights>` searches with these settings on `--device`. On `tt` it starts `shuai-train serve` and asks it for each move, and no other bot can share the card. `served:<address>` asks one that already runs.
 - `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms.
 - `cargo run --release -p shuai-train -- trial <width | depth | games> <weights> <seed> <games> <positions>` judges fixed searches on the same positions, without matches. Use it to [reject a search idea](experiments/2026-12-27-search-budget.md#how-did-we-judge-a-move) before a match.
+
+### Promote a checkpoint
+
+`scripts/promote.py` plays a challenger against the current reference and older anchors, once with `raw:` and once with `planned:`. It recommends promotion when the challenger beats the reference both ways with a 95% interval above half, loses to no anchor and stays under the latency limit. The exit code is 0 for promotion and 2 for rejection.
+
+```sh
+uv run scripts/promote.py "$challenger" "$reference" --anchors "$older" \
+    --pool "$dev_maps" --games 128 --seed 900 --out "$out/gate.parquet"
+```
 
 ## Freeze a ladder map pool
 
