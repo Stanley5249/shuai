@@ -1,5 +1,3 @@
-//! Random maps in the style of the live server's.
-
 use std::collections::VecDeque;
 
 use fastrand::Rng;
@@ -271,7 +269,7 @@ mod tests {
     /// The web tests compare WebAssembly with the same file.
     #[test]
     fn a_seed_names_one_map_on_every_target() {
-        let map = include_str!("../tests/fixtures/seed_7.txt");
+        let map = include_str!("../../tests/fixtures/seed_7.txt");
         assert_eq!(
             random_map(&[1, 2], 7).to_string().trim_end(),
             map.trim_end()

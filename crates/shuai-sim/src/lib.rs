@@ -41,7 +41,7 @@ pub mod prelude {
     pub use crate::arena::play;
     pub use crate::bot::{Bot, Roster};
     pub use crate::game::{Attack, Defeat, Game, Move, Position};
-    pub use crate::generate::random_map;
+    pub use crate::generate::{connected_mountains, random_map};
     pub use crate::grid::Grid;
     pub use crate::replay::{Playback, Replay, ReplayError};
     pub use crate::sandbox::{Sandbox, SandboxError};

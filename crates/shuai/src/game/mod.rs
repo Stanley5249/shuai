@@ -14,8 +14,6 @@
 //! failed update leaves the previous state unchanged.
 
 mod diff;
-#[cfg(test)]
-mod generation;
 mod map;
 mod state;
 

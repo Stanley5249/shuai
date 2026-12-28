@@ -5,8 +5,8 @@ use shuai_client::prelude::*;
 use shuai_client::server::event::{ChessClockState, GameStartData, GameUpdateData, TilePingData};
 use sioc::prelude::DynEvent;
 
-use super::generation::random_connected_map;
 use super::*;
+use shuai_sim::prelude::{Grid, connected_mountains};
 
 fn start() -> Box<GameStartData> {
     Box::new(
@@ -359,6 +359,20 @@ fn spectator_metadata_starts_a_game() {
     state.update(update(replace(&snapshot()), vec![])).unwrap();
     assert_eq!(state.metadata().unwrap().player_index, -1);
     assert_eq!(state.map().unwrap().as_slice(), snapshot());
+}
+
+fn random_connected_map(width: usize, height: usize, seed: u64) -> Result<Map, Error> {
+    let mut raw = vec![0; super::map::map_length(width, height)?];
+    let grid = Grid { width, height };
+    let mountains = connected_mountains(grid, seed).ok_or(Error("invalid grid"))?;
+    raw[0] = i64::try_from(width).unwrap();
+    raw[1] = i64::try_from(height).unwrap();
+    let terrain = &mut raw[2 + grid.size()..];
+    terrain.fill(-1);
+    for tile in mountains {
+        terrain[tile] = -2;
+    }
+    Map::try_from(raw)
 }
 
 #[test]

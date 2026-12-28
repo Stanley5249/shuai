@@ -1,24 +1,21 @@
 use fastrand::Rng;
 
-use super::{Error, Map};
+use crate::grid::Grid;
 
-/// Generates a weighted grid MST and turns its leaves into mountains.
+/// Returns mountain indices that leave a nonempty connected region.
 ///
-/// Assigns random weights to four-neighbor grid edges, then selects a minimum
-/// spanning tree with Kruskal's algorithm. Endpoint order breaks equal-weight
-/// ties. Tree vertices with degree at most one become mountains, and armies
-/// start at zero. The remaining terrain is empty.
+/// Kruskal's algorithm builds a minimum spanning tree on random edge weights.
+/// Leaves become mountains. The remaining tiles keep every grid adjacency.
+/// On a grid with one or two tiles, only tile zero stays open.
 ///
-/// The surviving tiles keep every original grid adjacency. A one-cell grid
-/// remains empty. A two-cell grid keeps cell zero empty and marks cell one as
-/// a mountain, so every generated map has a nonempty connected passable region.
-/// Seeds are deterministic for the resolved fastrand implementation.
-///
-/// # Errors
-/// Returns an error for zero dimensions or dimensions exceeding map bounds.
-pub fn random_connected_map(width: usize, height: usize, seed: u64) -> Result<Map, Error> {
-    let mut raw = vec![0; super::map::map_length(width, height)?];
-    let size = width * height;
+/// Returns `None` for empty grids or dimensions outside the simulator's grid bounds.
+#[must_use]
+pub fn connected_mountains(grid: Grid, seed: u64) -> Option<Vec<usize>> {
+    let Grid { width, height } = grid;
+    let size = width.checked_mul(height)?;
+    if !(1..=0x10_0000).contains(&size) {
+        return None;
+    }
     let mut rng = Rng::with_seed(seed);
     let mut edges = Vec::new();
     for row in 0..height {
@@ -33,16 +30,17 @@ pub fn random_connected_map(width: usize, height: usize, seed: u64) -> Result<Ma
         }
     }
     let degree = tree_degrees(size, &mut edges);
-    raw[0] = i64::try_from(width).map_err(|_| Error("width overflow"))?;
-    raw[1] = i64::try_from(height).map_err(|_| Error("height overflow"))?;
-    for (vertex, &degree) in degree.iter().enumerate() {
-        raw[2 + size + vertex] = if (size > 2 && degree <= 1) || (size == 2 && vertex == 1) {
-            -2
-        } else {
-            -1
-        };
-    }
-    Map::try_from(raw)
+    Some(
+        (0..size)
+            .filter(|&tile| {
+                if size <= 2 {
+                    tile != 0
+                } else {
+                    degree[tile] <= 1
+                }
+            })
+            .collect(),
+    )
 }
 
 fn tree_degrees(size: usize, edges: &mut [(u64, usize, usize)]) -> Vec<usize> {
