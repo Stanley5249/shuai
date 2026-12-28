@@ -131,9 +131,13 @@ impl Bot for Rollout {
         attack
     }
 
-    fn watch(&mut self, view: &View, _played: Option<Attack>) {
+    fn watch(&mut self, view: &View, played: Option<Attack>) {
         let side = self.side_mut();
         side.seat.watch(view);
+        if played.is_some() {
+            side.seat.observer.moved(played);
+            side.opening = None;
+        }
         side.report.late += 1;
     }
 }

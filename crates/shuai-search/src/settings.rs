@@ -115,7 +115,31 @@ impl Settings {
             *(settings.get_mut(key)).ok_or_else(|| format!("unknown setting {key}"))? =
                 serde_json::from_str(value)?;
         }
-        Ok(serde_json::from_value(settings)?)
+        let parsed: Self = serde_json::from_value(settings)?;
+        parsed.validate()?;
+        Ok(parsed)
+    }
+
+    fn validate(self) -> Result<(), Box<dyn Error>> {
+        if self.phases == 0 {
+            return Err("phases must be at least 1".into());
+        }
+        if self.candidates == 0 {
+            return Err("candidates must be at least 1".into());
+        }
+        if self.finalists == 0 {
+            return Err("finalists must be at least 1".into());
+        }
+        if !self.temperature.is_finite() || self.temperature <= 0.0 {
+            return Err("temperature must be positive and finite".into());
+        }
+        if !self.least.is_finite() || self.least < 0.0 {
+            return Err("least must be non-negative and finite".into());
+        }
+        if self.deadline > 0 && self.budget > 0 && self.deadline < self.budget {
+            return Err("deadline must be >= budget when both are set".into());
+        }
+        Ok(())
     }
 }
 
@@ -138,7 +162,18 @@ mod tests {
         let settings = Settings::live().with("games=32,temperature=0.02").unwrap();
         assert_eq!((settings.games, settings.budget), (32, 150));
         assert_eq!(Settings::parse(&settings.to_string()).unwrap(), settings);
-        for text in ["games", "game=3", "games=many"] {
+        for text in [
+            "games",
+            "game=3",
+            "games=many",
+            "phases=0",
+            "candidates=0",
+            "finalists=0",
+            "temperature=0",
+            "temperature=-0.1",
+            "least=-0.1",
+            "budget=200,deadline=100",
+        ] {
             Settings::parse(text).unwrap_err();
         }
     }

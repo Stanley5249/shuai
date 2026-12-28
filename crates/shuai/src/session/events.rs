@@ -25,6 +25,33 @@ pub async fn next_event(rx: &mut SocketReceiver) -> Result<GeneralsIoEvent> {
     }
 }
 
+/// Returns the next already-buffered known event without waiting, applying the shared policy.
+///
+/// # Errors
+/// Returns an error when the connection closed or a critical event was malformed.
+///
+/// # Panics
+/// Panics if `sioc` ends the receiver without recording a close reason.
+pub fn try_next_event(rx: &mut SocketReceiver) -> Result<Option<GeneralsIoEvent>> {
+    loop {
+        match rx.try_recv() {
+            Ok(packet) => {
+                if let Some(event) = handle_message(packet.into())? {
+                    tracing::trace!(event.name = event.name(), "received buffered event");
+                    return Ok(Some(event));
+                }
+            }
+            Err(TryRecvError::Empty) => return Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                let reason = rx
+                    .close_reason()
+                    .expect("sioc sets the reason before it ends the receiver");
+                return Err(SessionConnectionError(reason.clone()).into());
+            }
+        }
+    }
+}
+
 /// Discards every event already received, applying the shared message policy.
 pub(super) fn discard_received_events(rx: &mut SocketReceiver) -> Result<()> {
     loop {

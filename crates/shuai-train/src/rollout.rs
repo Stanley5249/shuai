@@ -160,8 +160,7 @@ impl Backend for Card {
         &mut self,
         branches: &mut [Branch],
         depth: usize,
-        // The card is fast enough for whole games.
-        _deadline: Option<Instant>,
+        deadline: Option<Instant>,
         step: impl Fn(&mut Branch, &[Bf16], usize) + Sync,
     ) -> Result<(), Box<dyn Error>> {
         for branches in branches.chunks_mut(HALVES * HALF_TABLES) {
@@ -170,20 +169,26 @@ impl Backend for Card {
                 self.show(half, branches, |_, _| ())?;
             }
             for tick in 0..=depth {
+                // Both halves finish at the same tick so candidates stay comparable.
+                let is_last =
+                    tick == depth || deadline.is_some_and(|limit| Instant::now() >= limit);
                 for (half, branches) in halves.iter_mut().enumerate() {
                     self.wait()?;
-                    if tick == depth {
+                    if is_last {
                         let outputs = self.stream.turn(half).0;
                         let boards = outputs.as_chunks::<{ 2 * BOARD_OUTPUTS }>().0;
                         self.team
                             .map(branches.iter_mut().zip(boards), |(branch, outputs)| {
-                                step(branch, outputs, tick);
+                                step(branch, outputs, depth);
                             });
                     } else {
                         self.show(half, branches, |branch, outputs| {
                             step(branch, outputs, tick);
                         })?;
                     }
+                }
+                if is_last {
+                    break;
                 }
             }
         }

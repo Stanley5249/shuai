@@ -396,9 +396,11 @@ impl Bot for Shuai {
     fn watch(&mut self, view: &View, played: Option<Attack>) {
         self.observe(view);
         self.moved(played);
-        self.opening = None;
-        self.planned_opening = true;
-        self.strategy.reset();
+        if played.is_some() {
+            self.opening = None;
+            self.planned_opening = true;
+            self.strategy.reset();
+        }
     }
 }
 

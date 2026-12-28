@@ -108,6 +108,10 @@ pub struct Report {
     pub homes_found: usize,
     /// Turns that a live game reached before it took the last move.
     pub late: usize,
+    /// Decisions whose elapsed wall-clock time exceeded the configured `deadline`.
+    pub deadline_misses: usize,
+    /// Rollout phases stopped early to respect the decision `deadline`.
+    pub early_stops: usize,
 }
 
 /// A side that has to move, and the true position for a side that may read it.

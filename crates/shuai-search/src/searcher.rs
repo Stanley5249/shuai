@@ -30,6 +30,10 @@ impl<B: Backend> Searcher<B> {
     ///
     /// # Panics
     /// Panics if a thread of the team panics.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keeps batched search phases and deadline accounting together"
+    )]
     pub fn decide(
         &mut self,
         turns: &mut [Turn<'_>],
@@ -75,20 +79,41 @@ impl<B: Backend> Searcher<B> {
         let mut slowest = Duration::ZERO;
         let asked = clock.elapsed();
         let mut played = 0;
-        for phase in 0.. {
-            let next = clock.elapsed() + slowest.mul_f32(PHASE_MARGIN);
-            if phase >= phases && next >= budget {
-                break;
+        let mut stopped_early = false;
+        if !searches.is_empty() {
+            for phase in 0.. {
+                if let Some(limit) = deadline {
+                    let now = Instant::now();
+                    if now >= limit {
+                        stopped_early = true;
+                        break;
+                    }
+                    if phase >= 1 && now + slowest.mul_f32(PHASE_MARGIN) >= limit {
+                        stopped_early = true;
+                        break;
+                    }
+                }
+                let next = clock.elapsed() + slowest.mul_f32(PHASE_MARGIN);
+                if phase >= phases && next >= budget {
+                    break;
+                }
+                let start = Instant::now();
+                self.compare(turns, &open, &answers, &mut searches, phase, deadline)?;
+                slowest = slowest.max(start.elapsed());
+                played += 1;
+                if deadline.is_some_and(|limit| Instant::now() >= limit) {
+                    stopped_early = true;
+                    break;
+                }
             }
-            let start = Instant::now();
-            self.compare(turns, &open, &answers, &mut searches, phase, deadline)?;
-            slowest = slowest.max(start.elapsed());
-            played += 1;
         }
+        let missed_deadline = deadline.is_some_and(|limit| Instant::now() > limit);
         tracing::debug!(
             turns = turns.len(),
             searches = searches.len(),
             phases = played,
+            stopped_early,
+            missed_deadline,
             asked_us = asked.as_micros(),
             slowest_us = slowest.as_micros(),
             waited_us = self.backend.waited().saturating_sub(waited).as_micros(),
@@ -114,6 +139,8 @@ impl<B: Backend> Searcher<B> {
             side.report.changed += usize::from(best.attack != first.attack);
             side.report.gain += best.mean() - first.mean();
             side.report.error += first.error();
+            side.report.early_stops += usize::from(stopped_early);
+            side.report.deadline_misses += usize::from(missed_deadline);
             side.plan = match &best.guide {
                 Guide::Plan(plan) => Some(plan.clone()),
                 _ => None,

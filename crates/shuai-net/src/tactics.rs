@@ -20,11 +20,15 @@ pub enum OpeningStep {
     Done,
 }
 
+/// Maximum tick slip tolerated during a live opening before handing control to the network.
+const MAX_OPENING_SLIP: usize = 4;
+
 /// Tracks a Verus-proved optimal opening plan for the first 50 turns.
 #[derive(Debug, Clone)]
 pub struct OpeningPlan {
     opening: Opening,
     next: usize,
+    slip: usize,
 }
 
 impl OpeningPlan {
@@ -35,7 +39,11 @@ impl OpeningPlan {
             return None;
         }
         let opening = Opening::for_view(view)?;
-        Some(Self { opening, next: 0 })
+        Some(Self {
+            opening,
+            next: 0,
+            slip: 0,
+        })
     }
 
     /// Returns the planned move for `view`, `Wait`, or `Done` when finished or interrupted.
@@ -51,10 +59,14 @@ impl OpeningPlan {
         let Some(step) = self.opening.moves.get(self.next) else {
             return OpeningStep::Done;
         };
-        if step.turn < turn {
-            return OpeningStep::Done;
-        }
-        if step.turn > turn {
+        let scheduled = step.turn + self.slip;
+        if scheduled < turn {
+            let new_slip = turn - step.turn;
+            if new_slip > MAX_OPENING_SLIP {
+                return OpeningStep::Done;
+            }
+            self.slip = new_slip;
+        } else if scheduled > turn {
             return OpeningStep::Wait;
         }
         if view.terrain[step.start] != me || view.armies[step.start] < 2 {
