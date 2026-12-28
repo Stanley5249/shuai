@@ -214,10 +214,123 @@ fn bfs(grid: Grid, start: usize, blocked: &[bool]) -> Vec<Option<usize>> {
     distances
 }
 
+/// Average-Joe-style 5-stage generals-distance curriculum on realistic full-size boards.
+///
+/// Keeps real board geometry (17..23) and city/mountain density constant while smoothly expanding
+/// the initial BFS distance between generals from immediate contact to full ladder distance.
+pub const DISTANCE_STAGES: [(usize, usize, u32); 5] = [
+    (2, 6, 300),
+    (4, 8, 450),
+    (6, 13, 700),
+    (11, 17, 1000),
+    (17, 28, 1500),
+];
+
+/// Returns the `(min_dist, max_dist, max_turns)` band for `progress in [0.0, 1.0]`.
+#[must_use]
+pub fn distance_stage(progress: f32) -> (usize, usize, u32) {
+    let idx = if progress < 0.20 {
+        0
+    } else if progress < 0.40 {
+        1
+    } else if progress < 0.60 {
+        2
+    } else if progress < 0.80 {
+        3
+    } else {
+        4
+    };
+    DISTANCE_STAGES[idx]
+}
+
+/// Builds a realistic-board game (from a replay `pool` if supplied, else `random_map`) whose
+/// generals are repositioned to connected empty tiles at BFS distance within `[min_dist, max_dist]`.
+#[must_use]
+pub fn build_distance_game(
+    pool: Option<&[Setup]>,
+    progress: f32,
+    rng: &mut Rng,
+) -> (Setup, u32, Game, [usize; 2], u32, usize) {
+    let (min_dist, max_dist, max_turns) = distance_stage(progress);
+    let mut setup = match pool {
+        Some(maps) if !maps.is_empty() => maps[rng.usize(..maps.len())].clone(),
+        _ => random_map(&[1, 2], rng.u64((1 << 32)..)),
+    };
+    let grid = setup.grid;
+    let tiles = grid.size();
+    let mut blocked = vec![false; tiles];
+    for &m in &setup.mountains {
+        blocked[m] = true;
+    }
+    for c in &setup.cities {
+        blocked[c.tile] = true;
+    }
+    let open: Vec<usize> = (0..tiles).filter(|&t| !blocked[t]).collect();
+    if open.len() >= 2 {
+        let mut best_pair: Option<(usize, usize)> = None;
+        for _ in 0..24 {
+            let a = open[rng.usize(..open.len())];
+            let dists = bfs(grid, a, &blocked);
+            let candidates: Vec<usize> = open
+                .iter()
+                .copied()
+                .filter(|&b| {
+                    b != a
+                        && dists[b].is_some_and(|d| d >= min_dist && d <= max_dist)
+                })
+                .collect();
+            if !candidates.is_empty() {
+                let b = candidates[rng.usize(..candidates.len())];
+                best_pair = Some((a, b));
+                break;
+            }
+        }
+        if let Some((a, b)) = best_pair {
+            setup.generals = if rng.bool() { vec![a, b] } else { vec![b, a] };
+            setup.neutrals.retain(|n| n.tile != a && n.tile != b);
+        } else if rng.bool() {
+            setup.generals.swap(0, 1);
+        }
+    } else if rng.bool() {
+        setup.generals.swap(0, 1);
+    }
+    let warmup = if min_dist <= 6 { rng.u32(0..=8) } else { 0 };
+    let mut game = Game::new(&setup).expect("distance curriculum map is valid");
+    for _ in 0..warmup {
+        game.tick();
+    }
+    let homes = [setup.generals[0], setup.generals[1]];
+    let turn_limit = game.turn() + max_turns;
+    (setup, warmup, game, homes, turn_limit, min_dist)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::seat::Seat;
+
+    #[test]
+    fn distance_curriculum_places_generals_within_stage_band() {
+        let mut rng = Rng::with_seed(99);
+        for &progress in &[0.0, 0.25, 0.45, 0.65, 0.9] {
+            let (min_d, max_d, _) = distance_stage(progress);
+            let (setup, _, game, homes, _, reported_min) = build_distance_game(None, progress, &mut rng);
+            assert_eq!(reported_min, min_d);
+            assert_eq!(game.player_count(), 2);
+            let mut blocked = vec![false; setup.grid.size()];
+            for &m in &setup.mountains {
+                blocked[m] = true;
+            }
+            for c in &setup.cities {
+                blocked[c.tile] = true;
+            }
+            let d = bfs(setup.grid, homes[0], &blocked)[homes[1]].unwrap();
+            assert!(
+                (min_d..=max_d).contains(&d),
+                "progress={progress} d={d} not in {min_d}..={max_d}"
+            );
+        }
+    }
 
     #[test]
     fn curriculum_generates_valid_connected_games_for_every_tier() {

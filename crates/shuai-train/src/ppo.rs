@@ -27,7 +27,7 @@ use shuai_net::{
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
-use crate::curriculum::{Tier, build_game};
+use crate::curriculum::{Tier, build_distance_game, build_game};
 use crate::device::{
     BOARD_OUTPUTS, BOARDS, Batch, CHIPS, Dreams, HALF, HALVES, RIVAL_STRIDE, Stream, chip_of,
 };
@@ -136,6 +136,15 @@ struct Settings {
     /// Defaults to `false` (mask truncated boundary steps so earlier steps bootstrap cleanly).
     #[serde(default)]
     truncate_as_terminal: bool,
+    /// Enable Average-Joe-style generals-distance curriculum on realistic boards (17..23).
+    #[serde(default)]
+    distance_curriculum: bool,
+    /// Start full maps from turn 0 instead of playing the 50-turn scripted opening.
+    #[serde(default)]
+    skip_opening: bool,
+    /// Optional final entropy bonus for smooth cosine decay across training progress.
+    #[serde(default)]
+    entropy_end: Option<f32>,
     /// Ends a short test after this round but keeps the schedule of the whole run.
     last_round: usize,
 }
@@ -185,6 +194,9 @@ impl Default for Settings {
             dream_board: 2.0,
             dream_economy: 5.0,
             truncate_as_terminal: false,
+            distance_curriculum: false,
+            skip_opening: false,
+            entropy_end: None,
             last_round: usize::MAX,
         }
     }
@@ -239,6 +251,11 @@ impl Settings {
         if self.entropy < 0.0 || !self.entropy.is_finite() {
             return Err("entropy must be non-negative and finite".into());
         }
+        if let Some(end) = self.entropy_end
+            && (end < 0.0 || !end.is_finite())
+        {
+            return Err("entropy_end must be non-negative and finite".into());
+        }
         if self.lesson < 0.0 || self.rival < 0.0 || self.lesson + self.rival > 1.0 {
             return Err("lesson and rival must be non-negative with lesson + rival <= 1".into());
         }
@@ -290,6 +307,17 @@ impl Settings {
         }
     }
 
+    /// Returns the effective entropy coefficient at `progress in [0.0, 1.0]`.
+    fn entropy_at(&self, progress: f32) -> f32 {
+        match self.entropy_end {
+            Some(end) => {
+                let t = f32::midpoint(1.0, (std::f32::consts::PI * progress.clamp(0.0, 1.0)).cos());
+                end + (self.entropy - end) * t
+            }
+            None => self.entropy,
+        }
+    }
+
     /// Rewards a step between two potentials. A finished game has none, so that the sum over a
     /// game only depends on its start and shaping cannot change which play is best.
     fn shape(&self, before: f32, after: f32) -> f32 {
@@ -337,11 +365,47 @@ impl Start {
     }
 
     pub fn new(seed: u64, progress: f32, small_maps: f32, schema: ObservationSchema) -> Self {
+        Self::new_with_options(seed, progress, small_maps, schema, None, false, false)
+    }
+
+    fn new_with_options(
+        seed: u64,
+        progress: f32,
+        small_maps: f32,
+        schema: ObservationSchema,
+        train_maps: Option<&[Setup]>,
+        distance_curriculum: bool,
+        skip_opening: bool,
+    ) -> Self {
         let mut rng = Rng::with_seed(seed);
-        let tier = pick_tier(progress, small_maps, &mut rng);
-        let (setup, _, mut game, homes, limit) = build_game(tier, &mut rng);
-        let mut seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng).with_schema(schema));
-        if tier == Tier::Full {
+        let (tier, setup, mut game, homes, limit, min_dist) = if distance_curriculum {
+            let (setup, _, game, homes, limit, min_dist) =
+                build_distance_game(train_maps, progress, &mut rng);
+            (Tier::Full, setup, game, homes, limit, Some(min_dist))
+        } else {
+            let tier = pick_tier(progress, small_maps, &mut rng);
+            let (setup, _, game, homes, limit) = if tier == Tier::Full
+                && let Some(maps) = train_maps
+                && !maps.is_empty()
+            {
+                let mut setup = maps[rng.usize(..maps.len())].clone();
+                if rng.bool() {
+                    setup.generals.swap(0, 1);
+                }
+                let game = Game::new(&setup).expect("train pool maps are valid");
+                let homes = [setup.generals[0], setup.generals[1]];
+                (setup, 0, game, homes, tier.max_turns())
+            } else {
+                build_game(tier, &mut rng)
+            };
+            (tier, setup, game, homes, limit, None)
+        };
+        let mut seats = [0, 1].map(|player| {
+            Seat::new(&game, player, &mut rng)
+                .with_schema(schema)
+                .with_min_general_distance(min_dist)
+        });
+        if tier == Tier::Full && !distance_curriculum && !skip_opening {
             // Some games leave the plan early, because contact can interrupt it in play too.
             let end = if rng.f32() < 0.85 {
                 u32::MAX
@@ -352,7 +416,6 @@ impl Start {
         }
         Self {
             tier,
-
             seed,
             setup,
             log: None,
@@ -530,7 +593,10 @@ fn pick_style(rng: &mut Rng) -> Style {
 /// Deterministic generator of new PPO games, replacing the old nondeterministic background shelf.
 struct StartSource {
     library: Vec<Arc<Record>>,
+    train_maps: Vec<Setup>,
     small_maps: f32,
+    distance_curriculum: bool,
+    skip_opening: bool,
     schema: ObservationSchema,
     /// The bits of how far the run is, from 0 to 1 (updated only between rounds).
     progress: AtomicU32,
@@ -539,16 +605,24 @@ struct StartSource {
 impl StartSource {
     fn new(
         library: Vec<Arc<Record>>,
+        train_maps: Vec<Setup>,
         progress: f32,
-        small_maps: f32,
+        settings: Settings,
         schema: ObservationSchema,
     ) -> Self {
         Self {
             library,
-            small_maps,
+            train_maps,
+            small_maps: settings.small_maps,
+            distance_curriculum: settings.distance_curriculum,
+            skip_opening: settings.skip_opening,
             schema,
             progress: AtomicU32::new(progress.to_bits()),
         }
+    }
+
+    fn pool(&self) -> Option<&[Setup]> {
+        (!self.train_maps.is_empty()).then_some(self.train_maps.as_slice())
     }
 
     fn next(&self, settings: Settings, rng: &mut Rng) -> (Start, TableOrigin) {
@@ -565,11 +639,14 @@ impl StartSource {
         } else {
             let seed = rng.u64(..);
             let progress_bits = self.progress.load(Ordering::Relaxed);
-            let start = Start::new(
+            let start = Start::new_with_options(
                 seed,
                 f32::from_bits(progress_bits),
                 self.small_maps,
                 self.schema,
+                self.pool(),
+                self.distance_curriculum,
+                self.skip_opening,
             );
             (
                 start,
@@ -588,11 +665,14 @@ impl StartSource {
                 seed,
                 progress_bits,
                 small_maps_bits,
-            } => Ok(Start::new(
+            } => Ok(Start::new_with_options(
                 seed,
                 f32::from_bits(progress_bits),
                 f32::from_bits(small_maps_bits),
                 self.schema,
+                self.pool(),
+                self.distance_curriculum,
+                self.skip_opening,
             )),
             TableOrigin::Script { index, seat_seed } => {
                 if index >= self.library.len() {
@@ -1205,6 +1285,17 @@ pub fn train(
         Some(folder) if settings.humans > 0.0 => library::read(&folder)?,
         _ => Vec::new(),
     };
+    let train_maps: Vec<Setup> = match path("SHUAI_TRAIN_MAPS") {
+        Some(pool_path) => {
+            let entries: Vec<shuai_sim::ladder::Map> =
+                serde_json::from_slice(&fs::read(&pool_path)?)?;
+            entries
+                .iter()
+                .map(|m| m.text.parse::<Setup>())
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        None => Vec::new(),
+    };
     let loaded_checkpoint = if let Some(path) = &resume {
         let (ckpt, rival_weights) = PpoCheckpoint::load(path)?;
         let saved = &ckpt.progress;
@@ -1238,7 +1329,7 @@ pub fn train(
         settings.dreams(),
         settings.league > 0.0,
     )?;
-    let starts = StartSource::new(library, 0.0, settings.small_maps, schema);
+    let starts = StartSource::new(library, train_maps, 0.0, settings, schema);
     let mut league = League::open(snapshots.as_deref(), 0, first)?;
     let (mut tables, resumed) = if let (Some(path), Some((ckpt, rival_weights))) =
         (&resume, loaded_checkpoint)
@@ -1364,7 +1455,10 @@ pub fn train(
         let decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
         let (mean, deviation) = spread(&decisions, settings);
         let grader = Grader {
-            settings,
+            settings: Settings {
+                entropy: settings.entropy_at(progress),
+                ..settings
+            },
             teaches_policy,
             mean,
             deviation,
@@ -3011,7 +3105,13 @@ mod tests {
 
     #[test]
     fn ppo_checkpoint_round_trips_active_tables_and_strategies_bit_for_bit() {
-        let starts = StartSource::new(Vec::new(), 0.25, 1.0, ObservationSchema::SeatTiePriority);
+        let starts = StartSource::new(
+            Vec::new(),
+            Vec::new(),
+            0.25,
+            Settings::default(),
+            ObservationSchema::SeatTiePriority,
+        );
         let settings = Settings {
             lesson: 0.5,
             rival: 0.5,

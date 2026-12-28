@@ -60,6 +60,31 @@ impl Seat {
         self
     }
 
+    /// Overrides the minimum assumed distance between generals for fog priors.
+    #[must_use]
+    pub fn with_min_general_distance(mut self, min_dist: Option<usize>) -> Self {
+        self.observer = self.observer.with_min_general_distance(min_dist);
+        self
+    }
+
+    /// Clones this seat with a different coordinate [`Frame`] for multi-view evaluation.
+    ///
+    /// # Panics
+    /// Panics if `frame.grid()` differs from the observer's grid or has slots exceeding `u16::MAX`.
+    #[must_use]
+    pub fn reframed(&self, frame: Frame) -> Self {
+        let valid_slots = (0..frame.grid().size())
+            .map(|tile| u16::try_from(frame.slot(tile)).expect("slots are few"))
+            .collect();
+        Self {
+            player: self.player,
+            valid_slots,
+            observer: self.observer.with_frame(frame),
+            first_contact: self.first_contact,
+            first_sighting: self.first_sighting,
+        }
+    }
+
     /// Takes the other seat with a guess of what its player knows.
     #[must_use]
     pub fn opposite(&self, observer: Observer) -> Self {

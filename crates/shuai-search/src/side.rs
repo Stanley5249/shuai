@@ -3,7 +3,8 @@
 use fastrand::Rng;
 use serde::Serialize;
 use shuai_net::{
-    Belief, OpeningPlan, OpeningStep, PASS, Plan, Strategy, Style, Thoughts, plans, tactical_move,
+    Belief, Frame, OpeningPlan, OpeningStep, PASS, Plan, Strategy, Style, Thoughts, plans,
+    tactical_move,
 };
 use shuai_sim::prelude::*;
 
@@ -64,6 +65,8 @@ pub struct Side {
     /// Whether to keep the insight of each decision, which takes time.
     pub(crate) explains: bool,
     pub(crate) insight: Option<Insight>,
+    /// Surviving rollout worlds from the winning move of the previous turn (when `reuse=true`).
+    pub(crate) cached_worlds: Vec<World>,
 }
 
 /// Why a side made its last move.
@@ -140,6 +143,7 @@ impl Side {
             report: Report::default(),
             explains: false,
             insight: None,
+            cached_worlds: Vec::new(),
         }
     }
 
@@ -210,21 +214,144 @@ impl Side {
         choices
     }
 
-    /// Draws positions that this side cannot tell from the true one.
-    pub fn worlds<N: Copy + Into<f32>>(
+    /// Returns the moves to compare, best first, averaging probabilities across multiple viewpoints.
+    ///
+    /// # Panics
+    /// Panics if `view_outputs` is empty or an action code exceeds `u16::MAX`.
+    pub fn choices_multi<N: Copy + Into<f32>>(
         &mut self,
-        outputs: &[N],
+        view: &View,
+        frames: &[Frame],
+        view_outputs: &[&[N]],
+    ) -> Vec<Choice> {
+        if frames.len() <= 1 || view_outputs.len() <= 1 {
+            return self.choices(view, view_outputs[0]);
+        }
+        let settings = self.settings;
+        let base_actions = self.seat.actions();
+        let attacks: Vec<Option<Attack>> = base_actions
+            .iter()
+            .map(|&action| {
+                if usize::from(action) == PASS {
+                    None
+                } else {
+                    self.seat.observer.frame().attack(action.into())
+                }
+            })
+            .collect();
+        let mut avg_chances = vec![0.0_f32; attacks.len()];
+        let inv = 1.0 / view_outputs.len() as f32;
+        for (frame, outputs) in frames.iter().zip(view_outputs) {
+            let mapped: Vec<u16> = attacks
+                .iter()
+                .map(|attack| {
+                    let code = attack.map_or(PASS, |a| frame.action(a).unwrap_or(PASS));
+                    u16::try_from(code).expect("action code fits u16")
+                })
+                .collect();
+            let chances = move_chances(outputs, &mapped, SHARPNESS);
+            for (sum, p) in avg_chances.iter_mut().zip(chances) {
+                *sum += p * inv;
+            }
+        }
+        let mut choices: Vec<Choice> = attacks
+            .into_iter()
+            .zip(avg_chances)
+            .map(|(attack, chance)| Choice::new(attack, chance))
+            .collect();
+        choices.sort_by(|a, b| b.chance.total_cmp(&a.chance));
+        let most = choices[0].chance;
+        let is_decided = self.seat.observer.is_decided();
+        choices.truncate(if is_decided { 1 } else { settings.candidates });
+        choices.retain(|choice| choice.chance >= most * settings.least);
+        if !settings.takes_advice && settings.plans == 0.0 {
+            return choices;
+        }
+        let observer = &self.seat.observer;
+        let thoughts = Thoughts::read(observer, &floats(view_outputs[0]));
+        if settings.takes_advice {
+            let attack = self.strategy.choose(view, observer, &thoughts);
+            let mut advice = Choice::new(attack, 1.001 * most);
+            if settings.follows_advice {
+                advice.guide = Guide::Strategy(self.strategy.clone());
+            } else {
+                choices.retain(|choice| choice.attack != attack);
+            }
+            choices.insert(0, advice);
+        }
+        if settings.plans > 0.0 {
+            let current = (self.plan.take()).map(|plan| (plan, most));
+            let new = (plans(view, observer, &thoughts).into_iter())
+                .map(|plan| (plan, settings.plans * most));
+            for (mut plan, chance) in current.into_iter().chain(new) {
+                if let Some(attack) = plan.step(observer) {
+                    let mut choice = Choice::new(Some(attack), chance);
+                    choice.guide = Guide::Plan(plan);
+                    choices.push(choice);
+                }
+            }
+        }
+        choices
+    }
+
+    /// Draws positions that this side cannot tell from the true one, optionally using multi-view
+    /// belief super-resolution and belief-filtered reuse of surviving worlds from the previous turn.
+    pub fn worlds_multi<N: Copy + Into<f32>>(
+        &mut self,
+        frames: &[Frame],
+        view_outputs: &[&[N]],
         count: usize,
         truth: Option<&World>,
     ) -> Vec<World> {
-        let numbers = floats(outputs);
+        let mut worlds = Vec::with_capacity(count);
+        if self.settings.reuse && !self.settings.knows_all && !self.cached_worlds.is_empty() {
+            let observer = &self.seat.observer;
+            let enemy = 1 - self.seat.player;
+            // Filter cached continuation worlds against the latest real observation.
+            let max_reuse = count / 2;
+            for world in std::mem::take(&mut self.cached_worlds) {
+                if worlds.len() >= max_reuse {
+                    break;
+                }
+                let enemy_home = world.game.view(enemy, false).generals[enemy];
+                let consistent_home = enemy_home.is_some_and(|h| observer.may_hide_general(h));
+                if !consistent_home {
+                    continue;
+                }
+                let seen = world.game.view(self.seat.player, false);
+                let mut ok = world.game.turn() == observer.turn();
+                if ok {
+                    for tile in 0..seen.terrain.len() {
+                        if observer.is_visible(tile)
+                            && (seen.terrain[tile] != observer.remembered_terrain(tile)
+                                || seen.armies[tile] != observer.remembered_army(tile))
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    let mut rebuilt = world;
+                    rebuilt.seats[self.seat.player] = self.seat.clone();
+                    worlds.push(rebuilt);
+                }
+            }
+        }
+        let need = count.saturating_sub(worlds.len());
+        if need == 0 {
+            return worlds;
+        }
+        let buffers: Vec<Vec<f32>> = view_outputs.iter().map(|out| floats(out)).collect();
+        let slices: Vec<&[f32]> = buffers.iter().map(Vec::as_slice).collect();
         let belief = if self.settings.knows_all {
             None
+        } else if frames.len() > 1 && slices.len() > 1 {
+            Belief::from_multi_view(&self.seat.observer, frames, &slices)
         } else {
-            Belief::new(&self.seat.observer, &numbers)
+            Belief::new(&self.seat.observer, slices[0])
         };
-        let mut worlds = Vec::with_capacity(count);
-        for _ in 0..count {
+        for _ in 0..need {
             let world = if let Some(belief) = &belief {
                 let (game, opponent) = belief.sample(&mut self.rng);
                 let mut seats = [self.seat.clone(), self.seat.opposite(opponent)];
@@ -238,11 +365,22 @@ impl Side {
                     seats: truth.seats.clone(),
                 }
             } else {
-                return Vec::new();
+                break;
             };
             worlds.push(world);
         }
         worlds
+    }
+
+    /// Draws positions that this side cannot tell from the true one.
+    pub fn worlds<N: Copy + Into<f32>>(
+        &mut self,
+        outputs: &[N],
+        count: usize,
+        truth: Option<&World>,
+    ) -> Vec<World> {
+        let frame = self.seat.observer.frame().clone();
+        self.worlds_multi(&[frame], &[outputs], count, truth)
     }
 
     /// Keeps what the network and the search think of a position.
@@ -291,6 +429,7 @@ impl Side {
                     growth: (self.settings.growth, lead(&world.game)),
                     value: 0.0,
                     trail: Vec::new(),
+                    tick1: None,
                 });
             }
         }

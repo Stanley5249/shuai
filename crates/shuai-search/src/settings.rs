@@ -57,6 +57,16 @@ pub struct Settings {
     pub budget: u32,
     /// Milliseconds after which running games stop early, or 0 to always finish them.
     pub deadline: u32,
+    /// Number of D4-dihedral root viewpoints evaluated in one batch for prior & belief super-resolution.
+    #[serde(default = "one_view")]
+    pub views: usize,
+    /// Whether to retain and belief-filter surviving candidate worlds across consecutive turns.
+    #[serde(default)]
+    pub reuse: bool,
+}
+
+const fn one_view() -> usize {
+    1
 }
 
 impl Default for Settings {
@@ -80,6 +90,8 @@ impl Default for Settings {
             shares_luck: true,
             budget: 0,
             deadline: 0,
+            views: 1,
+            reuse: false,
         }
     }
 }
@@ -138,6 +150,9 @@ impl Settings {
         }
         if self.deadline > 0 && self.budget > 0 && self.deadline < self.budget {
             return Err("deadline must be >= budget when both are set".into());
+        }
+        if !(1..=8).contains(&self.views) {
+            return Err("views must be in 1..=8".into());
         }
         Ok(())
     }

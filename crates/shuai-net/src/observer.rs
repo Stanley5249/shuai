@@ -271,6 +271,24 @@ impl Observer {
         &self.frame
     }
 
+    /// Returns the turn of the latest observation.
+    #[must_use]
+    pub const fn turn(&self) -> u32 {
+        self.turn
+    }
+
+    /// Clones this observer with a different coordinate [`Frame`] on the same grid.
+    ///
+    /// # Panics
+    /// Panics if `frame.grid() != self.frame.grid()`.
+    #[must_use]
+    pub fn with_frame(&self, frame: Frame) -> Self {
+        assert_eq!(frame.grid(), self.frame.grid());
+        let mut copy = self.clone();
+        copy.frame = frame;
+        copy
+    }
+
     /// Returns the opponent's general tile once seen.
     #[must_use]
     pub fn enemy_home(&self) -> Option<usize> {
