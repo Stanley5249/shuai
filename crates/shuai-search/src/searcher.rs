@@ -1,0 +1,207 @@
+//! Decides for many games at once.
+
+use std::error::Error;
+use std::time::{Duration, Instant};
+
+use shuai_sim::prelude::*;
+
+use crate::SHARPNESS;
+use crate::backend::Backend;
+use crate::branch::{Branch, Guide};
+use crate::seat::Seat;
+use crate::side::{Choice, Turn};
+
+/// How much longer than the slowest phase so far the next one may take.
+const PHASE_MARGIN: f32 = 1.25;
+
+/// A turn to search, with the network's outputs and the moves to compare.
+type Job<'a, 'b, N> = (&'a mut Turn<'b>, &'a [N], &'a mut Vec<Choice>);
+
+/// Decides for many games at once on one [`Backend`].
+pub struct Searcher<B> {
+    pub backend: B,
+}
+
+impl<B: Backend> Searcher<B> {
+    /// Returns the moves for all turns.
+    ///
+    /// # Errors
+    /// Returns the error of a backend that no longer answers.
+    ///
+    /// # Panics
+    /// Panics if a thread of the team panics.
+    pub fn decide(
+        &mut self,
+        turns: &mut [Turn<'_>],
+    ) -> Result<Vec<Option<Attack>>, Box<dyn Error>> {
+        let clock = Instant::now();
+        let waited = self.backend.waited();
+        let mut moves: Vec<Option<Choice>> = (turns.iter_mut())
+            .map(|turn| turn.side.quick_choice(&turn.view))
+            .collect();
+        let open: Vec<usize> = (0..turns.len()).filter(|&i| moves[i].is_none()).collect();
+        let seats: Vec<&Seat> = open.iter().map(|&i| &turns[i].side.seat).collect();
+        let answers = self.backend.answer(&seats)?;
+        let mut searches: Vec<(usize, Vec<Choice>)> = Vec::new();
+        let asked: Vec<&mut Turn<'_>> = (turns.iter_mut().enumerate())
+            .filter(|(i, _)| moves[*i].is_none())
+            .map(|(_, turn)| turn)
+            .collect();
+        let choices = self
+            .backend
+            .team()
+            .map(asked.into_iter().zip(&answers), |(turn, outputs)| {
+                turn.side.choices(&turn.view, outputs)
+            });
+        for ((index, choices), place) in open.iter().zip(choices).zip(0..) {
+            if turns[*index].side.settings.games == 0 || choices.len() < 2 {
+                let side = &mut *turns[*index].side;
+                if side.explains {
+                    side.explain(&answers[place], &choices);
+                }
+                moves[*index] = choices.into_iter().next();
+            } else {
+                searches.push((place, choices));
+            }
+        }
+        let settings = || (searches.iter()).map(|(place, _)| turns[open[*place]].side.settings);
+        let phases = settings().map(|one| one.phases).max().unwrap_or(0);
+        let budget = settings().map(|one| one.budget).min().unwrap_or(0);
+        let budget = Duration::from_millis(budget.into());
+        let deadline = (settings().map(|one| one.deadline))
+            .filter(|&deadline| deadline > 0)
+            .min()
+            .map(|deadline| clock + Duration::from_millis(deadline.into()));
+        let mut slowest = Duration::ZERO;
+        let asked = clock.elapsed();
+        let mut played = 0;
+        for phase in 0.. {
+            let next = clock.elapsed() + slowest.mul_f32(PHASE_MARGIN);
+            if phase >= phases && next >= budget {
+                break;
+            }
+            let start = Instant::now();
+            self.compare(turns, &open, &answers, &mut searches, phase, deadline)?;
+            slowest = slowest.max(start.elapsed());
+            played += 1;
+        }
+        tracing::debug!(
+            turns = turns.len(),
+            searches = searches.len(),
+            phases = played,
+            asked_us = asked.as_micros(),
+            slowest_us = slowest.as_micros(),
+            waited_us = self.backend.waited().saturating_sub(waited).as_micros(),
+            total_us = clock.elapsed().as_micros(),
+            "decided"
+        );
+        for (place, choices) in searches {
+            let index = open[place];
+            let side = &mut *turns[index].side;
+            if side.explains {
+                side.explain(&answers[place], &choices);
+            }
+            let worth = |choice: &Choice| choice.worth(side.settings.temperature);
+            let best = (choices.iter())
+                .max_by(|a, b| worth(a).total_cmp(&worth(b)))
+                .expect("there are choices")
+                .clone();
+            // The first candidate may have left before the final, so compare what is left.
+            let first =
+                (choices.iter().max_by(|a, b| a.chance.total_cmp(&b.chance))).expect("same");
+            side.report.decisions += 1;
+            side.report.games += choices.iter().map(|choice| choice.games).sum::<f32>();
+            side.report.changed += usize::from(best.attack != first.attack);
+            side.report.gain += best.mean() - first.mean();
+            side.report.error += first.error();
+            side.plan = match &best.guide {
+                Guide::Plan(plan) => Some(plan.clone()),
+                _ => None,
+            };
+            side.report.planned += usize::from(side.plan.is_some());
+            moves[index] = Some(best);
+        }
+        Ok(moves
+            .into_iter()
+            .map(|choice| choice.expect("all are decided").attack)
+            .collect())
+    }
+
+    /// Plays one phase of the games of each search.
+    fn compare(
+        &mut self,
+        turns: &mut [Turn<'_>],
+        open: &[usize],
+        answers: &[Vec<B::Output>],
+        searches: &mut [(usize, Vec<Choice>)],
+        phase: usize,
+        deadline: Option<Instant>,
+    ) -> Result<(), Box<dyn Error>> {
+        let mut jobs: Vec<Job<'_, '_, B::Output>> = Vec::new();
+        let mut waiting = searches.iter_mut().peekable();
+        for (index, turn) in turns.iter_mut().enumerate() {
+            if let Some((place, choices)) = waiting.next_if(|(place, _)| open[*place] == index) {
+                jobs.push((turn, &answers[*place], choices));
+            }
+        }
+        let depth = (jobs.iter())
+            .map(|(turn, ..)| turn.side.settings.depth)
+            .max()
+            .unwrap_or(0);
+        let share = self.backend.room() / jobs.len().max(1);
+        let started = self.backend.team().map(jobs, |(turn, outputs, choices)| {
+            let settings = turn.side.settings;
+            if phase >= settings.phases && settings.budget == 0 {
+                return Vec::new();
+            }
+            if phase == 1 {
+                let worth = |choice: &Choice| choice.worth(settings.temperature);
+                choices.sort_by(|a, b| worth(b).total_cmp(&worth(a)));
+                choices.truncate(settings.finalists);
+            }
+            let games = (settings.games / settings.phases).max(share);
+            let each = games / choices.len();
+            let worlds = turn.side.worlds(outputs, each, turn.truth);
+            if let Some(truth) = turn.truth {
+                let enemy = 1 - turn.side.seat.player;
+                let home = |game: &Game| game.view(enemy, false).generals[enemy];
+                turn.side.report.worlds += worlds.len();
+                turn.side.report.homes_found += (worlds.iter())
+                    .filter(|world| home(&world.game) == home(&truth.game))
+                    .count();
+            }
+            // Every choice meets the same worlds, so that their luck cancels out.
+            turn.side.branches(&worlds, choices)
+        });
+        let sizes: Vec<usize> = started.iter().map(Vec::len).collect();
+        let mut branches: Vec<Branch> = started.into_iter().flatten().collect();
+        self.backend
+            .play(&mut branches, depth, deadline, |branch, outputs, tick| {
+                if tick == depth {
+                    branch.finish(outputs);
+                } else {
+                    branch.advance(outputs, SHARPNESS);
+                }
+            })?;
+        let mut rest = branches.as_slice();
+        for ((place, choices), size) in searches.iter_mut().zip(sizes) {
+            let (own, others) = rest.split_at(size);
+            rest = others;
+            let sign = if turns[open[*place]].side.seat.player == 0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let each = size / choices.len();
+            for (choice, games) in choices.iter_mut().zip(own.chunks(each.max(1))) {
+                choice.games += games.len() as f32;
+                choice.sum += games.iter().map(|game| sign * game.value).sum::<f32>();
+                choice.squares += games
+                    .iter()
+                    .map(|game| game.value * game.value)
+                    .sum::<f32>();
+            }
+        }
+        Ok(())
+    }
+}

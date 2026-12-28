@@ -364,7 +364,9 @@ impl Recorder {
     pub(crate) fn open(root: PathBuf, start: usize, config: &Value) -> Result<Self> {
         let rounds = root.join("rounds");
         fs::create_dir_all(&rounds)?;
+        // Windows cannot lock a handle opened only for appending.
         let lock = File::options()
+            .read(true)
             .create(true)
             .append(true)
             .open(root.join(".lock"))?;
@@ -573,8 +575,9 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curriculum::Tier;
-    use crate::practice::{PolicyTarget, push};
+    use shuai_search::push;
+
+    use crate::practice::PolicyTarget;
     use parquet::file::reader::{FileReader, SerializedFileReader};
 
     fn rows(path: &Path) -> i64 {

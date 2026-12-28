@@ -2,4 +2,5 @@
 
 Cargo.lock merge=binary linguist-language=TOML linguist-generated=true -diff
 bun.lock merge=binary linguist-language=JSON linguist-generated=true -diff
+pixi.lock merge=binary linguist-language=YAML linguist-generated=true -diff
 *.gior binary

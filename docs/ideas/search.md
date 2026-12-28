@@ -48,7 +48,7 @@ A new defender on the planned route can invalidate a whole [gather and strike](s
 
 **Parked.** In latent MCTS an encoder turns the player's history into features. A learned transition predicts the next features given moves. A policy proposes actions and a value head scores a leaf without playing to the end. This avoids running the rules inside the tree, but a small error can change which branch wins.
 
-On V4800, latent search won 94 games and lost 106 against the same network alone. [Move comparisons](../experiments/2026-12-27-latent-economy.md) show why tile accuracy is a poor gate. Reopen when predicted differences between actions at depth four correlate above 0.3 with the critic after five real ticks on held-out positions. Even then, require a paired match. Try the [diagnostics](representation.md) before spending more time on the tree.
+The code of this search was removed after its tests. Check out `ac91ff0` to repeat them. On V4800, latent search won 94 games and lost 106 against the same network alone. [Move comparisons](../experiments/2026-12-27-latent-economy.md) show why tile accuracy is a poor gate. Reopen when predicted differences between actions at depth four correlate above 0.3 with the critic after five real ticks on held-out positions. Even then, require a paired match. Try the [diagnostics](representation.md) before spending more time on the tree.
 
 The [three-layer test](../experiments/2026-12-27-search-controls.md#did-deeper-dynamics-distinguish-moves) missed the threshold. Increasing depth alone has no support from that comparison.
 

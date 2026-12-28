@@ -5,12 +5,21 @@ edition.workspace = true
 description = "CP-SAT models that check the planner of shuai-sim"
 repository.workspace = true
 license.workspace = true
+publish.workspace = true
+
+[features]
+# The solver, which downloads OR-Tools and compiles a C++ bridge.
+solver = ["dep:cpsat"]
 
 [dependencies]
-cpsat.workspace = true
+cpsat = { workspace = true, optional = true }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 shuai-sim.workspace = true
+
+[[test]]
+name = "planner"
+required-features = ["solver"]

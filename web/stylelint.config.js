@@ -2,7 +2,8 @@
 const only = (tokens, words = "") =>
   new RegExp(`^(?:(?:var\\(--(?:${tokens})\\)|0${words})(?:\\s+|$))+$`);
 
-const COLORS = "ground|paper|sheet|bar|ink|line-color|accent|accent-hover|alert|shade|player";
+const COLORS =
+  "ground|panel|paper|sheet|bar|hover|ink|muted|line-color|accent|accent-hover|shade|player";
 const SPACES = "space-\\w+";
 
 /** Keeps the look in theme.css and parts.css. docs/ui.md says how to change it. */
@@ -19,7 +20,7 @@ export default {
     "color-named": "never",
     "declaration-property-unit-allowed-list": { "/./": ["%", "fr"] },
     "function-allowed-list": ["var", "repeat", "minmax"],
-    "media-feature-name-allowed-list": [],
+    "media-feature-name-allowed-list": ["width"],
     "declaration-property-value-allowed-list": {
       "/^--/": [],
       "/^(margin|padding|inset|top|right|bottom|left)/": [only(SPACES, "|auto")],
@@ -30,7 +31,7 @@ export default {
         "0",
         /^var\(--line-thin\) solid var\(--line-color\)$/,
       ],
-      "/radius$/": [only("corner")],
+      "/radius$/": [only("round")],
       "/^transition/": ["var(--motion)"],
       "/^animation/": [],
       "/^outline$/": ["0", /^var\(--line\) solid var\(--accent\)$/],
@@ -39,7 +40,7 @@ export default {
       "/^(filter|backdrop-filter|zoom|transform|scale|translate|letter-spacing|word-spacing)$/": [],
       font: ["inherit"],
       "font-family": [only("font|font-code", "|inherit")],
-      "font-size": [only("text|text-button|text-title", "|inherit")],
+      "font-size": [only("text(-[a-z]+)?", "|inherit")],
       "font-weight": ["normal", "bold"],
       "line-height": [],
       opacity: [only("faded")],
@@ -65,8 +66,14 @@ export default {
           "display",
           "gap",
           "order",
+          "position",
+          "top",
+          "right",
+          "bottom",
+          "left",
+          "text-align",
           "touch-action",
-          "/^(grid|flex|align|justify|place|margin|overflow)(-|$)/",
+          "/^(grid|flex|align|justify|place|margin|padding|overflow)(-|$)/",
           "/^((min|max)-)?(width|height)$/",
         ],
       },

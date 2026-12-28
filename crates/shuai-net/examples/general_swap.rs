@@ -48,7 +48,7 @@ fn score(game: &Game, player: usize) -> (i64, u32) {
         .scores()
         .into_iter()
         .find(|s| s.player == player)
-        .unwrap();
+        .expect("player is on the leaderboard");
     (score.army, score.land)
 }
 
@@ -132,7 +132,11 @@ fn evaluate(network: &Arc<Network>) {
                         score(&next, player).0 - score(&next, 1 - player).0,
                     )
                 };
-                let best = choices(&view).into_iter().map(outcome).max().unwrap();
+                let best = choices(&view)
+                    .into_iter()
+                    .map(outcome)
+                    .max()
+                    .expect("pass is always legal");
                 let swap = outcome(Some(full(4, 5)));
                 let defend = outcome(Some(full(0, 1)));
                 assert!(swap.0 && defend.0);
@@ -140,7 +144,10 @@ fn evaluate(network: &Arc<Network>) {
                 assert_eq!(defend.1, reserve == 1);
                 assert_eq!(best, swap.max(defend));
                 assert_eq!(swap > defend, reserve == 60);
-                for (i, mut bot) in [Shuai::raw(network.clone()), Shuai::planned(network.clone())]
+                for (i, mut bot) in [
+                    Shuai::raw(Arc::clone(network)),
+                    Shuai::planned(Arc::clone(network)),
+                ]
                     .into_iter()
                     .enumerate()
                 {

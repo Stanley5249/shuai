@@ -1,0 +1,168 @@
+[project]
+name = "tt-shuai"
+version = "0.1.0"
+description = "Tenstorrent-native training and inference for the Shuai generals.io network"
+requires-python = ">=3.12,<3.13"
+license = "MIT OR Apache-2.0"
+dependencies = ["numpy>=1.26.4,<2", "safetensors>=0.8,<0.9", "torch>=2.11.0,<2.12", "ttnn"]
+
+# pixi turns each group into a feature of the same name.
+[dependency-groups]
+dev = ["pyrefly>=1.5.2,<2", "pytest>=9.2.0,<10", "ruff>=0.17.6,<0.18"]
+
+[build-system]
+requires = ["uv_build>=0.9.0,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "python/src"
+
+[tool.pixi.workspace]
+name = "shuai"
+channels = ["conda-forge"]
+# The ttnn wheel needs glibc 2.34.
+platforms = [
+  "win-64",
+  { name = "linux-64-glibc", subdir = "linux-64", glibc = "2.34" },
+  "osx-arm64",
+]
+# For the recipe of Verus.
+preview = ["pixi-build"]
+
+# pixi adds [project.dependencies] to its default feature, which only the card needs. Building
+# Shuai needs none of these environments.
+[tool.pixi.environments]
+default = { features = ["openvino"], no-default-feature = true }
+tt = ["tt", "dev"]
+verus = { features = ["verus"], no-default-feature = true }
+
+# The OpenVINO runtime, which `--device openvino` loads.
+[tool.pixi.feature.openvino.dependencies]
+# On Linux, only this package has the unversioned name that the Rust bindings look for.
+libopenvino-dev = "2026.5.*"
+libopenvino-ir-frontend = "2026.5.*"
+
+[tool.pixi.feature.openvino.target.win-64.dependencies]
+libopenvino-intel-cpu-plugin = "2026.5.*"
+libopenvino-intel-gpu-plugin = "2026.5.*"
+
+[tool.pixi.feature.openvino.target.linux-64.dependencies]
+libopenvino-intel-cpu-plugin = "2026.5.*"
+libopenvino-intel-gpu-plugin = "2026.5.*"
+# The GPU driver, which Windows has already.
+intel-compute-runtime = "*"
+ocl-icd = "*"
+
+[tool.pixi.feature.openvino.target.osx-arm64.dependencies]
+libopenvino-arm-cpu-plugin = "2026.5.*"
+
+# The bindings only look for the library here and in system folders.
+
+# The bindings only look for the library here and in system folders.
+[tool.pixi.feature.openvino.target.linux-64.activation.env]
+LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
+
+[tool.pixi.feature.openvino.target.osx-arm64.activation.env]
+DYLD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
+
+# Training and inference on a Tenstorrent card, for the package in `python/`.
+
+# Training and inference on a Tenstorrent card.
+[tool.pixi.feature.tt]
+platforms = ["linux-64-glibc"]
+
+[tool.pixi.feature.tt.dependencies]
+python = "3.12.*"
+tt-metal = { url = "https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/tt-metal-0.83.0%2Bconda.5-0.conda", sha256 = "30c80e98b5e24a036640e1897dca7c6082b1c31d6d77d0b96920d63f070852d7" }
+
+[tool.pixi.feature.tt.pypi-dependencies]
+tt-shuai = { path = ".", editable = true }
+torch = { version = ">=2.11.0,<2.12", index = "https://download.pytorch.org/whl/cpu" }
+ttnn = { url = "https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/ttnn-0.83.0%2Bconda.5-cp312-cp312-linux_x86_64.whl" }
+
+[tool.pixi.feature.tt.activation.env]
+LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
+TT_METAL_HOME = "$CONDA_PREFIX/lib/python3.12/site-packages/ttnn"
+TT_METAL_LOGS_PATH = "${TT_METAL_LOGS_PATH:-/tmp/tt-shuai/logs}"
+TT_METAL_OPERATION_TIMEOUT_SECONDS = "${TT_METAL_OPERATION_TIMEOUT_SECONDS:-60}"
+TT_METAL_RUNTIME_ROOT = "$CONDA_PREFIX/lib/python3.12/site-packages/ttnn"
+
+[tool.pixi.feature.tt.tasks]
+fmt = "ruff format python scripts"
+check = "ruff format --check python scripts && ruff check --output-format concise python scripts && pyrefly check && pytest -q"
+
+# The prover of the opening planner.
+[tool.pixi.feature.verus]
+platforms = ["linux-64-glibc", "osx-arm64", "win-64"]
+
+[tool.pixi.feature.verus.dependencies]
+# No conda channel has it.
+verus = { path = "tools/verus/recipe.yaml" }
+
+# Verus runs the compiler of this environment instead of asking rustup.
+[tool.pixi.feature.verus.activation.env]
+VERUS_USE_RUSTUP = "0"
+
+# Rustup would tell Verus where the compiler's libraries are.
+[tool.pixi.feature.verus.target.linux-64.activation.env]
+LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
+
+# `focus` proves this crate and trusts the proofs that vstd was released with.
+[tool.pixi.feature.verus.tasks.verus]
+cmd = "$CONDA_PREFIX/share/verus/cargo-verus verus focus -p shuai-sim --target-dir target/verus --lib"
+env = { RUSTFLAGS = "--cfg verus_only" }
+
+[tool.ruff]
+src = ["python/src"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "COM812", # conflicts with the formatter
+  "CPY001", # repository license files cover every file
+  "E501", # formatter controls line wrapping
+  "ANN",
+  "D1",
+  "D2",
+  "D4",
+  "C901",
+  "PLR0913",
+  "PLR0915",
+  "PLR2004",
+  "FBT",
+  "PLC0415", # lazy ttnn imports keep host-only tests free of device init
+  "TRY003",
+  "EM101",
+  "EM102",
+  "S101",
+  "S606", # nothing here runs with more rights than its caller
+  "S607",
+  "E731",
+  "RUF005",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"python/benchmarks/**" = ["INP001", "T201", "S603", "SLF001"]
+"{python/scripts,scripts}/**" = ["INP001", "T201", "S603", "SLF001"]
+"python/tests/**" = ["INP001", "SLF001"]
+
+[tool.ruff.lint.isort]
+force-sort-within-sections = true
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.format]
+line-ending = "lf"
+
+[tool.pytest.ini_options]
+testpaths = ["python/tests"]
+addopts = "-m 'not device'"
+markers = ["device: requires an idle Wormhole N300d"]
+
+[tool.pyrefly]
+preset = "strict"
+project-includes = ["python"]
+project-excludes = ["python/build"]
+search-path = ["python/src"]
+replace-imports-with-any = ["ttnn", "ttnn.*"]

@@ -1,0 +1,24 @@
+[package]
+name = "shuai-search"
+version.workspace = true
+edition.workspace = true
+description = "Improves the moves of the Shuai network by playing short games"
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+keywords = ["bot", "generals", "generals-io", "search"]
+categories = ["games"]
+
+[dependencies]
+fastrand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shuai-net.workspace = true
+shuai-sim.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

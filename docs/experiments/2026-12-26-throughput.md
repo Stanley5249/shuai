@@ -16,7 +16,7 @@ The end-to-end gain was 1.31x. During play, device inference took 16.8 ms of 45.
 
 ## What does matrix sampling cost?
 
-From `tt-shuai`, run `pixi run python benchmarks/bench_step.py --steps 256 --gradient-interval 64`. On December 26, the N300d used two chips, the default six-layer model, 1,024 boards and seed 0. The benchmark reset AdamW and weights between passes and reused the same inputs and loss gradients.
+From `python/`, run `pixi run python benchmarks/bench_step.py --steps 256 --gradient-interval 64`. On December 26, the N300d used two chips, the default six-layer model, 1,024 boards and seed 0. The benchmark reset AdamW and weights between passes and reused the same inputs and loss gradients.
 
 The baseline averaged 57.742 ms per update. Sampling all 27 matrices every 64 updates averaged 57.969 ms (+0.39%). The four sampled updates averaged 70.761 ms. Both passes ended with bit-identical FP32 master weights. This includes scalar readback and JSON encoding. It excludes startup, self-play, Rust IPC and Parquet writes.
 
@@ -34,7 +34,7 @@ The AVX2 arena changes in `9a3534d` and `10faa20` kept game outcomes and tick co
 | Standard                          |    20 | 9,322 |  21.22 s |  7.76 s |
 | Search with 64 simulations vs raw |     4 | 2,079 | 346.15 s | 78.34 s |
 
-The Rust audit matched final armies and land in all 13,835 v24-base games. The earlier Python analysis computed different metrics, so its timing cannot establish an equal-work speedup. To repeat the audit after [setup](README.md#reproduce-the-december-26-measurements), run the following command.
+The Rust audit, which was removed after revision `1f3af9a`, matched final armies and land in all 13,835 v24-base games. The earlier Python analysis computed different metrics, so its timing cannot establish an equal-work speedup. To repeat the audit after [setup](README.md#reproduce-the-december-26-measurements), run the following command.
 
 ```sh
 (cd "$out" && cargo run --locked --release -p shuai-train --example replay_audit -- "$runs/v24-base/rec" --tier all --threads 8)

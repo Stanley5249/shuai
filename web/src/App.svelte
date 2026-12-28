@@ -1,47 +1,25 @@
 <script lang="ts">
-  import Setup from "./components/Setup.svelte";
-  import { Lab } from "./lab.svelte.ts";
-  import LabPage from "./Lab.svelte";
+  import { loadReplay } from "./replays.ts";
+  import { router } from "./route.svelte.ts";
+  import Game from "./screens/Game.svelte";
+  import Home from "./screens/Home.svelte";
+  import Message from "./screens/Message.svelte";
+  import Replay from "./screens/Replay.svelte";
 
-  let lab = $state.raw<Lab>();
-  let error = $state<string>();
-  let setup = $state<Setup>();
-  let paused: Lab | undefined;
-
-  async function show(loading: Promise<Lab>) {
-    try {
-      lab = await loading;
-      error = undefined;
-      setup?.close();
-    } catch (reason) {
-      error = reason instanceof Error ? reason.message : String(reason);
-      // The form is where the user corrects a game that cannot start.
-      setup?.show();
-    }
-  }
-
-  async function openFile(file: File) {
-    await show(file.bytes().then((bytes) => Lab.open(bytes)));
-  }
-
-  function resume() {
-    if (paused && paused === lab && !paused.isOver && !paused.error) paused.playing = true;
-    paused = undefined;
-  }
-
-  function startOver() {
-    if (lab?.playing) {
-      paused = lab;
-      lab.playing = false;
-    }
-    error = undefined;
-    setup?.show();
-  }
-
-  void show(Lab.load(location.search));
+  const route = $derived(router.route);
+  const reasonOf = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
 </script>
 
-{#if lab}
-  {#key lab}<LabPage {lab} onsetup={startOver} />{/key}
+{#if route.name === "home"}
+  <Home showsReplays={route.showsReplays} />
+{:else if route.name === "game"}
+  {#key route}<Game name={route.room} isSpectator={route.isSpectator} />{/key}
+{:else}
+  {#await loadReplay(route.id)}
+    <Message text="Loading..." />
+  {:then replay}
+    {#key replay}<Replay {replay} />{/key}
+  {:catch reason}
+    <Message text={reasonOf(reason)} />
+  {/await}
 {/if}
-<Setup bind:this={setup} currentMap={lab?.start.map} {error} onopen={openFile} onclose={resume} />

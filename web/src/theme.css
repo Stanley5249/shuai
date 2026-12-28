@@ -1,17 +1,19 @@
 /*
  * Every color, size and space of the page, as docs/ui.md describes them.
- * Lint rejects raw values anywhere else. The colors of the board are in theme.ts.
+ * Lint rejects raw values anywhere else. The colors of the board are in game/theme.ts.
  */
 :root {
   --ground: #222;
+  --panel: #333;
   --paper: white;
   --sheet: #f9f9f9;
   --bar: #bbb;
+  --hover: #eee;
   --ink: black;
+  --muted: #999;
   --line-color: gray;
   --accent: teal;
   --accent-hover: #006e6e;
-  --alert: rgb(255 0 0 / 25%);
   --shade: rgb(0 0 0 / 50%);
   /* The markup sets it to the color of one player. */
   --player: gray;
@@ -20,37 +22,66 @@
 
   --font: Quicksand, "Liberation Sans", sans-serif;
   --font-code: monospace;
+  --text-small: 14px;
   --text: 16px;
   --text-button: 18px;
+  --text-field: 24px;
   --text-title: 32px;
+  --text-hero: 72px;
 
   --space-1: 5px;
   --space-2: 10px;
   --space-3: 20px;
-  /* How far the setup dialog is from the top, so that its tabs stay in place. */
-  --space-sheet: 10vh;
-  /* Centers the thumb of a slider on its track. */
-  --space-thumb: -7px;
+  --space-4: 40px;
   --line: 2px;
   --line-thin: 1px;
   --line-inset: -2px;
-  --corner: 4px;
-  --shadow-name: 1px 1px var(--shade);
+  --round: 50%;
   --shadow: 2px 2px var(--accent);
   --shadow-hover: 3px 3px var(--accent);
+  --shadow-title: 1px 1px var(--ink);
   --shadow-inverted: 2px 2px var(--ink);
   --shadow-inverted-hover: 3px 3px var(--ink);
 
-  --size-track: 4px;
-  --size-thumb-width: 12px;
-  --size-thumb-height: 18px;
-  --size-check: 18px;
-  --size-swatch: 12px;
-  --size-tab: 30px;
-  --size-number: 42px;
-  --size-turn: 5.8ch;
-  --size-name: 150px;
-  --size-field: 240px;
-  --size-sheet: 620px;
+  --size-icon: 40px;
+  --size-check: 16px;
+  --size-turn: 84px;
+  --size-jump: 48px;
+  --size-number: 70px;
+  --size-name-least: 110px;
+  --size-name: 180px;
+  --size-key: 110px;
+  --size-column: 360px;
+  --size-sheet: 1000px;
+  --size-sheet-width: 85%;
   --size-sheet-height: 80%;
+  /* The height of a leaderboard of two players. */
+  --space-players: 100px;
+  --size-popup: 480px;
+}
+
+/* The site also shrinks its text in small windows. */
+@media (width < 900px) {
+  :root {
+    --text: 14px;
+    --text-button: 15px;
+    --text-field: 20px;
+    --text-title: 26px;
+    --text-hero: 56px;
+    --size-icon: 28px;
+    --size-turn: 70px;
+    --size-number: 62px;
+    --size-name-least: 60px;
+    --size-name: 110px;
+    --size-key: 90px;
+    --size-column: 280px;
+    --size-sheet-width: 96%;
+  }
+}
+
+@media (width < 500px) {
+  :root {
+    --size-name: 60px;
+    --size-number: 56px;
+  }
 }

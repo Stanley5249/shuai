@@ -6,16 +6,47 @@ use miette::{IntoDiagnostic, Report, miette};
 use shuai_client::prelude::*;
 use shuai_sim::prelude::{Bot, Grid, Score, Terrain, View};
 use sioc::prelude::*;
+use thiserror::Error;
 
 use crate::game::GameState;
-use crate::opening::check_supported;
 use crate::session::{MatchContext, MatchError, next_event};
 
 const GAME_OVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How many turns to wait for the server to take the last attack.
 const MAX_WAIT: i64 = 4;
 
-/// Plays one match with a new bot until `game_over`, or until `shutdown` is requested.
+/// Why no bot can play this match.
+#[derive(Debug, Error, PartialEq, Eq)]
+enum UnsupportedGame {
+    /// Chess-clock turns advance by different rules.
+    #[error("chess-clock games advance turns by different rules")]
+    ChessClock,
+    /// A spectator cannot move.
+    #[error("spectators cannot move")]
+    Spectator,
+}
+
+/// Rejects matches with rules that the simulator does not have.
+fn check_supported(start: &GameStartData) -> Result<(), UnsupportedGame> {
+    if start.player_index == INDEX_SPECTATOR {
+        return Err(UnsupportedGame::Spectator);
+    }
+    if start.chess_clock.is_some() || start.chess_clock_config.is_some() {
+        return Err(UnsupportedGame::ChessClock);
+    }
+    Ok(())
+}
+
+/// How a match ended for the bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ending {
+    pub won: bool,
+    /// The last turn that the bot saw.
+    pub turn: u32,
+}
+
+/// Plays one match with a new bot until `game_over`, or until `shutdown` is requested. Returns
+/// `None` if nobody won before that.
 ///
 /// It treats swamps and tunnels as normal land, which only costs armies.
 ///
@@ -26,7 +57,7 @@ const MAX_WAIT: i64 = 4;
 pub async fn play_whole_match(
     context: MatchContext<'_>,
     bot: Box<dyn Bot>,
-) -> Result<(), MatchError> {
+) -> Result<Option<Ending>, MatchError> {
     let MatchContext {
         start,
         rx,
@@ -34,7 +65,7 @@ pub async fn play_whole_match(
         shutdown,
         ..
     } = context;
-    (shutdown.run_until_cancelled(play(start, rx, tx, bot)).await).unwrap_or(Ok(()))
+    (shutdown.run_until_cancelled(play(start, rx, tx, bot)).await).unwrap_or(Ok(None))
 }
 
 async fn play(
@@ -42,7 +73,7 @@ async fn play(
     rx: &mut SocketReceiver,
     tx: &GeneralsIoSender,
     mut bot: Box<dyn Bot>,
-) -> Result<(), MatchError> {
+) -> Result<Option<Ending>, MatchError> {
     check_supported(&start).map_err(|error| MatchError::Abandon(Report::from_err(error)))?;
     if start.usernames.len() != 2 {
         return Err(MatchError::Abandon(miette!(
@@ -59,17 +90,21 @@ async fn play(
             GeneralsIoEvent::GameUpdate(Event { payload, .. }) => {
                 game.update(payload.data).into_diagnostic()?;
             }
-            GeneralsIoEvent::GameOver(_) => return Ok(()),
+            GeneralsIoEvent::GameOver(_) => return Ok(None),
             event @ (GeneralsIoEvent::GameWon(_) | GeneralsIoEvent::GameLost(_)) => {
                 tracing::info!(turn = last_turn, result = event.name(), "match decided");
                 let ending = tokio::time::timeout(GAME_OVER_TIMEOUT, game_over(rx)).await;
-                return ending.unwrap_or_else(|_| {
+                let won = matches!(event, GeneralsIoEvent::GameWon(_));
+                ending.unwrap_or_else(|_| {
                     let report = miette!("the match end was not confirmed in time");
-                    Err(match event {
-                        GeneralsIoEvent::GameLost(_) => MatchError::Eliminated(report),
-                        _ => MatchError::Fatal(report),
+                    Err(if won {
+                        MatchError::Fatal(report)
+                    } else {
+                        MatchError::Eliminated(report)
                     })
-                });
+                })?;
+                let turn = u32::try_from(last_turn).unwrap_or(0);
+                return Ok(Some(Ending { won, turn }));
             }
             _ => continue,
         }
@@ -182,6 +217,28 @@ mod tests {
                         half: false,
                     })
             })
+    }
+
+    #[test]
+    fn chess_clock_and_spectator_games_are_unsupported() {
+        let check = |key: &str, value: Value| {
+            let mut start = game_start_data();
+            start[key] = value;
+            check_supported(&serde_json::from_value(start).unwrap())
+        };
+        let clock = json!({
+            "clockIncrement": 1.0, "startingClock": 1.0, "decayBufferMs": 1.0,
+            "dontLimitMoveSpeed": false,
+        });
+        assert_eq!(
+            check("chessClockConfig", clock),
+            Err(UnsupportedGame::ChessClock)
+        );
+        assert_eq!(
+            check("playerIndex", json!(-1)),
+            Err(UnsupportedGame::Spectator)
+        );
+        assert_eq!(check("playerIndex", json!(0)), Ok(()));
     }
 
     /// A 2x2 map, with a general on tile 0 that has armies to move.

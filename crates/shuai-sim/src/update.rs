@@ -56,7 +56,7 @@ impl From<Score> for ScoreUpdate {
     }
 }
 
-/// Builds the updates of one player, each relative to the one before.
+/// Builds the updates of one player or spectator, each relative to the one before.
 #[derive(Debug, Clone, Default)]
 pub struct Updates {
     map: Option<Vec<i64>>,
@@ -74,6 +74,15 @@ impl Updates {
     /// Panics if there is no such player.
     pub fn next(&mut self, game: &Game, player: usize) -> GameUpdate {
         let reveal = game.is_dead(player) || game.winning_team().is_some();
+        self.advance(game, player, reveal)
+    }
+
+    /// Returns the next update for a spectator, who sees the whole map.
+    pub fn next_revealed(&mut self, game: &Game) -> GameUpdate {
+        self.advance(game, 0, true)
+    }
+
+    fn advance(&mut self, game: &Game, player: usize, reveal: bool) -> GameUpdate {
         let view = game.view(player, reveal);
         let mut map = Vec::with_capacity(2 + 3 * view.grid.size());
         map.extend([number(view.grid.width), number(view.grid.height)]);

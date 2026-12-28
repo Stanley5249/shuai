@@ -1,0 +1,22 @@
+[package]
+name = "shuai-openvino"
+version.workspace = true
+edition.workspace = true
+description = "Runs the Shuai network with OpenVINO"
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+keywords = ["bot", "generals", "generals-io", "openvino"]
+categories = ["games", "science"]
+
+[dependencies]
+openvino.workspace = true
+shuai-net.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+fastrand.workspace = true
+
+[lints]
+workspace = true

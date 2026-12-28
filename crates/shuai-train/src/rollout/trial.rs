@@ -7,9 +7,10 @@ use fastrand::Rng;
 use serde::Serialize;
 use serde_json::json;
 use shuai_net::Network;
+use shuai_search::{Backend, Branch, SHARPNESS, World};
 
+use super::Card;
 use super::bank::{Sample, Sizes, collect};
-use super::{Branch, SHARPNESS, Searcher, World};
 
 /// One way to choose a move.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -157,27 +158,29 @@ pub fn run(
         shares_luck: true,
         ..Sizes::default()
     };
-    let mut searcher = Searcher::start(python, network)?;
+    let mut card = Card::start(python, network)?;
     let mut out = std::io::stdout().lock();
     writeln!(
         out,
         "{}",
         json!({"selectors": selectors, "limits": limits, "seed": seed, "games": games})
     )?;
-    let mut samples = collect(&mut searcher, seed, games, limits)?.into_iter();
+    let mut samples = collect(&mut card, seed, games, limits)?.into_iter();
     loop {
         let mut group: Vec<Sample> = samples.by_ref().take(16).collect();
         if group.is_empty() {
             return Ok(());
         }
-        let started = searcher.card.team.map(group.iter_mut(), |sample| {
+        let started = card.team.map(group.iter_mut(), |sample| {
             let worlds = sample.side.worlds(&sample.outputs, limits.worlds, None);
             sample.side.branches(&worlds, &sample.choices)
         });
         let mut branches: Vec<Branch> = started.into_iter().flatten().collect();
-        searcher
-            .card
-            .play(&mut branches, limits.depth, |branch, outputs, tick| {
+        card.play(
+            &mut branches,
+            limits.depth,
+            None,
+            |branch, outputs, tick| {
                 if DEPTHS.contains(&tick) {
                     branch.finish(outputs);
                     branch.trail.push(branch.value);
@@ -185,7 +188,8 @@ pub fn run(
                 if tick < limits.depth {
                     branch.advance(outputs, SHARPNESS);
                 }
-            })?;
+            },
+        )?;
         let mut rest = branches.as_slice();
         let mut picks = Vec::with_capacity(group.len());
         let mut judged = Vec::new();
@@ -222,7 +226,7 @@ pub fn run(
             judged.extend(sample.side.branches(&truths, &choices));
             picks.push((taken, wanted));
         }
-        let verdicts = searcher.card.finish(judged, limits.patience)?;
+        let verdicts = card.finish(judged, limits.patience)?;
         let mut verdicts = verdicts.chunks(limits.judged);
         for (sample, (taken, wanted)) in group.iter().zip(picks) {
             let worth: Vec<(usize, f32)> = (wanted.into_iter())

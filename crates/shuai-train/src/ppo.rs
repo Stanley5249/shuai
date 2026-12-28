@@ -32,13 +32,14 @@ use crate::device::{
 };
 use crate::dream;
 use crate::library::{self, Record, Script};
-use crate::loss::{Economy, Lesson, Truth, sigmoid, softmax_in_place};
+use crate::loss::{Economy, Lesson, Truth};
 use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
-use crate::practice::tick_with_moves;
 use crate::save;
-use crate::seat::Seat;
+use crate::seat::{Labels, Seat};
 use crate::sparse::{Place, Sheet};
-use crate::team::{Cores, Team, run_when_idle};
+use shuai_search::tick_with_moves;
+use shuai_search::{Cores, Team, run_when_idle};
+use shuai_search::{mean_output, move_chances, sigmoid, softmax_in_place};
 
 const TABLES: usize = BOARDS / 2;
 const HALF_TABLES: usize = HALF / 2;
@@ -1597,33 +1598,6 @@ fn read_economy(outputs: &[Bf16], now: &[f32; RESOURCES]) -> Economy {
     })
 }
 
-pub fn mean_output(outputs: &[Bf16], indices: impl Iterator<Item = usize>) -> f32 {
-    indices.map(|i| f32::from(outputs[i])).sum::<f32>() * Answer::SHARE
-}
-
-pub fn move_chances(outputs: &[Bf16], actions: &[u16], sharpness: f32) -> Vec<f32> {
-    let logits = actions
-        .iter()
-        .map(|&action| {
-            let action = usize::from(action);
-            if action == PASS {
-                mean_output(outputs, Answer::pass_outputs())
-            } else {
-                outputs[Answer::action_output(action)].into()
-            }
-        })
-        .collect();
-    probabilities(logits, sharpness)
-}
-
-fn probabilities(mut logits: Vec<f32>, sharpness: f32) -> Vec<f32> {
-    for logit in &mut logits {
-        *logit *= sharpness;
-    }
-    softmax_in_place(&mut logits);
-    logits
-}
-
 /// Fills in the advantages and targets with generalized advantage estimation.
 fn judge(rounds: &mut [Vec<Decision>], last: &[([f32; 2], Economy)], settings: Settings) {
     let mut next: Vec<[f32; 2]> = last.iter().map(|one| one.0).collect();
@@ -1922,6 +1896,8 @@ const _: () = assert!(PASS <= u16::MAX as usize);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shuai_search::softmax;
+
     use crate::loss::logits;
 
     fn decision(value: f32, reward: f32, is_last: bool) -> Decision {
@@ -2037,9 +2013,12 @@ mod tests {
         let answer = Answer::new(&numbers);
         let actions: Vec<u16> = (0..=u16::try_from(PASS).unwrap()).collect();
         let settings = Settings::default();
+        let sharp: Vec<f32> = (logits(answer, &actions).iter())
+            .map(|logit| logit * settings.sharpness)
+            .collect();
         assert_eq!(
             move_chances(&outputs, &actions, settings.sharpness),
-            probabilities(logits(answer, &actions), settings.sharpness)
+            softmax(&sharp)
         );
         assert_eq!(
             mean_output(&outputs, Answer::value_outputs()).to_bits(),

@@ -13,11 +13,13 @@ use fastrand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::Network;
+use shuai_search::{
+    Backend, Branch, Choice, SHARPNESS, Settings, Side, World, lead, tick_with_moves,
+};
 
-use super::{Branch, Card, Choice, SHARPNESS, Searcher, Settings, Side, World, lead};
+use super::Card;
 use crate::bf16::Bf16;
 use crate::ppo::Start;
-use crate::practice::tick_with_moves;
 
 /// Ticks after which the critic looks at each game.
 const DEPTHS: [usize; 9] = [4, 8, 16, 24, 32, 48, 64, 96, 128];
@@ -83,7 +85,7 @@ impl Sample {
 
 /// Plays the policy against itself and draws decisions evenly among those with a real choice.
 pub fn collect(
-    searcher: &mut Searcher,
+    card: &mut Card,
     seed: u64,
     games: usize,
     limits: Sizes,
@@ -111,7 +113,7 @@ pub fn collect(
         let seats: Vec<_> = (running.iter().flat_map(|(_, _, sides, _)| sides))
             .map(|side| &side.seat)
             .collect();
-        let answers = searcher.card.answer(&seats)?;
+        let answers = card.answer(&seats)?;
         for ((game, truth, sides, _), answers) in running.iter_mut().zip(answers.chunks(2)) {
             let mut moves = [None; 2];
             for ((player, side), outputs) in sides.iter_mut().enumerate().zip(answers) {
@@ -181,7 +183,7 @@ impl Card {
         while !alive.is_empty() && played < patience {
             let depth = STRETCH.min(patience - played);
             let (places, mut branches): (Vec<usize>, Vec<Branch>) = alive.into_iter().unzip();
-            self.play(&mut branches, depth, |branch, outputs, tick| {
+            self.play(&mut branches, depth, None, |branch, outputs, tick| {
                 if tick == depth {
                     branch.finish(outputs);
                 } else {
@@ -223,8 +225,8 @@ pub fn fill(
         open("search.f32")?,
         open("judge.f32")?,
     );
-    let mut searcher = Searcher::start(python, network)?;
-    let samples = collect(&mut searcher, seed, games, limits)?;
+    let mut card = Card::start(python, network)?;
+    let samples = collect(&mut card, seed, games, limits)?;
     let depth = limits.depth;
     if !DEPTHS.contains(&depth) {
         return Err(format!("the depth must be one of {DEPTHS:?}").into());
@@ -237,7 +239,7 @@ pub fn fill(
         if group.is_empty() {
             break;
         }
-        let started = searcher.card.team.map(group.iter_mut(), |sample| {
+        let started = card.team.map(group.iter_mut(), |sample| {
             let Sample {
                 truth,
                 side,
@@ -260,18 +262,16 @@ pub fn fill(
             guessed.extend(one);
             judged.extend(other);
         }
-        searcher
-            .card
-            .play(&mut guessed, depth, |branch, outputs, tick| {
-                if DEPTHS.contains(&tick) {
-                    branch.finish(outputs);
-                    branch.trail.push(branch.value);
-                }
-                if tick < depth {
-                    branch.advance(outputs, SHARPNESS);
-                }
-            })?;
-        let verdicts = searcher.card.finish(judged, limits.patience)?;
+        card.play(&mut guessed, depth, None, |branch, outputs, tick| {
+            if DEPTHS.contains(&tick) {
+                branch.finish(outputs);
+                branch.trail.push(branch.value);
+            }
+            if tick < depth {
+                branch.advance(outputs, SHARPNESS);
+            }
+        })?;
+        let verdicts = card.finish(judged, limits.patience)?;
         let (mut guessed, mut verdicts) = (guessed.iter(), verdicts.iter());
         for sample in &group {
             let sign = sample.sign();

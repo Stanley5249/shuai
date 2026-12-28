@@ -1,3 +1,2 @@
-# Every current browser has these instructions, and the network needs them to be fast.
-[target.wasm32-unknown-unknown]
-rustflags = ["-C", "target-feature=+simd128"]
+[alias]
+shuai = "run --quiet --release --bin shuai --"

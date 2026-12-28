@@ -5,48 +5,49 @@ edition.workspace = true
 description = "A generals.io bot"
 repository.workspace = true
 license.workspace = true
+publish.workspace = true
 keywords = ["bot", "game", "generals", "generals-io"]
 categories = ["games"]
 
 [[bin]]
 name = "shuai"
-path = "src/main.rs"
+path = "src/bin/shuai/main.rs"
 
-# Explicit, so that Clippy's --all-targets also checks this example's tests.
-[[example]]
-name = "live_match"
-path = "examples/live_match/main.rs"
-test = true
-
-[[example]]
-name = "tt_arena"
-path = "examples/tt_arena.rs"
-test = true
+[features]
+default = ["openvino", "tt"]
+# Runs networks on Intel GPUs and faster on processors. It loads the library when a bot asks for it
+openvino = ["dep:shuai-openvino"]
+# Runs networks on a Tenstorrent card, on Linux only
+tt = ["dep:memmap2"]
 
 [dependencies]
+jiff.workspace = true
+clap.workspace = true
 fastrand.workspace = true
-memmap2.workspace = true
+futures-util.workspace = true
+libc.workspace = true
+memmap2 = { workspace = true, optional = true }
 miette = { workspace = true, features = ["fancy"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 shuai-client.workspace = true
 shuai-net.workspace = true
+shuai-openvino = { workspace = true, optional = true }
+shuai-search.workspace = true
+shuai-server.workspace = true
 shuai-sim.workspace = true
+shuai-store.workspace = true
 sioc.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
 
 [dev-dependencies]
-directories.workspace = true
-futures-util.workspace = true
-getrandom.workspace = true
-tokio = { workspace = true, features = ["net"] }
 tokio-tungstenite.workspace = true
-turso.workspace = true
 
 [lints]
 workspace = true

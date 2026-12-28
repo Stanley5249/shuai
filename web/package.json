@@ -3,8 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@socket.io/bun-engine": "^0.1.2",
-    "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
@@ -15,6 +13,7 @@
     "@types/bun": "^1.5.0",
     "eslint": "^10.17.0",
     "eslint-plugin-svelte": "^3.24.1",
+    "playwright": "^1.66.1",
     "postcss-html": "^2.0.1",
     "stylelint": "^18.3.0",
     "svelte": "^5.63.0",

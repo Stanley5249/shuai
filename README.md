@@ -1,70 +1,99 @@
 # Shuai
 
-Shuai is a [generals.io](https://generals.io) bot named after 帥, the general in Chinese chess. It plays whole 1v1 matches from a neural network and ships with a local simulator, lab UI, and training stack.
+Shuai is a [generals.io](https://generals.io) bot named after 帥, the general in Chinese chess. It plays whole 1v1 matches from a neural network and comes with a simulator, a local server with a page, and a training stack.
 
 Shuai is an independent project, unaffiliated with generals.io.
 
-## Play against Shuai
+## Play
 
-The bot connects to the live server. Use a separate account for the bot and keep its user ID private.
-
-1. Open generals.io with the bot account and set a username. In your browser's Network panel, look for a Socket.IO message like `42["stars_and_rank","your-user-id"]`.
-2. Set `GENERALS_IO_USER_ID` to that ID in your terminal. To reuse a private room, set `GENERALS_IO_ROOM` to its room ID. Otherwise Shuai picks a new room for each match.
-3. Put weights at `networks/shuai.safetensors` (or set `SHUAI_NETWORK`) and run `cargo run --bin shuai`. Open the room URL from the log with your player account.
-
-Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before disconnecting. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
-
-A lost connection ends the session. Restart the bot to join again.
-
-## Play offline
-
-See the [game rules](docs/game.md) and [evaluation protocol](docs/evaluation.md) to verify the simulator or compare bots.
-
-The simulator in `crates/shuai-sim` follows the rules of generals.io. The lab is a page for experiments with it. Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html), then start it.
+Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html). Then play against the weights of a network.
 
 ```sh
 cd web && bun install && cd ..
-just prod
+just build-web
+cargo shuai play path/to/model.safetensors
 ```
 
-Open `http://127.0.0.1:8080` to play against `Shuai` with weights in `networks/shuai.safetensors`. The Lab separates live Play mode (official generals.io key bindings, turn counter in the top left) from Replay mode (timeline scrubber, step keys, and branching).
+This starts a server on your computer, connects the bot and opens the page in your browser. Press Force Start there. The page looks and plays like generals.io, and "Show Bot Thoughts" draws where the bot expects your general and which moves it prefers.
 
-- Switch between live Play and Replay at any time, or branch from any earlier turn.
-- See and change who plays each seat, or inspect one player's fog of war.
-- Show what Shuai thinks of any position: where it expects the general, its top moves, and win probability.
-- Start from a seed, a text map, a `.gior` file, or a replay ID from generals.io.
+`cargo shuai` builds and runs the `shuai` command. Name two bots to watch them play each other.
 
-The address of the page starts the same game again, so you can bookmark it. Your own moves are only in the replay file, which you can save and open.
+| Command | What it does |
+| --- | --- |
+| `cargo shuai play [bot]...` | Play against a bot, or watch several |
+| `cargo shuai join [bot]` | Let a bot join a room, on this computer or at generals.io |
+| `cargo shuai serve` | Run only the server and its page |
+| `cargo shuai arena <bot> <bot>...` | Compare a bot with others at full speed, without a server |
+| `cargo shuai duel <bot> <bot> --seed <seed>` | Play [formal games](docs/evaluation.md#test-a-frozen-candidate) between processes and audit them |
+| `cargo shuai config` | Show the default account, bot and room, or change one |
+| `cargo shuai account` | Manage the generals.io accounts of the bots |
 
-To compare two Shuai checkpoints:
+Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Put `V4800.safetensors` in its `networks` folder and the name `V4800` is enough. After `cargo shuai config bot V4800`, `just prod` builds the page and plays against it.
+
+| Bot              | How it plays                                                   |
+| ---------------- | -------------------------------------------------------------- |
+| `V4800`          | The most likely move of the network. The same as `raw:V4800`   |
+| `planned:V4800`  | The network with a planned opening and tactical checks         |
+| `standard:V4800` | Adds a hand-written strategy, which only helps weaker networks |
+| `rollout:V4800`  | Plays likely moves forward before it decides. The strongest    |
+
+The page also lists saved replays and opens `.gior` files and replay IDs from generals.io. Replays of games that a bot played from this computer also show its thoughts, move by move.
+
+## Choose a device
+
+`--device` picks where the networks run, and `cargo shuai config device <name>` keeps the choice.
+
+| Device         | What it needs                                                       |
+| -------------- | ------------------------------------------------------------------- |
+| `cpu`          | Nothing else. Too slow for `rollout`                                |
+| `openvino`     | Runs on an Intel GPU and the processor together. Best for `rollout` |
+| `openvino-gpu` | An Intel GPU. Leaves the processor free for other work              |
+| `openvino-cpu` | Any x86-64 processor                                                |
+| `tt`           | A Tenstorrent Wormhole card on Linux                                |
+
+[Pixi](https://pixi.sh) installs OpenVINO and runs a command with it.
 
 ```sh
-cargo run --release --example arena -- networks/a.safetensors networks/b.safetensors 200
+pixi run cargo shuai play rollout:V4800 --device openvino
 ```
 
-To test Shuai or an external bot (such as Human.exe) over Socket.IO, connect it to a room on the local server. A room named `shuai` starts a match against Shuai. Any other room waits for a second client. The Lab lists replays saved in `replays/`.
+Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone plays 64 short games per move and starts no new batch after 150 ms.
 
 ```sh
-GENERALS_IO_ENDPOINT=http://127.0.0.1:8080 GENERALS_IO_USER_ID=local GENERALS_IO_ROOM=shuai cargo run --bin shuai
+pixi run cargo shuai play "rollout[games=32]:V4800" --device openvino --cpu-threads 4
 ```
+
+To build without either kind of hardware, pass `--no-default-features` to Cargo. `-F openvino` and `-F tt` add them back.
+
+## Play at generals.io
+
+The bot needs its own account. A username is permanent.
+
+```sh
+cargo shuai account add "My Bot"
+cargo shuai account register "My Bot"
+cargo shuai config account "My Bot"
+pixi run cargo shuai join rollout:V4800 --at generals --room my-room --device openvino
+```
+
+Open the room URL from the log with your player account and press Force Start. Without `--room`, each match gets a new room. `--matches <n>` stops after that many. After a match, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
+
+Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before it disconnects. A lost connection ends the session. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 
 ## Write your own bot
 
-A bot is a function from what a player sees to a move. Add it to a `Roster`, and it plays in the simulator, in the Lab, and on the server.
+A bot is a function from what a player sees to a move. It plays in the simulator and on any server.
 
 ```rust
 use shuai_sim::prelude::*;
 
-let mut roster = Roster::default();
-roster.add("lazy", || Box::new(|_: &View| None));
-roster.add("still", || Box::new(|_: &View| None));
-let mut bots = ["lazy", "still"].map(|name| roster.create(name).unwrap());
+let mut bots: Vec<Box<dyn Bot>> = vec![Box::new(|_: &View| None), Box::new(|_: &View| None)];
 let game = play(&random_map(&[1, 2], 7), &mut bots, 10)?;
 ```
 
-Implement the `Bot` trait instead if your bot decides slowly, because `watch` then restores its memory without new decisions. A bot in another language can speak the generals.io protocol to the local server, in a room named after its opponent.
+Implement the `Bot` trait instead if your bot remembers earlier turns, because `watch` shows it the turns that it does not play. A bot in another language can speak the protocol of generals.io to `shuai serve`.
 
-To control the connection yourself, pass an async function to `Session::run`. Shuai calls it once per match with a `MatchContext`. The [idle bot](crates/shuai/examples/live_match/room.rs) waits for the match to end. [`play_whole_match`](crates/shuai/src/whole_match.rs) plays any `Bot` on a server.
+To control the connection yourself, pass an async function to `Session::run`. Shuai calls it once per match with a `MatchContext`. [`play_whole_match`](crates/shuai/src/whole_match.rs) plays any `Bot` on a server.
 
 To reuse the session and game state, add the library.
 
@@ -80,15 +109,15 @@ cargo add --git https://github.com/Stanley5249/shuai shuai-client
 
 ## Train a network
 
-Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment in `tt-shuai` with `pixi install` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
+Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment with `pixi install -e tt` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
 
 ```sh
 out=$(mktemp -d)
 cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
-REPLAYS="$out/dev" cargo run --release --example arena -- "search:$out/model.safetensors" "raw:$out/model.safetensors" 20
+cargo shuai arena "planned:$out/model.safetensors" "$out/model.safetensors" --games 20
 ```
 
-The live client uses CPU inference by default. Set `SHUAI_BACKEND=tt` for one Wormhole chip. See [continuing training](docs/evaluation.md#continuing-training) before reusing a checkpoint.
+See [continuing training](docs/evaluation.md#continuing-training) before reusing a checkpoint.
 
 Use [paired Socket.IO games](docs/evaluation.md#test-a-frozen-candidate) for external evaluation.
 
@@ -97,7 +126,7 @@ Use [paired Socket.IO games](docs/evaluation.md#test-a-frozen-candidate) for ext
 - [Research ideas and open questions](docs/ideas/README.md)
 - [Game rules and observations](docs/game.md)
 - [How Shuai plays](docs/architecture.md#bots)
-- [Lab controls and styling](docs/ui.md)
+- [The page and its style](docs/ui.md)
 - [Protocol reference](docs/protocol/README.md)
 - [Contributing](CONTRIBUTING.md)
 

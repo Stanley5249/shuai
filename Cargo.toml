@@ -7,12 +7,17 @@ version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/Stanley5249/shuai"
 license = "MIT OR Apache-2.0"
+publish = false
 
 [workspace.dependencies]
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
 shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
 shuai-net = { path = "./crates/shuai-net", version = "0.1.0" }
+shuai-openvino = { path = "./crates/shuai-openvino", version = "0.1.0" }
+shuai-search = { path = "./crates/shuai-search", version = "0.1.0" }
+shuai-server = { path = "./crates/shuai-server", version = "0.1.0" }
 shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
+shuai-store = { path = "./crates/shuai-store", version = "0.1.0" }
 
 # Socket.IO client, from Git until sioc 0.6 is on crates.io
 sioc = { git = "https://github.com/Stanley5249/sioc-rs", branch = "refactor/verus" }
@@ -20,6 +25,7 @@ sioc = { git = "https://github.com/Stanley5249/sioc-rs", branch = "refactor/veru
 # Async runtime
 tokio = { version = "1", default-features = false, features = [
   "macros",
+  "net",
   "rt-multi-thread",
   "signal",
   "sync",
@@ -27,6 +33,23 @@ tokio = { version = "1", default-features = false, features = [
 ] }
 tokio-util = { version = "0.7", default-features = false }
 url = "2"
+
+# The command line and the local server
+axum = { version = "0.8", default-features = false, features = [
+  "http1",
+  "json",
+  "query",
+  "tokio",
+  "ws",
+] }
+jiff = { version = "0.2", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-bundle-platform",
+] }
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+tower-http = { version = "0.6", default-features = false, features = ["fs"] }
 
 # Serialization
 bytestring = { version = "1", features = ["serde"] }
@@ -52,16 +75,18 @@ lz-str = "0.2"
 # The network
 matrixmultiply = "0.3"
 memmap2 = "0.9"
+# Loads the OpenVINO library when it starts, so building needs none
+openvino = { version = "0.11", features = ["runtime-linking"] }
 rayon = "1"
 safetensors = "0.8"
 tempfile = "3"
 
-# Live test accounts
+# Accounts and settings
 directories = "6"
 getrandom = "0.4"
 turso = { version = "0.8", default-features = false }
 
-# The library of the Verus release in spec/tools/verus
+# The library of the Verus release in tools/verus
 vstd = "=0.0.0-2026-12-20-0236"
 
 # Test support
@@ -71,12 +96,23 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 [workspace.lints.rust]
 # Only `cargo verus` sets it.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+redundant_imports = "warn"
+unsafe_code = "warn"
+unused_qualifications = "warn"
 
 [workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 assertions_on_result_states = "warn"
-pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+redundant_clone = "warn"
+mod_module_files = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "warn"
+# An `expect` message says why the value has to be there.
+unwrap_used = "warn"
+use_self = "warn"
 
 # The opening search is too slow to play with unoptimized code.
 [profile.dev.package.shuai-sim]

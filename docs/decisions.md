@@ -4,7 +4,7 @@ See [architecture guide](architecture.md) for the current session and match cont
 
 ## Pass a gameplay function
 
-[Session](https://github.com/Stanley5249/shuai/issues/1) and [Opening](https://github.com/Stanley5249/shuai/issues/5) share a match boundary. An idle opponent needs neither a planner nor an attack scheduler. A universal bot trait or shared game loop would impose those decisions on other strategies. Revisit this only when several implementations share a stable contract that removes real duplication.
+A [session](https://github.com/Stanley5249/shuai/issues/1) runs any function as the bot of a match. The attack probe needs neither a network nor a view of the board. A universal bot trait or shared game loop would impose those decisions on other strategies. Revisit this only when several implementations share a stable contract that removes real duplication.
 
 The simulator's bots do share one: a view in, a move out, once per turn. `Bot` in `shuai-sim` names it, and `play_whole_match` is the gameplay function that runs any such bot live.
 
@@ -22,19 +22,13 @@ A reconnect starts a new server session. The old map diffs and queued moves cann
 
 ## Separate submission from execution
 
-A successful send only puts an attack in the local queue. Even the server's attack index can advance on a discarded move. Opening checks ownership as well as progress. Retrying a cancelled send could duplicate a move. See the [evidence and limits](protocol/attack-queue.md).
-
-## Send one move ahead
-
-Opening first kept one move in flight, so an update 0.4 seconds late cost two turns in a live match. The server keeps a queue, so now the next move waits there while the update for the one before it is on its way. In the simulator, one update that late made 61% of openings miss a turn before, and 4% now.
-
-Only one move goes ahead. It is judged by a prediction that covers one tick, and a failure leaves at most one move behind that nobody can recall. A longer queue would survive delays above 0.8 seconds, which no live match has shown. A timer could also cover a wave that waits for its last army, but it would send moves without knowing the turn.
+A successful send only puts an attack in the local queue. Even the server's attack index can advance on a discarded move. So a bot decides from the board of the next update. Retrying a cancelled send could duplicate a move. See the [evidence and limits](protocol/attack-queue.md).
 
 ## Plan openings with a dedicated search
 
 CP-SAT needed one to six seconds for a plan. Its budget ran out on 10 of 24 generated maps, where it owned one to three tiles less than possible. It also needed a native library, a worker that could outlive a match, and a schedule that left room for the solve. That model also could not turn around or split an army, so its optimum was not the optimum of the game.
 
-Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. The search in `shuai-sim` proves 19,995 of 20,000 generated maps within its budget, which takes 0.03 seconds on average and two at most. It needs no native library, so it also runs in WebAssembly.
+Tuning did not close the gap. With five seconds, the best variant with a hint proved 6 of 12 generated maps. The search in `shuai-sim` proves 19,995 of 20,000 generated maps within its budget, which takes 0.03 seconds on average and two at most. It needs no native library.
 
 ## Prove that an opening is optimal
 
@@ -54,7 +48,7 @@ An earlier search split all plans by the wave that captures one tile, and proved
 
 The real rules needed a check of their own. Some limits hold when an army may split in any way, but the game cannot reach them. `can_divide` covers the plans that use every turn, because each move then has to enter a new tile. It does not cover plans with a spare turn. The search tries to play those, and has always found a way so far.
 
-Verus has its own compiler and takes about a minute, so `pixi run --manifest-path spec/pixi.toml verus` is not part of `just ci`.
+Verus has its own compiler and takes about a minute, so `pixi run verus` is not part of `just ci`.
 
 ## Simulate for experiments
 
@@ -62,17 +56,19 @@ Shuai models the [1v1 rules](game.md) that affect bot decisions. Live updates ch
 
 Training and development games call the simulator directly for throughput. In [external evaluation](evaluation.md), both clients use Socket.IO because an in-process player could block the clock while deciding. Keep those games out of training and selection so repeated tuning cannot turn the test opponent into a training target.
 
-The lab leaves out matchmaking, chat, rematches, accounts and idle kicks. It adds what an online game cannot have: pausing, rewinding, branching, changing who plays, and maps as text. Terrain and modifiers that ladder games do not use stay out until a bot needs them.
+The local server leaves out matchmaking, chat, rematches, accounts and idle kicks. Terrain and modifiers that ladder games do not use stay out until a bot needs them.
 
 Maps come from Shuai's own generator, which follows the site's style. It has not been compared with the site's generator. The live server may also run other rules than the script it sends to browsers.
 
-## Style the lab without a component library
+## Style the page without a component library
 
-The lab has buttons, inputs, selects, checkboxes, tables and two dialogs, and the browser provides the behavior of each. A component library brings its own look, and the lab would override all of it to match the [Lab UI](ui.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the lab needs a control that browsers lack, such as a searchable menu.
+The page has buttons, inputs, checkboxes, tables and dialogs, and the browser provides the behavior of each. A component library brings its own look, and the page would override all of it to match [generals.io](ui.md). A library would also keep styles consistent. Stylelint and ESLint do that here by rejecting styles outside the theme. Reconsider this when the page needs a control that browsers lack, such as a searchable menu.
 
-## Run the simulator in the browser
+## Make every player a client
 
-A server that owned the games would need a protocol for every tool of the lab, and state for every open page. The module runs a turn in well under a millisecond, so the page calls it directly. The local server remains only for programs that speak Socket.IO.
+The first page ran the simulator in WebAssembly, and a separate Bun server hosted the same simulator for other programs. Each had its own idea of a game, a seat and a clock, and the bot had a third one for generals.io. Now one server in Rust hosts all games, and the page connects to it like any bot. The page lost branching, changing seats and maps as text, because a server that keeps time for several clients cannot rewind for one of them.
+
+The server speaks a small subset of Socket.IO, written by hand on top of `axum`. The clients use neither namespaces nor binary data, and the framing takes less than 200 lines.
 
 ## Keep optimizer state on the Tenstorrent card
 
@@ -80,4 +76,10 @@ Running AdamW on the host required a gradient download and a weight upload every
 
 ## Keep device access outside the bot
 
-The lab compiles `shuai-net` to WebAssembly, where the bot cannot spawn a Python worker. The native client supplies a TT implementation of `Evaluator`. This lets both clients share the same policy and batch the candidate positions that search needs to rank.
+`shuai-net` holds the network, its CPU evaluator and the policies. It never starts a process. The `shuai` command supplies the TT implementation of `Evaluator`, which runs a Python worker. So every client shares the same policy, and one thread can batch the positions of several games.
+
+## Keep runs in files and accounts in a database
+
+An account is a few bytes that must not get lost, and several commands may change it. So the accounts and defaults are in a small Turso database, behind `shuai-store`. Only that crate depends on Turso.
+
+A run never changes after it ends, and most of them come from processes that run at the same time. A folder of files needs no lock, survives a crash and copies with `rsync`. DuckDB reads JSON and Parquet directly, so the queries need no import and no second copy that could become stale.

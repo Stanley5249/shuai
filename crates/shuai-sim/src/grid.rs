@@ -5,7 +5,7 @@ use vstd::{
 };
 
 /// The dimensions of a map, whose tiles are numbered row by row.
-#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_verify, verifier::external_derive)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Grid {
     /// The number of columns.

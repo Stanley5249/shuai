@@ -12,12 +12,7 @@
 
 <div class="joined" role="group" aria-label={label}>
   {#each options as option (option)}
-    <button
-      type="button"
-      class={{ inverted: option === selected }}
-      aria-pressed={option === selected}
-      onclick={() => onselect(option)}
-    >
+    <button type="button" aria-pressed={option === selected} onclick={() => onselect(option)}>
       {option}{suffix}
     </button>
   {/each}

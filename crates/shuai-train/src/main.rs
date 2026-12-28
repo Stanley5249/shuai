@@ -15,10 +15,6 @@
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
 
-#![expect(
-    clippy::disallowed_methods,
-    reason = "no random number has to repeat in WebAssembly"
-)]
 #![expect(clippy::cast_precision_loss, reason = "the counts are small")]
 
 mod bf16;
@@ -36,8 +32,6 @@ mod profile;
 mod rollout;
 mod seat;
 mod sparse;
-mod team;
-mod tune_search;
 
 use std::error::Error;
 use std::fs;
@@ -125,8 +119,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
-        let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tt-shuai/.pixi/envs/default/bin/python");
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.pixi/envs/tt/bin/python");
         if bundled.is_file() {
             bundled.display().to_string()
         } else {
@@ -192,11 +185,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["compare", first, second] => compare::compare(&python, first, second),
         ["rollout", weights, seed, pairs, settings @ ..] => {
             let [first, second] =
-                [0, 1].map(|side| rollout::Settings::parse(settings.get(side).unwrap_or(&"")));
-            let rival = settings.get(2).map(|path| load(path)).transpose()?;
+                [0, 1].map(|side| shuai_search::Settings::parse(settings.get(side).unwrap_or(&"")));
+            let rival = settings.get(2).map(|path| load_answers(path)).transpose()?;
             rollout::measure(
                 &python,
-                &load(weights)?,
+                &load_answers(weights)?,
                 seed.parse()?,
                 pairs.parse()?,
                 [first?, second?],
@@ -205,7 +198,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         ["bank", weights, seed, games, folder, settings] => rollout::fill_bank(
             &python,
-            &load(weights)?,
+            &load_answers(weights)?,
             seed.parse()?,
             games.parse()?,
             Path::new(folder),
@@ -213,7 +206,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         ["trial", question, weights, seed, games, positions] => rollout::try_selectors(
             &python,
-            &load(weights)?,
+            &load_answers(weights)?,
             seed.parse()?,
             games.parse()?,
             positions.parse()?,
@@ -221,20 +214,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         ["serve", weights, address, settings @ ..] => rollout::serve(
             &python,
-            &load(weights)?,
+            &load_answers(weights)?,
             address,
-            rollout::Settings::parse(settings.first().unwrap_or(&""))?,
-        ),
-        ["tune-search", first, output, seed, generations] => tune_search::tune(
-            first,
-            Path::new(output),
-            seed.parse()?,
-            generations.parse()?,
+            shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
         _ => Err(
-            "use export-replay, imitate, self-play, ppo, practice, compare or tune-search".into(),
+            "use export-replay, imitate, self-play, ppo, practice, compare, rollout, bank, trial or serve".into(),
         ),
     }
+}
+
+/// Loads what a search needs. It moves the real game forward, so it never imagines.
+fn load_answers(path: &str) -> Result<Network, Box<dyn Error>> {
+    Ok(load(path)?.without_dynamics())
 }
 
 fn load(path: &str) -> Result<Network, Box<dyn Error>> {

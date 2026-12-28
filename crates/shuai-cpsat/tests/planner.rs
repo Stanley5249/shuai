@@ -1,4 +1,8 @@
 //! Compares the planner in `shuai-sim` with CP-SAT.
+#![expect(
+    clippy::unwrap_used,
+    reason = "Clippy does not see that these helpers are tests"
+)]
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZero;

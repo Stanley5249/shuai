@@ -1,8 +1,6 @@
 # Attack queue and timing
 
-This note answers [issue #2](https://github.com/Stanley5249/shuai/issues/2) for the Opening bot. On 2026-11-07, scripted games and then the real bot ran on the production server, in private rooms with two and three accounts. Where a finding says **O**, that was observed there. Anything still marked L or U has not been, and "Open questions" lists what matters.
-
-The real bot played 3 complete matches in a row on one connection: it solved with CP-SAT, proved 25 to 26 moves a match, surrendered, read `game_over`, and requeued. Every match returned `Ok(())`, and the slowest local decision was under 1 ms (292 ms in an earlier run).
+This note answers [issue #2](https://github.com/Stanley5249/shuai/issues/2). On 2026-11-07, scripted games ran on the production server, in private rooms with two and three accounts. Where a finding says **O**, that was observed there. Anything still marked L or U has not been, and "Open questions" lists what matters.
 
 ## Evidence
 
@@ -94,26 +92,13 @@ The solver's `Path.start_turn` is a server `turn` value. `turns[0] = lands[1] * 
 
 These are separate quantities, and only the first two are in our control: local reaction (event receipt to `attack().await` returning), `sioc` channel backpressure, one-way network delay, and the server tick phase. A `surrender` was answered in about 210 ms (O), which bounds the round trip in these games. Nothing guarantees a move arrives in time, so a missed tick must be survivable.
 
-## Contract for Opening
+## What follows for a bot
 
-The goal is that a wrong guess about the queue costs a match, never a false success.
-
-1. **At most two moves in flight.** One is for the next tick, and one waits behind it. The second one still runs in time if the next update is up to a tick late. An update settles moves before it allows another one. Two moves are far below any queue limit that a player would notice, and FIFO order was observed (O).
-2. **When to submit.** A move goes out when the earliest tick that can run it is not before its wave's planned start, its source is owned and it has enough armies. With nothing in flight, that is the next tick, and the latest update answers the rest. Behind a move in flight, it is the tick after that, and the answer comes from the latest update with that move applied. If the prediction says no, the plan waits for the update. A wave's first move also needs the general to hold enough armies to capture every tile of the wave, because a late departure leaves fewer armies for the next wave than the schedule assumed. That includes the tiles it captures after the next wave left. On time, this never delays a wave. A later move needs a source with at least 2 armies. Without them, the plan stops if the move is a capture. Otherwise it only crosses owned land, so it is skipped, because it could not run and gains nothing. A move never waits behind one from the same tile: if that one ran late, it would take the armies of both.
-3. **Indices.** Each planned move's position, from 1, is its index in that match, so indices only increase and are never reused. A skipped move leaves a gap, which the simulation's maximum rule allows (L). `attackIndex` values that are absent, `-1`, repeated or smaller than the oldest index in flight count as no progress. A value above the last submitted index matches nothing, so the plan stops.
-4. **What proves a move.** All in one update: `attackIndex` has reached the move, its destination is owned in the reconstructed map, and its army grew since the update before. A valid move always adds armies to its destination, and a discarded one does not, so this also covers a move onto land already owned, whose ownership proves nothing. One tick runs one valid move, so an update that takes two moves after one tick proves that the first was discarded. If two ticks passed, the first needs only ownership, because the second may have taken its armies again.
-5. **Deviation.** Stop the plan, **never replay**, and return `MatchError::Abandon` when: the index matches but the destination gained nothing; the index does not advance within 20 ticks; the source is lost; or a wave runs short of armies midway. The bound is long because a connection that recovers delivers old updates in one burst, and those cannot show the latest moves yet. A move already queued behind a failed one may still run, one tick early. That is harmless: it either needs the failed move and is discarded too, or it is a move that the plan wanted anyway.
-6. **Opening completion.** Every planned move is proved, or met the skip rule for a move over owned land. A locally accepted send never counts. Only then submit one normal surrender.
-7. **After surrender.** There is one surrender attempt per match, through `SurrenderOnce`, even if the local send fails. Keep reading until `game_over`. If `game_lost` arrived but `game_over` does not within a bound, return `MatchError::Eliminated`, because the local player is out while the match may go on. If neither arrives, return `MatchError::Fatal`.
-8. **Unsupported games.** Chess-clock games advance by different rules, and spectators cannot move. Return `MatchError::Abandon` instead of guessing.
-9. **Urgent moves.** Opening has none. Its queue never holds more than two moves, so `clear_moves` and `undo_move` are unused.
-10. **Disconnect.** Fatal, through `next_event`. Nothing is resubmitted.
-
-### Residual risks
-
-- A wave that waited for its last army leaves on the update that shows it, so nothing can be queued ahead of it. If that update is more than about 0.3 seconds late, the wave leaves a turn late. In the simulator, that cost at most two tiles.
-- Army gain can be faked by land generation on the exact tick a move onto owned land is discarded, every `FARM_RATE` turns. That needs an enemy to have emptied the source in the same tick, so it is accepted.
-- These games had an idle opponent, so contact with an enemy during an opening has only been exercised by fixtures.
+- An attack index only says that the server took a move from the queue, even if it discarded the move. The board of the next update shows whether the move ran.
+- Never send a move again because its index is missing. The first one may still run.
+- Only one valid move runs per tick, so each extra move in the queue delays all later ones. `play_whole_match` sends one at a time.
+- Chess-clock games advance by different rules and spectators cannot move, so `play_whole_match` abandons both.
+- A lost connection is fatal, and nothing is sent again.
 
 ## Open questions
 
@@ -122,11 +107,10 @@ The goal is that a wrong guess about the queue costs a match, never a false succ
 
 ## Reproducing this
 
-[`crates/shuai/examples/attack_probe/`](../../crates/shuai/examples/attack_probe/) plays scripted games in new private rooms and records every packet. [`crates/shuai/examples/live_match/`](../../crates/shuai/examples/live_match) runs the real bot against an idle bot. Both use the registered accounts in `accounts.db`, which stays out of Git:
+[`crates/shuai/examples/attack_probe/`](../../crates/shuai/examples/attack_probe/) plays scripted games in new private rooms and records every packet. It uses the registered [accounts](../../AGENTS.md#accounts) of this computer:
 
 ```sh
 cargo run --example attack_probe -- <out-dir> [scenario...]
-RUST_LOG=shuai=info cargo run --example live_match -- 3
 ```
 
 | Scenario | Question it settled |
@@ -145,4 +129,4 @@ RUST_LOG=shuai=info cargo run --example live_match -- 3
 
 The probe writes `client_event`, `server_event` and `server_packet`, which older captures call `out`, `in` and `signal`. It writes `closed` with the reason when a connection ends.
 
-[`crates/shuai/src/game/fixtures/live/`](../../crates/shuai/src/game/fixtures/live) holds the probe captures, level O, and a test decodes every packet and rebuilds `GameState` from them. [`crates/shuai/src/opening/fixtures/`](../../crates/shuai/src/opening/fixtures) holds replayable decisions for `Execution`, labelled by evidence level: `live_moves_prove_in_the_next_update` uses real values, and the rest are derived from the findings above. There is no preemption fixture, because Opening never preempts. `delay_tests.rs` runs `Execution` against the simulator with late, bunched and jittered updates, and with an enemy next to the general.
+[`crates/shuai/src/game/fixtures/live/`](../../crates/shuai/src/game/fixtures/live) holds the probe captures, level O, and a test decodes every packet and rebuilds `GameState` from them.

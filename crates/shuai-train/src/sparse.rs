@@ -2,7 +2,7 @@
 //!
 //! A board is the numbers that its tokens share, then a word for each other number that is not
 //! zero, with the byte offset in the board above the BF16 bits. Boards lie in chunks that the
-//! worker sends whole. `tt-shuai/src/tt_shuai/sparse.py` describes the same form.
+//! worker sends whole. `python/src/tt_shuai/sparse.py` describes the same form.
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -143,7 +143,7 @@ mod tests {
     use super::*;
     use crate::device::HALF;
     use crate::seat::{Seat, encode_observer};
-    use crate::team::Team;
+    use shuai_search::Team;
 
     fn seat_after(ticks: usize, seed: u64) -> Seat {
         let mut game = Game::new(&random_map(&[1, 2], seed)).unwrap();

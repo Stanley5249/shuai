@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde_json::{Value, json};
 use shuai_client::prelude::*;
-use shuai_client::server::event::{ChessClockState, GameStartData, GameUpdateData, TilePingData};
 use sioc::prelude::DynEvent;
 
 use super::*;
@@ -354,7 +353,7 @@ fn initial_clock_metadata_is_validated_before_reset() {
 fn spectator_metadata_starts_a_game() {
     let mut state = GameState::default();
     let mut metadata = start();
-    metadata.player_index = shuai_client::constants::INDEX_SPECTATOR;
+    metadata.player_index = INDEX_SPECTATOR;
     state.start(metadata).unwrap();
     state.update(update(replace(&snapshot()), vec![])).unwrap();
     assert_eq!(state.metadata().unwrap().player_index, -1);
@@ -362,7 +361,7 @@ fn spectator_metadata_starts_a_game() {
 }
 
 fn random_connected_map(width: usize, height: usize, seed: u64) -> Result<Map, Error> {
-    let mut raw = vec![0; super::map::map_length(width, height)?];
+    let mut raw = vec![0; map::map_length(width, height)?];
     let grid = Grid { width, height };
     let mountains = connected_mountains(grid, seed).ok_or(Error("invalid grid"))?;
     raw[0] = i64::try_from(width).unwrap();

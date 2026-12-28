@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Unofficial generals.io Socket.IO client"
 repository.workspace = true
 license.workspace = true
+publish.workspace = true
 keywords = ["bot", "game", "generals", "generals-io", "socketio"]
 categories = ["api-bindings", "games"]
 

@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
-use shuai_sim::prelude::{Attack, Bot, Roster, View};
+use shuai_sim::prelude::{Attack, Bot, View};
 
 use crate::{
-    Answer, CELLS, Evaluator, Findings, Frame, INPUTS, LatentConfig, Network, OUTPUTS, Observer,
-    OpeningPlan, OpeningStep, PASS, SearchConfig, search_views, strategy, tactical_move,
+    Answer, CELLS, Evaluator, Frame, INPUTS, Network, OUTPUTS, Observer, OpeningPlan, OpeningStep,
+    strategy, tactical_move,
 };
 
-/// Plays a whole game for two with a network, backed by optional opening planning, exact
-/// tactical checks, and NN-guided tunable tree search.
+/// Plays a whole game for two with a network, backed by optional opening planning and exact
+/// tactical checks.
 ///
 /// Supports `24x24` fast-path maps as well as larger grids (`32x32`, `50x50+`) for 1v1 games.
 #[derive(Clone)]
@@ -19,9 +19,8 @@ pub struct Shuai {
     opening: Option<OpeningPlan>,
     planned_opening: bool,
     strategy: strategy::Strategy,
-    search_config: SearchConfig,
-    latent_config: LatentConfig,
-    findings: Option<Findings>,
+    views: usize,
+    thoughts: Option<Thoughts>,
     mode: Mode,
 }
 
@@ -29,7 +28,7 @@ impl std::fmt::Debug for Shuai {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Shuai")
             .field("mode", &self.mode)
-            .field("search_config", &self.search_config)
+            .field("views", &self.views)
             .finish_non_exhaustive()
     }
 }
@@ -39,17 +38,11 @@ enum Mode {
     Standard,
     Raw,
     Planned,
-    Search,
-    Hybrid,
-    Latent,
 }
 
 impl Mode {
     fn plans_opening(self) -> bool {
-        matches!(
-            self,
-            Self::Standard | Self::Planned | Self::Hybrid | Self::Latent
-        )
+        matches!(self, Self::Standard | Self::Planned)
     }
 }
 
@@ -111,9 +104,8 @@ impl Shuai {
             opening: None,
             planned_opening: false,
             strategy: strategy::Strategy::default(),
-            search_config: SearchConfig::default(),
-            latent_config: LatentConfig::default(),
-            findings: None,
+            views: 1,
+            thoughts: None,
             mode: Mode::Standard,
         }
     }
@@ -126,10 +118,10 @@ impl Shuai {
         self
     }
 
-    /// Sets the tunable search configuration (simulation count, batch size, PUCT params).
+    /// Averages the answers for this many turned and shifted views of the board.
     #[must_use]
-    pub fn with_search_config(mut self, config: SearchConfig) -> Self {
-        self.search_config = config;
+    pub fn with_views(mut self, views: usize) -> Self {
+        self.views = views;
         self
     }
 
@@ -138,12 +130,6 @@ impl Shuai {
     pub fn with_style(mut self, style: strategy::Style) -> Self {
         self.strategy = strategy::Strategy::new(style);
         self
-    }
-
-    /// Returns the active search configuration.
-    #[must_use]
-    pub fn search_config(&self) -> SearchConfig {
-        self.search_config
     }
 
     /// Starts a pure-network instance without the opening planner or tactical overrides.
@@ -164,49 +150,11 @@ impl Shuai {
         }
     }
 
-    /// Ranks legal moves with NN-guided tunable PUCT tree search over legal observations.
+    /// Returns what the network thought at the last decision, unless a planned opening or an
+    /// exact tactical check decided without it.
     #[must_use]
-    pub fn search(network: Arc<Network>) -> Self {
-        Self {
-            mode: Mode::Search,
-            ..Self::new(network)
-        }
-    }
-
-    /// Combines the Verus-proved optimal opening and exact tactical checks with NN-guided search.
-    #[must_use]
-    pub fn hybrid(network: Arc<Network>) -> Self {
-        Self {
-            mode: Mode::Hybrid,
-            ..Self::new(network)
-        }
-    }
-
-    /// Plays like [`Self::planned`], but searches in the latent space of a network with dynamics.
-    #[must_use]
-    pub fn latent(network: Arc<Network>) -> Self {
-        Self {
-            mode: Mode::Latent,
-            ..Self::new(network)
-        }
-    }
-
-    /// Sets how [`Self::latent`] searches.
-    #[must_use]
-    pub fn with_latent_config(mut self, config: LatentConfig) -> Self {
-        self.latent_config = config;
-        self
-    }
-
-    /// Returns what the latent search of the last decision found, if there was one.
-    #[must_use]
-    pub fn findings(&self) -> Option<&Findings> {
-        self.findings.as_ref()
-    }
-
-    /// Offers a network as the bot `shuai`.
-    pub fn join(roster: &mut Roster, network: Arc<Network>) {
-        roster.add("shuai", move || Box::new(Self::new(Arc::clone(&network))));
+    pub fn thoughts(&self) -> Option<&Thoughts> {
+        self.thoughts.as_ref()
     }
 
     /// Returns what the network thinks after it sees another turn.
@@ -216,20 +164,6 @@ impl Shuai {
     pub fn think(&mut self, view: &View) -> Option<Thoughts> {
         self.observe(view);
         self.evaluate(view).map(|(_, thoughts)| thoughts)
-    }
-
-    /// Decides a move with an optional caller-supplied deadline check (`true` stops search early).
-    ///
-    /// Keeps `shuai-net` clock-free for WebAssembly while allowing live Socket.IO clients to
-    /// enforce strict per-tick deadlines inside the 500 ms server tick.
-    pub fn decide_with_deadline(
-        &mut self,
-        view: &View,
-        should_stop: &dyn Fn() -> bool,
-    ) -> Option<Attack> {
-        let attack = self.choose(view, should_stop);
-        self.moved(attack);
-        attack
     }
 
     fn evaluator(&self) -> &dyn Evaluator {
@@ -242,7 +176,7 @@ impl Shuai {
         let observer = self.observer.as_ref()?;
         let frame = observer.frame();
         let (token_rows, token_cols) = frame.token_grid();
-        let views = self.search_config.views.max(1);
+        let views = self.views.max(1);
         if views > 1 && frame.is_fast_board() {
             return self.evaluate_multiview(view, observer, views);
         }
@@ -338,8 +272,7 @@ impl Shuai {
             }
         }
 
-        // Write averaged beliefs back into a canonical output buffer so `search::choose`
-        // consumes the multi-view consensus transparently.
+        // The answer in canonical coordinates lets callers read the average like any other.
         let mut merged_outputs = batch_outputs[..board_out].to_vec();
         let mut token_army_sum = vec![0.0_f32; canonical.tokens()];
         let mut token_army_cnt = vec![0_u32; canonical.tokens()];
@@ -399,28 +332,8 @@ impl Shuai {
         }
     }
 
-    fn imagine(&mut self, view: &View, should_stop: &dyn Fn() -> bool) -> Option<Attack> {
-        let observer = self.observer.as_ref()?;
-        let frame = observer.frame();
-        if !frame.is_fast_board() {
-            return self.evaluate(view)?.1.moves.first()?.0;
-        }
-        let actions: Vec<usize> = observer.actions().chain([PASS]).collect();
-        let found = search_views(
-            &self.network,
-            observer,
-            &actions,
-            view.turn,
-            self.latent_config,
-            should_stop,
-        );
-        let attack = frame.attack(found.actions.first()?.action);
-        self.findings = Some(found);
-        attack
-    }
-
-    fn choose(&mut self, view: &View, should_stop: &dyn Fn() -> bool) -> Option<Attack> {
-        self.findings = None;
+    fn choose(&mut self, view: &View) -> Option<Attack> {
+        self.thoughts = None;
         self.observe(view);
         let observer = self.observer.as_ref()?;
         if self.mode.plans_opening() {
@@ -446,45 +359,22 @@ impl Shuai {
                 }
             }
         }
-        if self.mode == Mode::Latent {
-            return self.imagine(view, should_stop);
-        }
-        let (outputs, thoughts) = self.evaluate(view)?;
-        if matches!(self.mode, Mode::Search | Mode::Hybrid) {
-            return crate::search::choose(
-                view,
-                observer,
-                &self.network,
-                self.evaluator(),
-                &outputs,
-                &thoughts,
-                self.search_config,
-                should_stop,
-            );
-        }
-        if self.mode == Mode::Standard {
+        let (_, thoughts) = self.evaluate(view)?;
+        let attack = if self.mode == Mode::Standard {
             self.strategy.choose(view, observer, &thoughts)
         } else {
             thoughts.moves.first()?.0
-        }
+        };
+        self.thoughts = Some(thoughts);
+        attack
     }
 }
 
 impl Bot for Shuai {
     fn decide(&mut self, view: &View) -> Option<Attack> {
-        self.decide_with_deadline(view, &|| false)
-    }
-
-    fn replay(&mut self, view: &View, played: Option<Attack>) {
-        if !self.mode.plans_opening() {
-            self.watch(view, played);
-            return;
-        }
-        if self.choose(view, &|| false) != played {
-            self.opening = None;
-            self.strategy.reset();
-        }
-        self.moved(played);
+        let attack = self.choose(view);
+        self.moved(attack);
+        attack
     }
 
     fn watch(&mut self, view: &View, played: Option<Attack>) {
@@ -523,41 +413,7 @@ fn softmax(mut logits: Vec<f32>) -> Vec<f32> {
 mod tests {
     use super::*;
     use crate::Shape;
-    use shuai_sim::prelude::{Game, Grid, Sandbox, Setup, random_map};
-
-    #[test]
-    fn branching_preserves_opening_and_later_moves() {
-        let shape = Shape {
-            width: 16,
-            layers: 1,
-            heads: 2,
-            hidden: 32,
-            dynamics: 0,
-        };
-        let network = Network::random(shape, &mut fastrand::Rng::with_seed(0));
-        let mut roster = Roster::default();
-        Shuai::join(&mut roster, Arc::new(network));
-        let mut lab = Sandbox::new(
-            "branch".into(),
-            random_map(&[1, 2], 7),
-            vec!["Shuai".into(), "Idle".into()],
-            vec![Some("shuai".into()), None],
-            Arc::new(roster),
-        )
-        .unwrap();
-        for _ in 0..80 {
-            lab.tick();
-        }
-        let original = lab.record();
-        for turn in [10, 65] {
-            lab.seek(turn);
-            lab.branch();
-            for _ in turn..80 {
-                lab.tick();
-            }
-            assert_eq!(lab.record().moves, original.moves, "branch at {turn}");
-        }
-    }
+    use shuai_sim::prelude::{Game, Grid, Setup, random_map};
 
     #[test]
     fn planned_play_follows_the_opening_before_the_network() {
@@ -587,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn search_and_raw_play_32x32_and_50x50_maps() {
+    fn standard_and_raw_play_32x32_and_50x50_maps() {
         let shape = Shape {
             width: 32,
             layers: 1,
@@ -614,11 +470,7 @@ mod tests {
             for _ in 0..10 {
                 game.tick();
             }
-            let mut bot = Shuai::search(Arc::clone(&network)).with_search_config(SearchConfig {
-                simulations: 8,
-                batch_size: 4,
-                ..SearchConfig::default()
-            });
+            let mut bot = Shuai::new(Arc::clone(&network));
             let mut raw = Shuai::raw(Arc::clone(&network));
             let view0 = game.view(0, false);
             let view1 = game.view(1, false);
@@ -650,10 +502,7 @@ mod tests {
             game.tick();
         }
         let view = game.view(0, false);
-        let mut bot4 = Shuai::raw(Arc::clone(&network)).with_search_config(SearchConfig {
-            views: 4,
-            ..SearchConfig::default()
-        });
+        let mut bot4 = Shuai::raw(Arc::clone(&network)).with_views(4);
         let thoughts = bot4.think(&view).expect("multiview thoughts");
         assert!((0.0..=1.0).contains(&thoughts.win));
         let move_sum: f32 = thoughts.moves.iter().map(|&(_, p)| p).sum();

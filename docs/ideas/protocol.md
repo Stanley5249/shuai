@@ -14,7 +14,7 @@ Compare one loop with separate synchronization, deadline and search tasks. Injec
 
 ## How far ahead should we queue?
 
-**Answered for openings.** [One move ahead](../decisions.md#send-one-move-ahead) covers a delayed update with limited exposure. Track both the acknowledged index and resulting ownership. A consumed index can include discarded orders. Retrying a cancelled send can duplicate an order.
+**Answered for openings.** An earlier bot that only played the opening queued one move ahead. In the simulator, an update 0.4 seconds late made 61% of openings miss a turn without that, and 4% with it. `play_whole_match` sends one move at a time, because a queued move cannot react to an enemy. The code and its contract are in revision `1f3af9a`, under `crates/shuai/src/opening`. Track both the acknowledged index and resulting ownership. A consumed index can include discarded orders. Retrying a cancelled send can duplicate an order.
 
 The longer-queue proposal would encode the intended sequence as an action, predict which invalid orders the server will skip and keep the remaining path when a skip was expected. Clear stale orders when a revealed interception makes the path unsafe. Test this only if recorded delays exceed one-move protection. Measure idle ticks against moves executed after a plan became unsafe. Verify [queue behavior](../protocol/attack-queue.md) before assuming a clear or undo took effect.
 

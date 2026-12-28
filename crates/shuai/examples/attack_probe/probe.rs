@@ -17,11 +17,10 @@ use url::Url;
 use crate::{ENDPOINT, WAIT};
 
 pub(crate) async fn account_user_id(account: usize) -> Result<String> {
-    crate::accounts::registered_user_ids()
-        .await?
-        .into_iter()
+    let store = shuai_store::Store::open().await?;
+    (store.user_ids().await?.into_iter())
         .nth(account)
-        .ok_or_else(|| miette!("accounts.db needs {} registered accounts", account + 1))
+        .ok_or_else(|| miette!("this needs {} registered accounts", account + 1))
 }
 
 /// One connection's receiver, sender, reconstructed state, and trace.
@@ -238,7 +237,7 @@ impl Probe {
         let width = map.view().armies.width();
         let height = map.view().armies.height();
         let passable = |tile: usize| {
-            !self.state.cities().contains(&i64::try_from(tile).unwrap())
+            !(self.state.cities().iter()).any(|&city| usize::try_from(city) == Ok(tile))
                 && matches!(
                     map.terrain(tile / width, tile % width),
                     Some(Terrain::Empty | Terrain::Fog)

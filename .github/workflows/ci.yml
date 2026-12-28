@@ -17,8 +17,6 @@ concurrency:
 # Cargo.lock fails instead of updating. setup-rust-toolchain reads
 # rust-toolchain.toml, caches with rust-cache, and sets
 # CARGO_BUILD_WARNINGS=deny, which fails Clippy and rustdoc on warnings.
-env:
-  CPSAT_CACHE_DIR: ${{ github.workspace }}/.cpsat-cache
 
 jobs:
   format:
@@ -33,12 +31,26 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just
+          tool: just,lychee
       - run: cargo fmt --all --check
       - if: ${{ !cancelled() }}
         run: bunx oxfmt@latest --check
       - if: ${{ !cancelled() }}
         run: just --fmt --check
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      - if: ${{ !cancelled() }}
+        run: just _fmt-python --check
+      - if: ${{ !cancelled() }}
+        run: just _ruff
+      - if: ${{ !cancelled() }}
+        run: just _tombi
+      # Without any runs, this still checks that the views load.
+      - if: ${{ !cancelled() }}
+        run: uv run --quiet scripts/sql.py
+      - if: ${{ !cancelled() }}
+        run: git ls-files '*.md' | xargs lychee --offline --include-fragments --no-progress
 
   lint:
     timeout-minutes: 20
@@ -46,13 +58,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - uses: actions/cache@v6
-        with:
-          path: .cpsat-cache
-          key: ortools-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo clippy --locked --workspace --all-targets
       - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p shuai --all-targets --no-default-features
+      - if: ${{ !cancelled() }}
         run: cargo doc --locked --no-deps --workspace
+      - if: ${{ !cancelled() }}
+        uses: EmbarkStudios/cargo-deny-action@v2
 
   test:
     timeout-minutes: 30
@@ -64,16 +76,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - uses: actions/cache@v6
-        with:
-          path: .cpsat-cache
-          key: ortools-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --locked --workspace --all-targets
+      # The training card has drivers only for Linux.
+      - run: cargo nextest run --locked --workspace --all-targets ${{ runner.os == 'Windows' && '--exclude shuai-train' || '' }}
       - if: ${{ !cancelled() }}
-        run: cargo test --locked --workspace --doc
+        run: cargo test --locked --workspace --doc ${{ runner.os == 'Windows' && '--exclude shuai-train' || '' }}
 
   # See docs/architecture.md for the opening planner proof.
   prove:
@@ -84,34 +93,29 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - uses: prefix-dev/setup-pixi@v0.11.4
         with:
-          manifest-path: spec/pixi.toml
+          environments: verus
           locked: true
-      - run: pixi run --locked --manifest-path spec/pixi.toml verus
+      - run: pixi run --locked verus
 
   web:
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
         working-directory: web
-      - run: cargo build --locked --release --target wasm32-unknown-unknown -p shuai-sim-wasm
       - run: bun run eslint . --max-warnings 0
         working-directory: web
       - if: ${{ !cancelled() }}
         run: bun run stylelint "src/**/*.{css,svelte}" --max-warnings 0
         working-directory: web
       - if: ${{ !cancelled() }}
-        run: bun run svelte-check --tsconfig tsconfig.app.json --fail-on-warnings
-        working-directory: web
-      - if: ${{ !cancelled() }}
-        run: bun run tsc -p tsconfig.server.json
-        working-directory: web
-      - if: ${{ !cancelled() }}
-        run: bun run vite build
+        run: bun run svelte-check --fail-on-warnings
         working-directory: web
       - if: ${{ !cancelled() }}
         run: bun test
+        working-directory: web
+      - if: ${{ !cancelled() }}
+        run: bunx playwright install --with-deps chromium && bun tests/layout.ts
         working-directory: web

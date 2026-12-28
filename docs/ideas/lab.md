@@ -1,20 +1,20 @@
-# Investigating a game in the Lab
+# Investigating a game on the page
 
-[Research index](README.md) | [Lab UI](../ui.md) | [Browser architecture](../architecture.md#lab)
+[Research index](README.md) | [UI guide](../ui.md) | [Server and page](../architecture.md#server-and-page)
 
-A useful session starts with a question like "Why did it abandon this city?" A reader should be able to open the position, see only what the player knew, try a different move and replay both outcomes.
+A useful session starts with a question like "Why did it abandon this city?" A reader should be able to open the position, see only what the player knew and compare it with what happened. Trying a different move from there needs a new design, because the page [became a client](../decisions.md#make-every-player-a-client).
 
 ## What should be familiar?
 
-**Answered.** Keep the map central, show the turn and active role at top left and distinguish Play from Replay. Group time controls at the bottom of Replay. Space deselects in Play and toggles playback in Replay. Preserve the current mode when a dialog closes. Display a second half-turn consistently so a screenshot can be matched to the recorded tick.
+**Answered.** The menus, controls, leaderboard and keys follow generals.io, and Play and Replay are different screens. Space deselects in Play and toggles playback in Replay. A dot after the turn marks its second half, so a screenshot can be matched to the recorded tick.
 
-Use the existing visual language for new controls. Keep player colors, readable eliminated seats and the same keyboard and mouse behavior across views. The [design choices](../decisions.md#style-the-lab-without-a-component-library) favor shared styles and native controls. A separate dashboard, extra end screen and phone layout need a concrete use case before they return.
+Use the [existing parts](../ui.md#parts) for new controls. The [design choices](../decisions.md#style-the-page-without-a-component-library) favor shared styles and native controls. A new control needs a concrete use case.
 
 ## Can another player reproduce a bad move?
 
-**Open.** A shared position needs the map or seed, rules, seats, starting turn, checkpoint identity and relevant history. A link that names only Shuai silently changes meaning when the default weights change. Let a reader play against a particular checkpoint while keeping internal policy variants out of the ordinary player menu.
+**Open.** A shared position needs the map or seed, rules, seats, starting turn, checkpoint identity and relevant history. `shuai play <weights> --seed <seed>` starts the same map against a particular checkpoint, but only from its first turn.
 
-Test opening a text map, starting a seeded match, switching sides, surrendering and branching from the same saved tick. Keep player identity separate from the controller that takes over on resume. Use local Socket.IO adapters for external bots that cannot run in the browser. Check a forwarded session as well as a local one.
+A server could start a game from a turn of a replay. It would first show each bot every view up to that turn. Keep player identity separate from the controller that takes over.
 
 ## Can a replay reconstruct the bot's memory?
 
@@ -24,6 +24,6 @@ Compare a compact game replay with a decision log that includes passes, submitte
 
 ## Can the board explain a decision without revealing the answer?
 
-**Open.** Start with the existing general heatmap, move arrows and win estimate in [Show Thoughts](../ui.md#what-the-lab-adds). Add a comparison only if it answers a question. For a loop, show the last choices and target. For a search override, show the preferred move, the searched move and their estimated values. For fog, distinguish known terrain, remembered sightings and estimates.
+**Open.** Start with the existing general heatmap, move arrows and win estimate in [Show Bot Thoughts](../ui.md#what-the-page-adds). Add a comparison only if it answers a question. For a loop, show the last choices and target. For a search override, show the preferred move, the searched move and their estimated values. For fog, distinguish known terrain, remembered sightings and estimates.
 
-Keep ground truth in a separate replay view. Check that toggling it never changes the player's decision. Test fast playback, scrubbing, large maps and resizing. Measure long frames around inference, view updates and drawing before moving work off the UI thread. Retain the local WebAssembly simulator unless a measured pause justifies another boundary.
+Keep ground truth in a separate replay view. Check that toggling it never changes the player's decision. Test fast playback, scrubbing, large maps and resizing. Measure long frames around inference, view updates and drawing.

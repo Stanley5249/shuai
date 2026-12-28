@@ -5,13 +5,7 @@ edition.workspace = true
 description = "Trains the Shuai network from replays and from its own games"
 repository.workspace = true
 license.workspace = true
-publish = false
-
-# Explicit, so that Clippy's --all-targets and nextest also check this example's tests.
-[[example]]
-name = "replay_audit"
-path = "examples/replay_audit.rs"
-test = true
+publish.workspace = true
 
 [dependencies]
 fastrand.workspace = true
@@ -25,6 +19,7 @@ safetensors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shuai-net.workspace = true
+shuai-search.workspace = true
 shuai-sim.workspace = true
 tempfile.workspace = true
 tracing.workspace = true

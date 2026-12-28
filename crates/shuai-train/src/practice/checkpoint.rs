@@ -10,11 +10,12 @@ use fastrand::Rng;
 use safetensors::tensor::{Dtype, SafeTensors, TensorView, serialize_to_file};
 use serde::{Deserialize, Serialize};
 use shuai_net::Shape;
+use shuai_search::tick_with_moves;
 use shuai_sim::prelude::Attack;
 
 use super::{
     Budget, Device, Episode, EpisodeReader, HyperParams, PolicyTarget, Table, Tier, build_game,
-    replay_to, tick_with_moves,
+    replay_to,
 };
 
 type Moves = [Vec<Option<Attack>>; 2];
@@ -313,7 +314,7 @@ mod tests {
     use super::*;
     use crate::bf16::Bf16;
     use crate::device::BOARD_INPUTS;
-    use crate::seat::Seat;
+    use crate::seat::{Labels, Seat};
 
     const TEST_SHAPE: Shape = Shape {
         width: 256,

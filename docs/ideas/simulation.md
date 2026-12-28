@@ -2,7 +2,7 @@
 
 [Research index](README.md) | [Rules](../game.md) | [Evaluation](../evaluation.md)
 
-Use the same Rust rules for training, the browser Lab and the local match server. Separate what a player observed, what it ordered and what the server executed. Those records answer different questions.
+Use the same Rust rules for training, the arena and the local server. Separate what a player observed, what it ordered and what the server executed. Those records answer different questions.
 
 ## How do we catch the first wrong tick?
 

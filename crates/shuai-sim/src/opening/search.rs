@@ -57,7 +57,7 @@ struct Open {
     tile: usize,
     /// The best trees at this tile and those before it.
     trees: Vec<Row>,
-    before: Option<Rc<Open>>,
+    before: Option<Rc<Self>>,
 }
 
 /// Finished waves that a plan already started with. What comes before them does not
