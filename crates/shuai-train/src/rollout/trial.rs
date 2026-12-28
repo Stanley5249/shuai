@@ -165,7 +165,7 @@ pub fn run(
         "{}",
         json!({"selectors": selectors, "limits": limits, "seed": seed, "games": games})
     )?;
-    let mut samples = collect(&mut card, seed, games, limits)?.into_iter();
+    let mut samples = collect(&mut card, network.schema(), seed, games, limits)?.into_iter();
     loop {
         let mut group: Vec<Sample> = samples.by_ref().take(16).collect();
         if group.is_empty() {

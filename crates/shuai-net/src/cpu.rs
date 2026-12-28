@@ -21,6 +21,7 @@ use kernel::{
 };
 pub use pool::ForkPool;
 
+use crate::network::shift5_2d_into;
 use crate::{Evaluator, INPUTS, Network, OUTPUTS, PATCH, SIDE, Shape, TOKENS};
 
 #[derive(Debug)]
@@ -52,6 +53,7 @@ struct ForwardScratch {
     mixed: Vec<f32>,
     attended: Vec<f32>,
     wide: Vec<f32>,
+    shifted: Vec<f32>,
 }
 
 thread_local! {
@@ -74,11 +76,14 @@ impl CpuEvaluator {
 
         let (_, emb_r, emb_c) = &matrices[0];
         let embed = PackedMatrix::pack(next_slice(*emb_r, *emb_c), *emb_r, *emb_c);
-        let (_, pl_r, pl_c) = &matrices[1];
-        let place = next_slice(*pl_r, *pl_c).to_vec();
+        let (place, mut mat_idx) = if shape.spatial {
+            (Vec::new(), 1)
+        } else {
+            let (_, pl_r, pl_c) = &matrices[1];
+            (next_slice(*pl_r, *pl_c).to_vec(), 2)
+        };
 
         let mut layers = Vec::with_capacity(shape.layers);
-        let mut mat_idx = 2;
         for _ in 0..shape.layers {
             let (_, r0, c0) = &matrices[mat_idx];
             let attend = PackedMatrix::pack(next_slice(*r0, *c0), *r0, *c0);
@@ -203,6 +208,9 @@ impl CpuEvaluator {
             ensure_len(&mut s.mixed, total_rows * 3 * width);
             ensure_len(&mut s.attended, total_rows * width);
             ensure_len(&mut s.wide, total_rows * hidden);
+            if self.shape.spatial {
+                ensure_len(&mut s.shifted, total_rows * hidden);
+            }
 
             let run_gemm =
                 |left: &[f32], right: &PackedMatrix, out: &mut [f32], epilogue: Epilogue| {
@@ -324,9 +332,11 @@ impl CpuEvaluator {
                 &mut s.x[..total_rows * width],
                 Epilogue::Overwrite,
             );
-            // SAFETY: dimensions match `count * place.len()`.
-            unsafe {
-                add_place_avx2(&mut s.x[..total_rows * width], &self.place, count);
+            if !self.shape.spatial {
+                // SAFETY: dimensions match `count * place.len()`.
+                unsafe {
+                    add_place_avx2(&mut s.x[..total_rows * width], &self.place, count);
+                }
             }
 
             for layer in &self.layers {
@@ -360,8 +370,21 @@ impl CpuEvaluator {
                     &mut s.wide[..total_rows * hidden],
                     Epilogue::Relu,
                 );
+                let narrow_in = if self.shape.spatial {
+                    shift5_2d_into(
+                        &s.wide[..total_rows * hidden],
+                        &mut s.shifted[..total_rows * hidden],
+                        count,
+                        SIDE / PATCH,
+                        SIDE / PATCH,
+                        hidden,
+                    );
+                    &s.shifted[..total_rows * hidden]
+                } else {
+                    &s.wide[..total_rows * hidden]
+                };
                 run_gemm(
-                    &s.wide[..total_rows * hidden],
+                    narrow_in,
                     &layer.narrow,
                     &mut s.x[..total_rows * width],
                     Epilogue::AddInPlace,
@@ -421,6 +444,16 @@ mod tests {
                 heads: 2,
                 hidden: 192,
                 dynamics: 0,
+                spatial: false,
+            },
+            // GeoViT spatial shift AVX2 path
+            Shape {
+                width: 64,
+                layers: 2,
+                heads: 2,
+                hidden: 192,
+                dynamics: 0,
+                spatial: true,
             },
             // depth == 16 general AVX2 path
             Shape {
@@ -429,6 +462,7 @@ mod tests {
                 heads: 3,
                 hidden: 96,
                 dynamics: 0,
+                spatial: false,
             },
             // non-multiple-of-16 fallback path
             Shape {
@@ -437,6 +471,7 @@ mod tests {
                 heads: 3,
                 hidden: 48,
                 dynamics: 0,
+                spatial: false,
             },
         ];
 

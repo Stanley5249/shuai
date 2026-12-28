@@ -45,6 +45,7 @@ impl Match {
 pub fn play_all(
     device: &mut Device,
     sides: [&[f32]; 2],
+    schemas: [shuai_net::ObservationSchema; 2],
     seed: u64,
 ) -> Result<Tally, Box<dyn Error>> {
     let mut matches: Vec<Match> = (0..BOARDS)
@@ -53,7 +54,10 @@ pub fn play_all(
             let game = Game::new(&setup).expect("generated maps are valid");
             let players = [number % 2, 1 - number % 2];
             let mut rng = Rng::with_seed(number as u64);
-            let seats = players.map(|player| Seat::new(&game, player, &mut rng));
+            let seats = [
+                Seat::new(&game, players[0], &mut rng).with_schema(schemas[0]),
+                Seat::new(&game, players[1], &mut rng).with_schema(schemas[1]),
+            ];
             Match {
                 game,
                 players,
@@ -112,7 +116,12 @@ pub fn compare(python: &str, first: &str, second: &str) -> Result<(), Box<dyn Er
         return Err("the networks have different shapes".into());
     }
     let mut device = Device::start(python, network.shape(), network.weights())?;
-    let tally = play_all(&mut device, [network.weights(), other.weights()], 1_000_000)?;
+    let tally = play_all(
+        &mut device,
+        [network.weights(), other.weights()],
+        [network.schema(), other.schema()],
+        1_000_000,
+    )?;
     println!(
         "{first} {} - {} {second}, {} open",
         tally.won, tally.lost, tally.open

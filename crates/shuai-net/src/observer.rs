@@ -14,6 +14,43 @@ const LAGS: [usize; 5] = [1, 2, 5, 10, 25];
 const MAX_LAG: usize = 25;
 const FAR: u16 = u16::MAX;
 
+/// Semantic version of encoded board observations.
+///
+/// Checkpoints record this tag in safetensors metadata (`"obs"`) so legacy weights cannot
+/// silently run under incompatible input features.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ObservationSchema {
+    /// Legacy `v2` checkpoints (`V4800`, `V2000`, `r1400`): `globals[5]` holds `ln(1 + turn) / 8`.
+    LegacyTurnLog,
+    /// Current `v3` checkpoints: `globals[5]` holds equal-rank tie priority (`1.0` or `0.0`).
+    #[default]
+    SeatTiePriority,
+}
+
+impl ObservationSchema {
+    /// Returns the safetensors metadata string for this observation schema.
+    #[must_use]
+    pub const fn as_metadata_str(self) -> &'static str {
+        match self {
+            Self::LegacyTurnLog => "v2",
+            Self::SeatTiePriority => "v3",
+        }
+    }
+
+    /// Parses the safetensors `"obs"` metadata field.
+    ///
+    /// Absent `"obs"` metadata maps to [`Self::LegacyTurnLog`] so pre-versioned checkpoints
+    /// retain their original `globals[5]` semantics. Unknown values return `None`.
+    #[must_use]
+    pub fn from_metadata(value: Option<&str>) -> Option<Self> {
+        match value {
+            None | Some("v2") => Some(Self::LegacyTurnLog),
+            Some("v3") => Some(Self::SeatTiePriority),
+            Some(_) => None,
+        }
+    }
+}
+
 /// One player's game for two, as far as that player can know it.
 ///
 /// It only reads the player's own [`View`]s and moves. Hidden enemy state is never read;
@@ -22,6 +59,8 @@ const FAR: u16 = u16::MAX;
 #[derive(Debug, Clone)]
 pub struct Observer {
     frame: Frame,
+    schema: ObservationSchema,
+    min_general_distance: Option<usize>,
     player: usize,
     turn: u32,
     /// The last known terrain. Tiles never seen stay `Fog` or `FogObstacle`.
@@ -63,6 +102,8 @@ impl Observer {
         let size = view.grid.size();
         let mut observer = Self {
             frame,
+            schema: ObservationSchema::default(),
+            min_general_distance: None,
             player: view.player,
             turn: view.turn,
             terrain: vec![Terrain::Fog; size],
@@ -86,10 +127,43 @@ impl Observer {
         Some(observer)
     }
 
+    /// Sets which [`ObservationSchema`] this observer encodes into `globals[5]`.
+    #[must_use]
+    pub const fn with_schema(mut self, schema: ObservationSchema) -> Self {
+        self.schema = schema;
+        self
+    }
+
+    /// Returns the [`ObservationSchema`] used by this observer.
+    #[must_use]
+    pub const fn schema(&self) -> ObservationSchema {
+        self.schema
+    }
+
+    /// Overrides the minimum general Manhattan distance assumed in fog masks.
+    ///
+    /// Use `Some(1)` on custom or curriculum boards where generals can spawn closer than `9`
+    /// tiles apart on `15x15+` grids.
+    #[must_use]
+    pub const fn with_min_general_distance(mut self, distance: Option<usize>) -> Self {
+        self.min_general_distance = distance;
+        self
+    }
+
+    /// Returns whether this seat wins equal-rank tie-breaks on the current tick.
+    #[must_use]
+    pub const fn has_tie_priority(&self) -> bool {
+        self.turn.is_multiple_of(2) == (self.player == 0)
+    }
+
     /// Takes in the view of a later turn.
     #[expect(clippy::cast_precision_loss, reason = "city counts are small")]
     pub fn update(&mut self, view: &View) {
+        if view.turn < self.turn {
+            return;
+        }
         let prev_turn = self.turn;
+        let is_initial = self.my_scores.is_empty();
         let count = |every: u32| (view.turn / every - self.turn / every).cast_signed();
         let (recruited, farmed) = (count(2), count(50));
         self.turn = view.turn;
@@ -143,33 +217,35 @@ impl Observer {
         }
 
         let prev_enemy = self.enemy_scores.front().copied();
-        for score in &view.scores {
-            if score.player == self.player {
-                self.my_scores.truncate(MAX_LAG);
-                self.my_scores.push_front((score.army, score.land));
-            } else {
-                self.enemy_scores.truncate(MAX_LAG);
-                self.enemy_scores.push_front((score.army, score.land));
-                // On a clean 1-tick even turn without farm or land drop, opponent army grows by
-                // `1 + opponent_cities` unless combat occurred. Use asymmetric smoothing so combat
-                // dips on even turns do not systematically bias the estimate downward.
-                if view.turn == prev_turn + 1
-                    && view.turn > 0
-                    && view.turn.is_multiple_of(2)
-                    && !view.turn.is_multiple_of(50)
-                    && let Some((prev_army, prev_land)) = prev_enemy
-                {
-                    let delta = score.army - prev_army;
-                    let land_delta = i64::from(score.land) - i64::from(prev_land);
-                    if (0..=1).contains(&land_delta) && (1..=32).contains(&delta) {
-                        let observed = (delta - 1) as f32;
-                        let alpha = if observed >= self.inferred_enemy_cities {
-                            0.50
-                        } else {
-                            0.12
-                        };
-                        self.inferred_enemy_cities =
-                            (1.0 - alpha) * self.inferred_enemy_cities + alpha * observed;
+        if is_initial || view.turn > prev_turn {
+            for score in &view.scores {
+                if score.player == self.player {
+                    self.my_scores.truncate(MAX_LAG);
+                    self.my_scores.push_front((score.army, score.land));
+                } else {
+                    self.enemy_scores.truncate(MAX_LAG);
+                    self.enemy_scores.push_front((score.army, score.land));
+                    // On a clean 1-tick even turn without farm or land drop, opponent army grows by
+                    // `1 + opponent_cities` unless combat occurred. Use asymmetric smoothing so combat
+                    // dips on even turns do not systematically bias the estimate downward.
+                    if view.turn == prev_turn + 1
+                        && view.turn > 0
+                        && view.turn.is_multiple_of(2)
+                        && !view.turn.is_multiple_of(50)
+                        && let Some((prev_army, prev_land)) = prev_enemy
+                    {
+                        let delta = score.army - prev_army;
+                        let land_delta = i64::from(score.land) - i64::from(prev_land);
+                        if (0..=1).contains(&land_delta) && (1..=32).contains(&delta) {
+                            let observed = (delta - 1) as f32;
+                            let alpha = if observed >= self.inferred_enemy_cities {
+                                0.50
+                            } else {
+                                0.12
+                            };
+                            self.inferred_enemy_cities =
+                                (1.0 - alpha) * self.inferred_enemy_cities + alpha * observed;
+                        }
                     }
                 }
             }
@@ -270,7 +346,7 @@ impl Observer {
             for next in self.frame.grid().neighbors(tile) {
                 let is_blocked =
                     matches!(self.terrain[next], Terrain::Mountain | Terrain::FogObstacle)
-                        || self.is_city[next];
+                        || (self.is_city[next] && self.terrain[next] == Terrain::Empty);
                 if !is_blocked && !is_joined[next] {
                     is_joined[next] = true;
                     open.push(next);
@@ -326,7 +402,9 @@ impl Observer {
     pub(crate) fn opponent(&self, game: &Game) -> Self {
         let player = usize::from(self.enemy());
         let mut opponent = Self::new(&game.view(player, false), self.frame.clone())
-            .expect("the opponent has a general");
+            .expect("the opponent has a general")
+            .with_schema(self.schema)
+            .with_min_general_distance(self.min_general_distance);
         let truth = game.view(player, true);
         for (tile, _) in self
             .is_exposed
@@ -389,6 +467,18 @@ impl Observer {
         self.terrain[tile] == Terrain::Player(u8::from(self.player == 0))
     }
 
+    fn effective_min_general_distance(&self) -> usize {
+        if let Some(dist) = self.min_general_distance {
+            return dist;
+        }
+        let grid = self.frame.grid();
+        if grid.width.min(grid.height) >= 15 {
+            HOME_DISTANCE
+        } else {
+            1
+        }
+    }
+
     /// Returns whether the opponent's general may be on a tile.
     #[must_use]
     pub fn may_hide_general(&self, tile: usize) -> bool {
@@ -396,12 +486,7 @@ impl Observer {
             return home == tile;
         }
         let grid = self.frame.grid();
-        // Full-size 1v1 maps separate generals by >= 9; smaller boards can spawn closer.
-        let min_dist = if grid.width.min(grid.height) >= 15 {
-            HOME_DISTANCE
-        } else {
-            1
-        };
+        let min_dist = self.effective_min_general_distance();
         !self.is_seen[tile]
             && self.terrain[tile] == Terrain::Fog
             && grid.distance(tile, self.home) >= min_dist
@@ -515,12 +600,7 @@ impl Observer {
 
         assert_eq!(frame.grid(), self.frame.grid());
         let size = self.armies.len();
-        let grid = frame.grid();
-        let min_gen_dist = if grid.width.min(grid.height) >= 15 {
-            HOME_DISTANCE
-        } else {
-            1
-        };
+        let min_gen_dist = self.effective_min_general_distance();
         let my_total_army = self
             .my_scores
             .front()
@@ -940,7 +1020,10 @@ impl Observer {
             (self.turn % 2) as f32,
             (TAU * phase).sin(),
             (TAU * phase).cos(),
-            logarithm(self.turn as f32) / 8.0,
+            match self.schema {
+                ObservationSchema::LegacyTurnLog => logarithm(self.turn as f32) / 8.0,
+                ObservationSchema::SeatTiePriority => f32::from(u8::from(self.has_tie_priority())),
+            },
             logarithm(my_army) / 10.0,
             logarithm(enemy_army) / 10.0,
             my_army / (my_army + 2000.0),
@@ -1306,6 +1389,125 @@ mod tests {
         assert!(
             cell[right] < 0.0,
             "movable tile facing stronger enemy must keep -1.0 threat signal"
+        );
+    }
+
+    #[test]
+    fn observation_schema_controls_globals_5_and_propagates_to_opponent() {
+        let setup = random_map(&[1, 2], 7);
+        let mut game = Game::new(&setup).unwrap();
+        let frame = Frame::new(setup.grid).unwrap();
+        let mut v2 = Observer::new(&game.view(0, false), frame.clone())
+            .unwrap()
+            .with_schema(ObservationSchema::LegacyTurnLog);
+        let mut v3 = Observer::new(&game.view(0, false), frame.clone())
+            .unwrap()
+            .with_schema(ObservationSchema::SeatTiePriority);
+        let mut v3_seat1 = Observer::new(&game.view(1, false), frame)
+            .unwrap()
+            .with_schema(ObservationSchema::SeatTiePriority);
+
+        for turn in 0_u16..=4 {
+            if turn > 0 {
+                game.tick();
+                v2.update(&game.view(0, false));
+                v3.update(&game.view(0, false));
+                v3_seat1.update(&game.view(1, false));
+            }
+            let (mut in_v2, mut in_v3, mut in_v3_1) = (
+                vec![0.0; TOKENS * INPUTS],
+                vec![0.0; TOKENS * INPUTS],
+                vec![0.0; TOKENS * INPUTS],
+            );
+            v2.encode(&mut in_v2);
+            v3.encode(&mut in_v3);
+            v3_seat1.encode(&mut in_v3_1);
+
+            let g5_v2 = in_v2[CELLS * CHANNELS + 5];
+            let g5_v3 = in_v3[CELLS * CHANNELS + 5];
+            let g5_v3_1 = in_v3_1[CELLS * CHANNELS + 5];
+            let expected_turn_log = f32::from(turn).ln_1p() / 8.0;
+            assert!((g5_v2 - expected_turn_log).abs() < 1e-6);
+            assert_eq!(g5_v3, if turn % 2 == 0 { 1.0 } else { 0.0 });
+            assert_eq!(g5_v3_1, if turn % 2 == 1 { 1.0 } else { 0.0 });
+        }
+
+        let opp = v2.with_min_general_distance(Some(2)).opponent(&game);
+        assert_eq!(opp.schema(), ObservationSchema::LegacyTurnLog);
+        assert_eq!(opp.min_general_distance, Some(2));
+    }
+
+    #[test]
+    fn duplicate_same_turn_update_does_not_corrupt_history() {
+        let setup = random_map(&[1, 2], 11);
+        let mut game = Game::new(&setup).unwrap();
+        let frame = Frame::new(setup.grid).unwrap();
+        let mut clean = Observer::new(&game.view(0, false), frame.clone()).unwrap();
+        let mut dup = Observer::new(&game.view(0, false), frame).unwrap();
+        // Simulate Rollout::new calling Seat::from_view(turn 0) followed by watch(turn 0).
+        dup.update(&game.view(0, false));
+        game.tick();
+        clean.update(&game.view(0, false));
+        dup.update(&game.view(0, false));
+        let (mut a, mut b) = (vec![0.0; TOKENS * INPUTS], vec![0.0; TOKENS * INPUTS]);
+        clean.encode(&mut a);
+        dup.encode(&mut b);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn joined_land_allows_owned_city_and_blocks_neutral_city() {
+        let setup: Setup = "A 50 . . . . . . . . B".parse().unwrap();
+        let game = Game::new(&setup).unwrap();
+        let mut view = game.view(0, false);
+        let frame = Frame::new(view.grid).unwrap();
+        let neutral_obs = Observer::new(&view, frame.clone()).unwrap();
+        let neutral_joined = neutral_obs.joined_land();
+        assert!(
+            !neutral_joined[2],
+            "neutral city must block enemy land reachability"
+        );
+
+        // Now mark tile 1 as an owned enemy city.
+        view.terrain[1] = Terrain::Player(1);
+        view.armies[1] = 10;
+        let owned_obs = Observer::new(&view, frame).unwrap();
+        let owned_joined = owned_obs.joined_land();
+        assert!(
+            owned_joined[2],
+            "owned city must not block land reachability"
+        );
+    }
+
+    #[test]
+    fn min_general_distance_override_unmasks_close_curriculum_generals() {
+        let grid = Grid {
+            width: 17,
+            height: 17,
+        };
+        let setup = Setup {
+            grid,
+            generals: vec![0, 3],
+            teams: vec![1, 2],
+            mountains: vec![],
+            cities: vec![],
+            neutrals: vec![],
+            speed: 1.0,
+        };
+        let game = Game::new(&setup).unwrap();
+        let view = game.view(0, false);
+        let frame = Frame::new(view.grid).unwrap();
+        let default_obs = Observer::new(&view, frame.clone()).unwrap();
+        assert!(
+            !default_obs.may_hide_general(setup.generals[1]),
+            "default 17x17 board masks distance-3 general"
+        );
+        let close_obs = Observer::new(&view, frame)
+            .unwrap()
+            .with_min_general_distance(Some(2));
+        assert!(
+            close_obs.may_hide_general(setup.generals[1]),
+            "explicit min_general_distance=2 must keep distance-3 general eligible"
         );
     }
 }

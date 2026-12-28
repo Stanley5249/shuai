@@ -4,7 +4,7 @@ use std::collections::BinaryHeap;
 use fastrand::Rng;
 use shuai_sim::prelude::{Game, Terrain};
 
-use crate::{Answer, CELLS, Observer};
+use crate::{Answer, CELLS, Frame, Observer};
 
 /// Share of a patch's hidden army that stands on one tile, because players gather it.
 const STACKED: f32 = 0.7;
@@ -23,6 +23,8 @@ pub struct Belief<'a> {
     owned: Vec<f32>,
     /// The estimated army of the opponent around each tile.
     army: Vec<f32>,
+    /// True when `army` carries per-tile super-resolved densities rather than patch constants.
+    per_tile_army: bool,
 }
 
 #[expect(
@@ -71,6 +73,84 @@ impl<'a> Belief<'a> {
                         .exp_m1()
                 })
                 .collect(),
+            per_tile_army: false,
+        })
+    }
+
+    /// Combines multiple shifted/dihedral views into one super-resolved belief over hidden tiles.
+    ///
+    /// Averages softmax general probabilities, `enemy_land` logits, and per-tile `expm1`
+    /// enemy-army densities across `frames` and their matching `outputs`.
+    #[must_use]
+    pub fn from_multi_view(
+        observer: &'a Observer,
+        frames: &[Frame],
+        outputs: &[&[f32]],
+    ) -> Option<Self> {
+        if frames.is_empty() || frames.len() != outputs.len() {
+            return None;
+        }
+        if frames.len() == 1 && frames[0] == *observer.frame() {
+            return Self::new(observer, outputs[0]);
+        }
+        let size = observer.frame().grid().size();
+        let mut hiding: Vec<usize> = (0..size)
+            .filter(|&tile| observer.may_hide_general(tile))
+            .collect();
+        let is_joined = observer.joined_land();
+        if hiding.iter().any(|&tile| is_joined[tile]) {
+            hiding.retain(|&tile| is_joined[tile]);
+        }
+        if hiding.is_empty() {
+            return None;
+        }
+        let inv_k = 1.0 / frames.len() as f32;
+        let mut avg_home = vec![0.0_f32; hiding.len()];
+        let mut avg_owned = vec![0.0_f32; size];
+        let mut avg_army = vec![0.0_f32; size];
+        for (frame, out) in frames.iter().zip(outputs) {
+            let answer = Answer::new(out);
+            let most = hiding
+                .iter()
+                .map(|&tile| answer.general(frame.slot(tile)))
+                .fold(f32::NEG_INFINITY, f32::max);
+            let mut sum = 0.0_f32;
+            let exps: Vec<f32> = hiding
+                .iter()
+                .map(|&tile| {
+                    let e = (answer.general(frame.slot(tile)) - most).exp();
+                    sum += e;
+                    e
+                })
+                .collect();
+            let norm = sum.max(1e-12);
+            for (dst, e) in avg_home.iter_mut().zip(exps) {
+                *dst += (e / norm) * inv_k;
+            }
+            for tile in 0..size {
+                let slot = frame.slot(tile);
+                avg_owned[tile] += answer.enemy_land(slot) * inv_k;
+                let patch_army = (8.0 * answer.enemy_army_patch(slot / CELLS))
+                    .clamp(0.0, 9.0)
+                    .exp_m1();
+                avg_army[tile] += patch_army * inv_k;
+            }
+        }
+        let mut cum = 0.0_f32;
+        let homes: Vec<(usize, f32)> = hiding
+            .into_iter()
+            .zip(avg_home)
+            .map(|(tile, p)| {
+                cum += p;
+                (tile, cum)
+            })
+            .collect();
+        Some(Self {
+            observer,
+            homes,
+            owned: avg_owned,
+            army: avg_army,
+            per_tile_army: true,
         })
     }
 
@@ -228,7 +308,12 @@ impl<'a> Belief<'a> {
             .map(|(_, tiles)| {
                 let normal = (-2.0 * rng.f32().max(1e-9).ln()).sqrt()
                     * (std::f32::consts::TAU * rng.f32()).cos();
-                (self.army[tiles[0]] - tiles.len() as f32).max(0.05) * (ARMY_SPREAD * normal).exp()
+                let est = if self.per_tile_army {
+                    tiles.iter().map(|&t| self.army[t]).sum::<f32>() / tiles.len() as f32
+                } else {
+                    self.army[tiles[0]]
+                };
+                (est - tiles.len() as f32).max(0.05) * (ARMY_SPREAD * normal).exp()
             })
             .collect();
         let sum: f32 = weights.iter().sum();
@@ -238,6 +323,11 @@ impl<'a> Belief<'a> {
             let portion = extra * weight / sum;
             let main = if tiles.contains(&home) {
                 home
+            } else if self.per_tile_army {
+                *tiles
+                    .iter()
+                    .max_by(|&&a, &&b| self.army[a].total_cmp(&self.army[b]))
+                    .unwrap_or(&tiles[0])
             } else {
                 tiles[0]
             };
@@ -281,7 +371,7 @@ mod tests {
     use shuai_sim::prelude::*;
 
     use super::*;
-    use crate::{Frame, OUTPUTS, TOKENS};
+    use crate::{OUTPUTS, TOKENS};
 
     #[test]
     fn samples_agree_with_the_view_and_the_leaderboard() {
@@ -340,5 +430,41 @@ mod tests {
 
     fn guess_home(game: &Game, player: usize) -> usize {
         game.view(player, false).generals[player].unwrap()
+    }
+
+    #[test]
+    fn multi_view_belief_averages_across_viewpoints_and_matches_single_view() {
+        let setup = random_map(&[1, 2], 19);
+        let game = Game::new(&setup).unwrap();
+        let view = game.view(0, false);
+        let frame = Frame::new(view.grid).unwrap();
+        let observer = Observer::new(&view, frame).unwrap();
+        let mut rng = Rng::with_seed(19);
+        let outputs: Vec<f32> = (0..TOKENS * OUTPUTS).map(|_| rng.f32() - 0.5).collect();
+
+        let single = Belief::new(&observer, &outputs).unwrap();
+        let multi1 = Belief::from_multi_view(
+            &observer,
+            &[observer.frame().clone()],
+            &[outputs.as_slice()],
+        )
+        .unwrap();
+        let mut rng1 = Rng::with_seed(77);
+        let mut rng2 = Rng::with_seed(77);
+        let (g1, _) = single.sample(&mut rng1);
+        let (g2, _) = multi1.sample(&mut rng2);
+        assert_eq!(g1.view(0, true).terrain, g2.view(0, true).terrain);
+        assert_eq!(g1.view(0, true).armies, g2.view(0, true).armies);
+
+        let f2 = Frame::random(view.grid, &mut rng);
+        let outputs2: Vec<f32> = (0..TOKENS * OUTPUTS).map(|_| rng.f32() - 0.5).collect();
+        let multi2 = Belief::from_multi_view(
+            &observer,
+            &[observer.frame().clone(), f2],
+            &[outputs.as_slice(), outputs2.as_slice()],
+        )
+        .unwrap();
+        let (g3, _) = multi2.sample(&mut Rng::with_seed(99));
+        assert_eq!(g3.player_count(), 2);
     }
 }

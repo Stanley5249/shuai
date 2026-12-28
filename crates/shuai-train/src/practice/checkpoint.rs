@@ -9,7 +9,7 @@ use std::sync::Arc;
 use fastrand::Rng;
 use safetensors::tensor::{Dtype, SafeTensors, TensorView, serialize_to_file};
 use serde::{Deserialize, Serialize};
-use shuai_net::Shape;
+use shuai_net::{ObservationSchema, Shape};
 use shuai_search::tick_with_moves;
 use shuai_sim::prelude::Attack;
 
@@ -66,6 +66,12 @@ pub(super) struct Schedule {
 pub(super) struct State {
     pub schedule: Schedule,
     shape: [usize; 4],
+    #[serde(default)]
+    dynamics: usize,
+    #[serde(default)]
+    spatial: bool,
+    #[serde(default = "default_obs_schema")]
+    obs: String,
     sp_candidates: usize,
     #[serde(default)]
     hyperparams: HyperParams,
@@ -75,13 +81,24 @@ pub(super) struct State {
     readers: Vec<Reader>,
 }
 
+fn default_obs_schema() -> String {
+    ObservationSchema::LegacyTurnLog
+        .as_metadata_str()
+        .to_owned()
+}
+
 fn shape_array(shape: Shape) -> [usize; 4] {
     [shape.width, shape.layers, shape.heads, shape.hidden]
 }
 
 impl State {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "captures the complete training state in one call"
+    )]
     pub fn capture(
         shape: Shape,
+        schema: ObservationSchema,
         sp_candidates: usize,
         hyperparams: HyperParams,
         tables: &[Table],
@@ -132,6 +149,9 @@ impl State {
         Self {
             schedule,
             shape: shape_array(shape),
+            dynamics: shape.dynamics,
+            spatial: shape.spatial,
+            obs: schema.as_metadata_str().to_owned(),
             sp_candidates,
             hyperparams,
             tables,
@@ -164,10 +184,10 @@ impl State {
         Ok(())
     }
 
-    pub fn restore(self) -> Result<Training, Box<dyn Error>> {
+    pub fn restore(self, schema: ObservationSchema) -> Result<Training, Box<dyn Error>> {
         let mut tables = Vec::new();
         for saved in self.tables {
-            let mut t = Table::from_seed(saved.origin.tier, saved.origin.seed);
+            let mut t = Table::from_seed(saved.origin.tier, saved.origin.seed, schema);
             if saved.moves[0].len() != saved.moves[1].len()
                 || saved.policies[0].len() != saved.moves[0].len()
                 || saved.policies[1].len() != saved.moves[1].len()
@@ -240,13 +260,15 @@ impl State {
             if r.step > episode.moves[0].len() {
                 return Err("invalid reader position".into());
             }
-            let (game, seat) = super::reader_view(&episode, &mut Rng::with_seed(r.start_seed));
+            let (game, seat) =
+                super::reader_view(&episode, schema, &mut Rng::with_seed(r.start_seed));
             let (game, seat, step) = replay_to(&episode, game, seat, r.step);
             if step != r.step {
                 return Err("reader crossed end of episode".into());
             }
             readers.push(EpisodeReader {
                 episode,
+                schema,
                 start_seed: r.start_seed,
                 game,
                 seat,
@@ -263,6 +285,7 @@ pub(super) fn load(
     budget: Budget,
     run_seed: u64,
     shape: Shape,
+    schema: ObservationSchema,
     sp_candidates: usize,
     hyperparams: HyperParams,
 ) -> Result<State, Box<dyn Error>> {
@@ -273,7 +296,7 @@ pub(super) fn load(
             "self-play requires a full v2 checkpoint, not inference weights or optimizer state alone"
         })?;
     let state: State = serde_json::from_slice(tensor.data())?;
-    state.validate(budget, run_seed, shape, sp_candidates, hyperparams)?;
+    state.validate(budget, run_seed, shape, schema, sp_candidates, hyperparams)?;
     Ok(state)
 }
 
@@ -283,6 +306,7 @@ impl State {
         budget: Budget,
         run_seed: u64,
         shape: Shape,
+        schema: ObservationSchema,
         sp_candidates: usize,
         hyperparams: HyperParams,
     ) -> Result<(), Box<dyn Error>> {
@@ -295,6 +319,9 @@ impl State {
         if !matches!(budget, Budget::Rounds(n) if n.get() == s.total)
             || s.run_seed != run_seed
             || self.shape != shape_array(shape)
+            || self.dynamics != shape.dynamics
+            || self.spatial != shape.spatial
+            || self.obs != schema.as_metadata_str()
             || self.sp_candidates != sp_candidates
             || self.hyperparams != hyperparams
             || s.round == 0
@@ -303,7 +330,7 @@ impl State {
             || self.buffered > hyperparams.buffer_capacity
             || self.readers.len() != expected_readers
         {
-            return Err("incompatible or complete self-play checkpoint: use the original seed, shape, hyperparameters, and total rounds".into());
+            return Err("incompatible or complete self-play checkpoint: use the original seed, shape, observation schema, hyperparameters, and total rounds".into());
         }
         Ok(())
     }
@@ -322,9 +349,14 @@ mod tests {
         heads: 8,
         hidden: 768,
         dynamics: 0,
+        spatial: false,
     };
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "checks every incompatible resume field"
+    )]
     fn only_an_unfinished_schedule_with_the_same_seed_and_budget_can_resume() {
         let budget = Budget::Rounds(12.try_into().unwrap());
         let schedule = Schedule {
@@ -337,6 +369,7 @@ mod tests {
         let defaults = HyperParams::default();
         let mut state = State::capture(
             TEST_SHAPE,
+            ObservationSchema::SeatTiePriority,
             4,
             defaults,
             &[],
@@ -357,16 +390,37 @@ mod tests {
             })
             .collect();
         state
-            .validate(budget, 731, TEST_SHAPE, 4, defaults)
+            .validate(
+                budget,
+                731,
+                TEST_SHAPE,
+                ObservationSchema::SeatTiePriority,
+                4,
+                defaults,
+            )
             .unwrap();
         assert!(
             state
-                .validate(budget, 732, TEST_SHAPE, 4, defaults)
+                .validate(
+                    budget,
+                    731,
+                    TEST_SHAPE,
+                    ObservationSchema::LegacyTurnLog,
+                    4,
+                    defaults,
+                )
                 .is_err()
         );
         assert!(
             state
-                .validate(budget, 731, TEST_SHAPE, 8, defaults)
+                .validate(
+                    budget,
+                    732,
+                    TEST_SHAPE,
+                    ObservationSchema::SeatTiePriority,
+                    4,
+                    defaults,
+                )
                 .is_err()
         );
         assert!(
@@ -375,6 +429,19 @@ mod tests {
                     budget,
                     731,
                     TEST_SHAPE,
+                    ObservationSchema::SeatTiePriority,
+                    8,
+                    defaults,
+                )
+                .is_err()
+        );
+        assert!(
+            state
+                .validate(
+                    budget,
+                    731,
+                    TEST_SHAPE,
+                    ObservationSchema::SeatTiePriority,
                     4,
                     HyperParams {
                         grad_clip: 2.5,
@@ -389,6 +456,7 @@ mod tests {
                     Budget::Rounds(11.try_into().unwrap()),
                     731,
                     TEST_SHAPE,
+                    ObservationSchema::SeatTiePriority,
                     4,
                     defaults,
                 )
@@ -397,7 +465,14 @@ mod tests {
         state.schedule.round = 12;
         assert!(
             state
-                .validate(budget, 731, TEST_SHAPE, 4, defaults)
+                .validate(
+                    budget,
+                    731,
+                    TEST_SHAPE,
+                    ObservationSchema::SeatTiePriority,
+                    4,
+                    defaults,
+                )
                 .is_err()
         );
     }
@@ -410,7 +485,8 @@ mod tests {
 
     #[test]
     fn replay_restores_observations_and_readers_even_after_eviction() {
-        let mut table = Table::from_seed(Tier::Tactical, 731);
+        let schema = ObservationSchema::SeatTiePriority;
+        let mut table = Table::from_seed(Tier::Tactical, 731, schema);
         for _ in 0..8 {
             let mut chosen = [None; 2];
             for (player, seat) in table.seats.iter_mut().enumerate() {
@@ -444,7 +520,7 @@ mod tests {
             winner: 0,
             total_turns: table.game.turn(),
         });
-        let mut reader = EpisodeReader::new(&[episode], Rng::with_seed(17));
+        let mut reader = EpisodeReader::new(&[episode], schema, Rng::with_seed(17));
         reader.read_and_advance(&[], HyperParams::default().gamma, &mut inputs(&reader.seat));
         let schedule = Schedule {
             run_seed: 4,
@@ -455,6 +531,7 @@ mod tests {
         };
         let state = State::capture(
             TEST_SHAPE,
+            schema,
             4,
             HyperParams::default(),
             std::slice::from_ref(&table),
@@ -465,7 +542,7 @@ mod tests {
         let bytes = serde_json::to_vec(&state).unwrap();
         let (tables, buffer, readers) = serde_json::from_slice::<State>(&bytes)
             .unwrap()
-            .restore()
+            .restore(schema)
             .unwrap();
         assert!(buffer.is_empty());
         assert_eq!(table.rng.get_seed(), tables[0].rng.get_seed());

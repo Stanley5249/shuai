@@ -590,7 +590,11 @@ mod tests {
 
     #[test]
     fn sampled_ppo_choices_exclude_burn_in_but_replay_keeps_it() {
-        let mut table = Table::from_seed(Tier::Tactical, 32);
+        let mut table = Table::from_seed(
+            Tier::Tactical,
+            32,
+            shuai_net::ObservationSchema::SeatTiePriority,
+        );
         let action = table.seats[0]
             .observer
             .actions()
@@ -643,7 +647,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_owned();
         let mut writer = Recorder::open(root.clone(), 1, &json!({})).unwrap();
-        let mut table = Table::from_seed(Tier::Tactical, 32);
+        let mut table = Table::from_seed(
+            Tier::Tactical,
+            32,
+            shuai_net::ObservationSchema::SeatTiePriority,
+        );
         while table.game.turn() < table.turn_limit {
             for player in 0..2 {
                 let seat = &mut table.seats[player];

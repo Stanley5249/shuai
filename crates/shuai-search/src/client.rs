@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use fastrand::Rng;
-use shuai_net::OpeningPlan;
+use shuai_net::{ObservationSchema, OpeningPlan};
 use shuai_sim::prelude::*;
 
 use crate::{Backend, Insight, Report, Searcher, Seat, Settings, Side, Turn};
@@ -73,9 +73,14 @@ impl Rollout {
     ///
     /// Returns `None` if the game is not for two on a board of at most 24x24 tiles.
     #[must_use]
-    pub fn new(client: Client, view: &View, settings: Settings) -> Option<Self> {
+    pub fn new(
+        client: Client,
+        view: &View,
+        settings: Settings,
+        schema: ObservationSchema,
+    ) -> Option<Self> {
         let mut rng = Rng::new();
-        let seat = Seat::from_view(view, &mut rng)?;
+        let seat = Seat::from_view(view, &mut rng)?.with_schema(schema);
         let mut side = Side::new(seat, settings, OpeningPlan::start(view), rng);
         side.explains = true;
         Some(Self {

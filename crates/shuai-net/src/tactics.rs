@@ -130,8 +130,12 @@ fn enemy_visible(view: &View) -> bool {
         .any(|&terrain| matches!(terrain, Terrain::Player(owner) if owner != me))
 }
 
+/// Counts general growth that occurs strictly before an attack arriving in `steps` ticks executes.
+///
+/// Each tick executes moves before incrementing `turn` and growing armies, so an arrival in
+/// `steps` ticks lands on `turn + steps - 1` (growing only on turns `turn + 1..=turn + steps - 1`).
 fn general_growth(turn: u32, steps: usize) -> i32 {
-    let end = turn.saturating_add(u32::try_from(steps).unwrap_or(u32::MAX));
+    let end = turn.saturating_add(u32::try_from(steps.saturating_sub(1)).unwrap_or(u32::MAX));
     let recruits = end / 2 - turn / 2;
     let farmed = end / 50 - turn / 50;
     i32::try_from(recruits + farmed).unwrap_or(i32::MAX)
@@ -512,5 +516,33 @@ mod tests {
         let attack = defend_general(&view).expect("should defend against lethal threat");
         assert_eq!(attack.start, 4);
         assert_eq!(attack.end, 0);
+    }
+
+    #[test]
+    fn defends_exact_one_army_lethal_adjacent_threat_on_odd_turn() {
+        // On an odd turn (19), an adjacent enemy attacks BEFORE turn 20 recruitment.
+        // Home has 10 armies, adjacent enemy has 12 (sends 11 > 10), so home dies unless defended.
+        let game = Game::resume(shuai_sim::prelude::Position {
+            grid: shuai_sim::prelude::Grid {
+                width: 4,
+                height: 1,
+            },
+            turn: 19,
+            terrain: vec![
+                Terrain::Player(0),
+                Terrain::Player(0),
+                Terrain::Player(1),
+                Terrain::Player(1),
+            ],
+            armies: vec![5, 10, 12, 10],
+            cities: vec![],
+            generals: [1, 3],
+        });
+        let view = game.view(0, false);
+        assert_eq!(general_growth(19, 1), 0);
+        let defense =
+            defend_general(&view).expect("odd-turn 1-army lethal threat must be defended");
+        assert_eq!(defense.start, 0);
+        assert_eq!(defense.end, 1);
     }
 }

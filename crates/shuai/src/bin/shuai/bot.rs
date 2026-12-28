@@ -171,6 +171,7 @@ impl Player {
             } => Box::new(Searching {
                 client: client.clone(),
                 settings: *settings,
+                schema: model.network.schema(),
                 game: Game::New,
                 planned: Reporting {
                     bot: Shuai::planned(Arc::clone(&model.network))
@@ -233,6 +234,7 @@ enum Game {
 struct Searching<F> {
     client: Client,
     settings: Settings,
+    schema: shuai_net::ObservationSchema,
     game: Game,
     planned: Reporting<F>,
 }
@@ -240,7 +242,7 @@ struct Searching<F> {
 impl<F> Searching<F> {
     fn rollout(&mut self, view: &View) -> Option<&mut Rollout> {
         if matches!(self.game, Game::New) {
-            self.game = match Rollout::new(self.client.clone(), view, self.settings) {
+            self.game = match Rollout::new(self.client.clone(), view, self.settings, self.schema) {
                 Some(rollout) => Game::Searched(Box::new(rollout)),
                 None => Game::TooLarge,
             };

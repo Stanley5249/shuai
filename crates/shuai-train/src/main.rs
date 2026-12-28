@@ -47,13 +47,21 @@ const BASELINE_SHAPE: Shape = Shape {
     heads: 8,
     hidden: 768,
     dynamics: 0,
+    spatial: false,
 };
 
 fn configured_shape() -> Result<Shape, Box<dyn Error>> {
+    let spatial = matches!(
+        std::env::var("SHUAI_ARCH").ok().as_deref(),
+        Some("geovit" | "spatial")
+    );
     let Ok(spec) = std::env::var("SHUAI_SHAPE") else {
-        return Ok(BASELINE_SHAPE);
+        return Ok(Shape {
+            spatial,
+            ..BASELINE_SHAPE
+        });
     };
-    let shape = match spec.as_str() {
+    let mut shape = match spec.as_str() {
         "baseline" | "base" => BASELINE_SHAPE,
         "medium" | "med" => Shape {
             width: 192,
@@ -61,6 +69,7 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
             heads: 6,
             hidden: 576,
             dynamics: 0,
+            spatial: false,
         },
         "small" => Shape {
             width: 128,
@@ -68,6 +77,7 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
             heads: 4,
             hidden: 384,
             dynamics: 0,
+            spatial: false,
         },
         "tiny" => Shape {
             width: 128,
@@ -75,6 +85,7 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
             heads: 4,
             hidden: 384,
             dynamics: 0,
+            spatial: false,
         },
         custom => {
             let nums: Result<Vec<usize>, _> = custom.split(',').map(str::parse).collect();
@@ -94,9 +105,11 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
                 heads,
                 hidden,
                 dynamics,
+                spatial: false,
             }
         }
     };
+    shape.spatial = spatial;
     if !shape.width.is_multiple_of(32)
         || !shape.hidden.is_multiple_of(32)
         || shape.width != shape.heads * 32
@@ -104,6 +117,9 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
         return Err(
             "TT shapes require width == heads * 32 and width, hidden multiples of 32".into(),
         );
+    }
+    if shape.spatial && !shape.hidden.is_multiple_of(192) {
+        return Err("GeoViT on TT requires hidden divisible by 192 (6 * 32)".into());
     }
     Ok(shape)
 }
@@ -145,9 +161,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Some(path) => load(path)?,
                 None => Network::random(configured_shape()?, &mut Rng::with_seed(0)),
             };
-            let first = (first.shape(), first.weights().to_vec());
             let time = minutes(rest.first())?;
-            imitation::imitate(&python, first, Path::new(folder), Path::new(output), time)
+            imitation::imitate(&python, &first, Path::new(folder), Path::new(output), time)
         }
         ["self-play", seed, output, rounds] => {
             let mut rng = Rng::with_seed(seed.parse()?);
@@ -234,9 +249,21 @@ fn load(path: &str) -> Result<Network, Box<dyn Error>> {
 }
 
 /// Writes a file next to the output first, so a stopped run leaves a whole file.
-fn save(output: &Path, shape: Shape, weights: &[f32]) -> Result<(), Box<dyn Error>> {
-    let partial = output.with_extension("partial");
-    fs::write(&partial, Network::new(shape, weights.to_vec()).encode())?;
+fn save(
+    output: &Path,
+    shape: Shape,
+    schema: shuai_net::ObservationSchema,
+    weights: &[f32],
+) -> Result<(), Box<dyn Error>> {
+    let mut name = output.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".partial.{}", std::process::id()));
+    let partial = output.with_file_name(name);
+    fs::write(
+        &partial,
+        Network::new(shape, weights.to_vec())
+            .with_schema(schema)
+            .encode(),
+    )?;
     fs::rename(partial, output)?;
     Ok(())
 }

@@ -243,7 +243,9 @@ fn check_rival(
     rival: &Network,
     seed: u64,
 ) -> Result<(), Box<dyn Error>> {
-    let starts: Vec<Start> = (0..8).map(|i| Start::new(seed + i, 1.0, 0.0)).collect();
+    let starts: Vec<Start> = (0..8)
+        .map(|i| Start::new(seed + i, 1.0, 0.0, own.schema()))
+        .collect();
     let seats: Vec<&Seat> = starts.iter().flat_map(|start| &start.seats).collect();
     let bits = |answers: Vec<Vec<Bf16>>| -> Vec<u16> {
         answers.iter().flatten().map(|n| n.to_bits()).collect()
@@ -270,6 +272,10 @@ fn check_rival(
 ///
 /// Games start after the planned opening, as in training. `SHUAI_TURNS` stops them early, to
 /// compare how the sides grow.
+#[expect(
+    clippy::too_many_lines,
+    reason = "keeps the paired rollout match loop together"
+)]
 pub fn measure(
     python: &str,
     network: &Network,
@@ -283,12 +289,16 @@ pub fn measure(
     if let Some(rival) = rival {
         check_rival(&mut searcher.backend, network, rival, seed)?;
     }
+    let rival_schema = rival.map_or(network.schema(), Network::schema);
     let mut matches: Vec<Match> = (0..2 * pairs)
         .map(|number| {
-            let start = Start::new(seed + number as u64 / 2, 1.0, 0.0);
+            let start = Start::new(seed + number as u64 / 2, 1.0, 0.0, network.schema());
+            let schemas = [network.schema(), rival_schema];
             let sides = [0, 1].map(|side| {
                 Side::new(
-                    start.seats[(number + side) % 2].clone(),
+                    start.seats[(number + side) % 2]
+                        .clone()
+                        .with_schema(schemas[side]),
                     settings[side],
                     None,
                     Rng::with_seed((2 * number + side) as u64),
@@ -400,11 +410,12 @@ pub fn serve(
         "{}",
         json!({"address": listener.local_addr()?.to_string(), "settings": settings})
     );
+    let schema = network.schema();
     std::thread::spawn(move || {
         for player in listener.incoming().flatten() {
             let client = client.clone();
             std::thread::spawn(move || {
-                if let Err(error) = talk(player, client, settings) {
+                if let Err(error) = talk(player, client, settings, schema) {
                     tracing::warn!(%error, "a client left");
                 }
             });
@@ -413,7 +424,12 @@ pub fn serve(
     searcher.serve(&waiting)
 }
 
-fn talk(player: TcpStream, client: Client, settings: Settings) -> Result<(), Box<dyn Error>> {
+fn talk(
+    player: TcpStream,
+    client: Client,
+    settings: Settings,
+    schema: shuai_net::ObservationSchema,
+) -> Result<(), Box<dyn Error>> {
     player.set_nodelay(true)?;
     let mut writer = player.try_clone()?;
     let mut lines = BufReader::new(player).lines();
@@ -421,7 +437,8 @@ fn talk(player: TcpStream, client: Client, settings: Settings) -> Result<(), Box
         return Ok(());
     };
     let (mut moves, mut view): (bool, View) = serde_json::from_str(&first?)?;
-    let mut bot = Rollout::new(client, &view, settings).ok_or("the card cannot take this game")?;
+    let mut bot =
+        Rollout::new(client, &view, settings, schema).ok_or("the card cannot take this game")?;
     let mut slowest = Duration::ZERO;
     loop {
         let clock = Instant::now();

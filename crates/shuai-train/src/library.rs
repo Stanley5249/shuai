@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use fastrand::Rng;
 use rayon::prelude::*;
-use shuai_net::{PASS, SIDE};
+use shuai_net::{ObservationSchema, PASS, SIDE};
 use shuai_sim::prelude::*;
 
 use crate::loss::Truth;
@@ -148,28 +148,30 @@ pub struct Reader {
     record: Arc<Record>,
     playback: Playback,
     seat: Seat,
+    schema: ObservationSchema,
     next_move: usize,
     rng: Rng,
 }
 
 impl Reader {
     /// Starts at a random turn of a random game.
-    pub fn new(library: &[Arc<Record>], mut rng: Rng) -> Self {
-        let mut reader = Self::open(library, &mut rng);
+    pub fn new(library: &[Arc<Record>], schema: ObservationSchema, mut rng: Rng) -> Self {
+        let mut reader = Self::open(library, schema, &mut rng);
         for _ in 0..reader.rng.u32(..reader.record.turns) {
             reader.advance(library);
         }
         reader
     }
 
-    fn open(library: &[Arc<Record>], rng: &mut Rng) -> Self {
+    fn open(library: &[Arc<Record>], schema: ObservationSchema, rng: &mut Rng) -> Self {
         let record = Arc::clone(&library[rng.usize(..library.len())]);
         let playback = record.replay.play();
-        let seat = Seat::new(playback.game(), rng.usize(..2), rng);
+        let seat = Seat::new(playback.game(), rng.usize(..2), rng).with_schema(schema);
         Self {
             record,
             playback,
             seat,
+            schema,
             next_move: 0,
             rng: rng.fork(),
         }
@@ -232,7 +234,7 @@ impl Reader {
         self.playback.tick();
         if self.playback.is_finished() || self.playback.game().winning_team().is_some() {
             let mut rng = self.rng.fork();
-            *self = Self::open(library, &mut rng);
+            *self = Self::open(library, self.schema, &mut rng);
             return;
         }
         self.seat.observer.moved(attack);

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use rayon::prelude::*;
-use shuai_net::Shape;
+use shuai_net::{Network, ObservationSchema};
 
 use crate::device::{BOARD_INPUTS, BOARD_OUTPUTS, BOARDS, Batch, Device};
 use crate::library::{self, Example, Reader, Record};
@@ -69,17 +69,20 @@ impl Score {
 /// Teaches a network to play like the players of recorded games.
 pub fn imitate(
     python: &str,
-    (shape, weights): (Shape, Vec<f32>),
+    first: &Network,
     folder: &Path,
     output: &Path,
     time: Duration,
 ) -> Result<(), Box<dyn Error>> {
+    let shape = first.shape();
+    let schema = first.schema();
+    let weights = first.weights().to_vec();
     let mut library = library::read(folder)?;
     let checked = validation_count(library.len())?;
     Rng::with_seed(0).shuffle(&mut library);
     let checks = library.split_off(library.len() - checked);
-    let mut readers = open(&library, READERS);
-    let mut checkers = open(&checks, BOARDS);
+    let mut readers = open(&library, READERS, schema);
+    let mut checkers = open(&checks, BOARDS, schema);
 
     let mut device = Device::start(python, shape, &weights)?;
     let native_opt = device.uses_native_optimizer();
@@ -133,7 +136,7 @@ pub fn imitate(
             } else {
                 device.export_average()?.to_vec()
             };
-            save(output, shape, &average)?;
+            save(output, shape, schema, &average)?;
             last_report = Instant::now();
             if native_opt {
                 device.use_weights()?;
@@ -167,10 +170,10 @@ fn training_and_validation_each_need_a_game() {
     assert_eq!(validation_count(100), Ok(2));
 }
 
-fn open(library: &[Arc<Record>], count: usize) -> Vec<Reader> {
+fn open(library: &[Arc<Record>], count: usize, schema: ObservationSchema) -> Vec<Reader> {
     (0..count as u64)
         .into_par_iter()
-        .map(|seed| Reader::new(library, Rng::with_seed(seed)))
+        .map(|seed| Reader::new(library, schema, Rng::with_seed(seed)))
         .collect()
 }
 

@@ -26,7 +26,7 @@ pub use cpu::{CpuEvaluator, ForkPool};
 pub use foresight::{Foresight, HORIZONS, Moves, RESOURCES, resources};
 pub use frame::Frame;
 pub use network::{Evaluator, Network, NetworkError, Shape};
-pub use observer::Observer;
+pub use observer::{ObservationSchema, Observer};
 pub use plan::{Plan, plans};
 pub use search::{SelfPlayCandidate, propose_selfplay_candidates};
 pub use strategy::{Strategy, Style};

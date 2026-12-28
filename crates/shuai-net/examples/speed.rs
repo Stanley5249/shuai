@@ -10,6 +10,7 @@ fn main() {
         heads: 8,
         hidden: 768,
         dynamics: 0,
+        spatial: false,
     };
     let network = Network::random(shape, &mut fastrand::Rng::with_seed(0));
     let inputs = vec![0.5; TOKENS * INPUTS];

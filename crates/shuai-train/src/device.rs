@@ -58,6 +58,8 @@ pub struct DreamPlan<'a> {
 /// One of so many boards of each half also gets an answer from the rival. `stream.py` agrees.
 pub const RIVAL_STRIDE: usize = 4;
 
+static SHM_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The accelerator, behind a Python process that shares memory with this one.
 ///
 /// By default it runs `tt_shuai.worker`, keeping FP32 master weights, EMA average, and `AdamW`
@@ -176,7 +178,8 @@ impl Device {
                 0
             }),
         };
-        let path = PathBuf::from(format!("/dev/shm/shuai-train-{}", std::process::id()));
+        let id = SHM_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = PathBuf::from(format!("/dev/shm/shuai-train-{}-{id}", std::process::id()));
         let mut map = share(&path, end)?;
         write(&mut map[parts.weights.clone()], weights);
 
@@ -216,6 +219,7 @@ impl Device {
         if std::env::var_os("TT_METAL_LOGS_PATH").is_none() {
             command.env("TT_METAL_LOGS_PATH", "/tmp/tt-shuai/logs");
         }
+        command.env("SHUAI_SPATIAL", if shape.spatial { "1" } else { "0" });
         let mut child = command
             .arg(&path)
             .args(

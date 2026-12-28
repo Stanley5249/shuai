@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 import dataclasses
 import math
+import os
 from pathlib import Path
 
 from safetensors import safe_open
@@ -38,6 +39,28 @@ def interpolate_place(
     return interp.permute(0, 2, 3, 1).reshape(token_rows * token_cols, width)
 
 
+def shift5_2d_ref(
+    active: torch.Tensor,
+    token_rows: int = 8,
+    token_cols: int = 8,
+) -> torch.Tensor:
+    """2D 5-point orthogonal spatial-shift mixing `[self, self, N, S, W, E]` over 6 equal channel groups."""
+    boards, tokens, hidden = active.shape
+    assert tokens == token_rows * token_cols
+    assert hidden % 6 == 0
+    g = hidden // 6
+    grid = active.view(boards, token_rows, token_cols, hidden)
+    out = torch.zeros_like(grid)
+    out[..., : 2 * g] = grid[..., : 2 * g]
+    if token_rows > 1:
+        out[:, 1:, :, 2 * g : 3 * g] = grid[:, :-1, :, 2 * g : 3 * g]
+        out[:, :-1, :, 3 * g : 4 * g] = grid[:, 1:, :, 3 * g : 4 * g]
+    if token_cols > 1:
+        out[:, :, 1:, 4 * g : 5 * g] = grid[:, :, :-1, 4 * g : 5 * g]
+        out[:, :, :-1, 5 * g : 6 * g] = grid[:, :, 1:, 5 * g : 6 * g]
+    return out.view(boards, tokens, hidden)
+
+
 def forward_reference(
     shape: Shape,
     weights: torch.Tensor,
@@ -47,8 +70,10 @@ def forward_reference(
 ) -> torch.Tensor:
     """FP32 forward pass for `[boards, tokens, INPUTS]` matching `shuai_net::Network::forward_grid`."""
     matrices = unflatten_weights(shape, weights.float())
-    place = interpolate_place(matrices["place"], token_grid[0], token_grid[1])
-    x = inputs.float() @ matrices["embed"] + place
+    x = inputs.float() @ matrices["embed"]
+    if not shape.spatial:
+        place = interpolate_place(matrices["place"], token_grid[0], token_grid[1])
+        x = x + place
     head_dim = shape.width // shape.heads
     scale = 1.0 / math.sqrt(head_dim)
     for layer in range(shape.layers):
@@ -63,6 +88,8 @@ def forward_reference(
         x = x + attended @ matrices[f"{layer}.join"]
         norm2 = rms_norm_ref(x)
         active = torch.relu(norm2 @ matrices[f"{layer}.widen"])
+        if shape.spatial:
+            active = shift5_2d_ref(active, token_grid[0], token_grid[1])
         x = x + active @ matrices[f"{layer}.narrow"]
     return rms_norm_ref(x) @ matrices["answer"]
 
@@ -78,7 +105,9 @@ def forward_backward_reference(
         name: tensor.float().clone().detach().requires_grad_(True)
         for name, tensor in unflatten_weights(shape, weights).items()
     }
-    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    x = inputs.float() @ matrices["embed"]
+    if not shape.spatial:
+        x = x + matrices["place"]
     head_dim = shape.width // shape.heads
     scale = 1.0 / math.sqrt(head_dim)
     for layer in range(shape.layers):
@@ -93,6 +122,8 @@ def forward_backward_reference(
         x = x + attended @ matrices[f"{layer}.join"]
         norm2 = rms_norm_ref(x)
         active = torch.relu(norm2 @ matrices[f"{layer}.widen"])
+        if shape.spatial:
+            active = shift5_2d_ref(active)
         x = x + active @ matrices[f"{layer}.narrow"]
     outputs = rms_norm_ref(x) @ matrices["answer"]
     outputs.backward(slopes.float())
@@ -118,6 +149,8 @@ def _stack(
         read = (shares @ v).transpose(1, 2).flatten(2)
         x = x + read @ matrices[f"{layer}.join"].float()
         active = torch.relu(rms_norm_ref(x) @ matrices[f"{layer}.widen"].float())
+        if shape.spatial:
+            active = shift5_2d_ref(active)
         x = x + active @ matrices[f"{layer}.narrow"].float()
     return rms_norm_ref(x)
 
@@ -137,7 +170,9 @@ def imagine_reference(
         name: tensor.float().clone().detach().requires_grad_(True)
         for name, tensor in unflatten_weights(shape, weights).items()
     }
-    x = inputs.float() @ matrices["embed"] + matrices["place"]
+    x = inputs.float() @ matrices["embed"]
+    if not shape.spatial:
+        x = x + matrices["place"]
     latent = _stack(shape, matrices, x, range(shape.layers))
     outs = [latent @ matrices["foresee"]]
     ends = []
@@ -170,7 +205,9 @@ def represent_reference(
 ) -> torch.Tensor:
     """FP32 version of `ShuaiModel.represent`."""
     matrices = unflatten_weights(shape, weights)
-    x = inputs.float() @ matrices["embed"].float() + matrices["place"].float()
+    x = inputs.float() @ matrices["embed"].float()
+    if not shape.spatial:
+        x = x + matrices["place"].float()
     return _stack(shape, matrices, x, range(shape.layers))
 
 
@@ -233,7 +270,7 @@ class ReferenceOptimizer:
     def save_checkpoint(self, path: str | Path) -> None:
         """Saves full optimizer state (weights, average, moments, step) atomically."""
         target = Path(path)
-        partial = target.with_suffix(target.suffix + ".partial")
+        partial = target.with_name(f"{target.name}.partial.{os.getpid()}")
         tensors = {
             "weights": self.weights.contiguous(),
             "average": self.average.contiguous(),
@@ -246,6 +283,7 @@ class ReferenceOptimizer:
             "heads": str(self.shape.heads),
             "hidden": str(self.shape.hidden),
             "dynamics": str(self.shape.dynamics),
+            "spatial": "1" if self.shape.spatial else "0",
             "steps": str(self.steps),
             "keep": repr(self.keep),
         }
@@ -267,6 +305,7 @@ class ReferenceOptimizer:
                 heads=int(meta["heads"]),
                 hidden=int(meta["hidden"]),
                 dynamics=int(meta.get("dynamics", 0)),
+                spatial=int(meta.get("spatial", 0)) != 0,
             )
             opt = cls(
                 shape,

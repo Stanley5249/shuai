@@ -177,8 +177,11 @@ impl Shuai {
         let frame = observer.frame();
         let (token_rows, token_cols) = frame.token_grid();
         let views = self.views.max(1);
-        if views > 1 && frame.is_fast_board() {
-            return self.evaluate_multiview(view, observer, views);
+        if views > 1
+            && frame.is_fast_board()
+            && let Some(result) = self.evaluate_multiview(view, observer, views)
+        {
+            return Some(result);
         }
         let mut inputs = vec![0.0; frame.tokens() * INPUTS];
         observer.encode(&mut inputs);
@@ -231,14 +234,16 @@ impl Shuai {
 
         let mut avg_move_probs = vec![0.0_f32; canonical_actions.len()];
         let mut avg_gen_probs = vec![0.0_f32; size];
-        let mut avg_land_probs = vec![0.0_f32; size];
+        let mut avg_land_logits = vec![0.0_f32; size];
         let mut avg_army_tile = vec![0.0_f32; size];
         let mut avg_win = 0.0_f32;
+        let mut avg_value = 0.0_f32;
 
         for (idx, sym_frame) in frames.iter().enumerate() {
             let out_slice = &batch_outputs[idx * board_out..(idx + 1) * board_out];
             let ans = Answer::new(out_slice);
             avg_win += sigmoid(ans.win()) * inv_k;
+            avg_value += ans.value() * inv_k;
 
             let sym_pass = sym_frame.pass_action();
             let act_logits: Vec<f32> = attacks
@@ -267,19 +272,24 @@ impl Shuai {
 
             for tile in 0..size {
                 let sym_slot = sym_frame.slot(tile);
-                avg_land_probs[tile] += sigmoid(ans.enemy_land(sym_slot)) * inv_k;
-                avg_army_tile[tile] += ans.enemy_army_patch(sym_slot / CELLS) * inv_k;
+                avg_land_logits[tile] += ans.enemy_land(sym_slot) * inv_k;
+                let patch_army = (8.0 * ans.enemy_army_patch(sym_slot / CELLS))
+                    .clamp(0.0, 9.0)
+                    .exp_m1();
+                avg_army_tile[tile] += patch_army * inv_k;
             }
         }
 
-        // The answer in canonical coordinates lets callers read the average like any other.
-        let mut merged_outputs = batch_outputs[..board_out].to_vec();
+        // Build clean canonical outputs without leaking unaveraged illegal view-0 logits.
+        let mut merged_outputs = vec![0.0_f32; board_out];
+        for token in merged_outputs.as_chunks_mut::<OUTPUTS>().0 {
+            token[..8 * CELLS].fill(-1e9);
+        }
         let mut token_army_sum = vec![0.0_f32; canonical.tokens()];
         let mut token_army_cnt = vec![0_u32; canonical.tokens()];
         for tile in 0..size {
             let slot = canonical.slot(tile);
-            let p_land = avg_land_probs[tile].clamp(1e-5, 1.0 - 1e-5);
-            merged_outputs[Answer::land_output(slot)] = (p_land / (1.0 - p_land)).ln();
+            merged_outputs[Answer::land_output(slot)] = avg_land_logits[tile];
             let p_gen = avg_gen_probs[tile].clamp(1e-7, 1.0);
             merged_outputs[Answer::general_output(slot)] = p_gen.ln();
             let tok = slot / CELLS;
@@ -288,13 +298,16 @@ impl Shuai {
         }
         for (tok, (&sum, &cnt)) in token_army_sum.iter().zip(&token_army_cnt).enumerate() {
             if cnt > 0 {
-                merged_outputs[Answer::enemy_army_output(tok)] = sum / cnt as f32;
+                merged_outputs[Answer::enemy_army_output(tok)] = (sum / cnt as f32).ln_1p() / 8.0;
             }
         }
         let win_clamped = avg_win.clamp(1e-5, 1.0 - 1e-5);
         let win_logit = (win_clamped / (1.0 - win_clamped)).ln();
         for out_idx in Answer::win_outputs() {
             merged_outputs[out_idx] = win_logit;
+        }
+        for out_idx in Answer::value_outputs() {
+            merged_outputs[out_idx] = avg_value;
         }
         for (&code, &prob) in canonical_actions.iter().zip(&avg_move_probs) {
             let lp = prob.max(1e-7).ln();
@@ -322,7 +335,10 @@ impl Shuai {
         if let Some(observer) = &mut self.observer {
             observer.update(view);
         } else {
-            self.observer = Frame::new(view.grid).and_then(|frame| Observer::new(view, frame));
+            let schema = self.network.schema();
+            self.observer = Frame::new(view.grid)
+                .and_then(|frame| Observer::new(view, frame))
+                .map(|obs| obs.with_schema(schema));
         }
     }
 
@@ -423,6 +439,7 @@ mod tests {
             heads: 2,
             hidden: 32,
             dynamics: 0,
+            spatial: false,
         };
         let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(0)));
         let mut game = Game::new(&random_map(&[1, 2], 7)).unwrap();
@@ -450,6 +467,7 @@ mod tests {
             heads: 2,
             hidden: 64,
             dynamics: 0,
+            spatial: false,
         };
         let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(4)));
         for side in [32, 50] {
@@ -494,6 +512,7 @@ mod tests {
             heads: 2,
             hidden: 64,
             dynamics: 0,
+            spatial: false,
         };
         let network = Arc::new(Network::random(shape, &mut fastrand::Rng::with_seed(13)));
         let setup = random_map(&[1, 2], 7);

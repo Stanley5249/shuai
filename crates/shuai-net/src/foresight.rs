@@ -224,6 +224,7 @@ mod tests {
             heads: 1,
             hidden: 32,
             dynamics: 2,
+            spatial: false,
         };
         let network = Network::random(shape, &mut rng);
         let network = Network::decode(&network.encode()).unwrap();

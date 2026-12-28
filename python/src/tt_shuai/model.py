@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Sequence
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,28 @@ MINIMAL_CFG_CLS = getattr(ttnn, "MinimalMatmulConfig", None) or getattr(
 )
 
 
+def _build_shift6_matrices() -> tuple[torch.Tensor, torch.Tensor]:
+    """Builds exact 0/1 64x64 lattice shift matrices `[1, 6, 64, 64]` for `[I, I, N, S, W, E]` and transposes."""
+    side = 8
+    fwd = torch.zeros(1, 6, TOKENS, TOKENS, dtype=torch.bfloat16)
+    eye = torch.eye(TOKENS, dtype=torch.bfloat16)
+    fwd[0, 0] = eye
+    fwd[0, 1] = eye
+    for r in range(side):
+        for c in range(side):
+            dst = r * side + c
+            if r > 0:
+                fwd[0, 2, dst, (r - 1) * side + c] = 1.0  # North
+            if r + 1 < side:
+                fwd[0, 3, dst, (r + 1) * side + c] = 1.0  # South
+            if c > 0:
+                fwd[0, 4, dst, r * side + (c - 1)] = 1.0  # West
+            if c + 1 < side:
+                fwd[0, 5, dst, r * side + (c + 1)] = 1.0  # East
+    bwd = fwd.transpose(-2, -1).contiguous()
+    return fwd, bwd
+
+
 class ShuaiModel:
     """One Shuai network replicated across chips, with FP32 AdamW+EMA state resident on device."""
 
@@ -99,6 +122,15 @@ class ShuaiModel:
             name: allocate((1, 1, rows, columns), BF16, mesh)
             for name, rows, columns in shape.matrices()
         }
+        self._shift6_fwd: ttnn.Tensor | None = None
+        self._shift6_bwd: ttnn.Tensor | None = None
+        if shape.spatial:
+            assert shape.hidden % (6 * TILE) == 0, (
+                "GeoViT on TT requires hidden divisible by 6 * TILE (192)"
+            )
+            fwd_host, bwd_host = _build_shift6_matrices()
+            self._shift6_fwd = upload(mesh, fwd_host, dtype=BF16)
+            self._shift6_bwd = upload(mesh, bwd_host, dtype=BF16)
         self._wide_fwd_cfg = (
             MINIMAL_CFG_CLS(
                 M_block_size=16,
@@ -132,8 +164,18 @@ class ShuaiModel:
     def release(self) -> None:
         """Releases all device buffers and collective semaphores."""
         self.gather.release()
-        free(*self.weights.values(), self.p, self.avg, self.m, self.v, self.settings)
+        free(
+            *self.weights.values(),
+            self._shift6_fwd,
+            self._shift6_bwd,
+            self.p,
+            self.avg,
+            self.m,
+            self.v,
+            self.settings,
+        )
         self.weights.clear()
+        self._shift6_fwd = self._shift6_bwd = None
         self.p = self.avg = self.m = self.v = self.settings = None
 
     def _copy_flat_state(self, host_state: torch.Tensor, target: ttnn.Tensor) -> None:
@@ -221,7 +263,7 @@ class ShuaiModel:
         assert self.m is not None
         assert self.v is not None
         target = Path(path)
-        partial = target.with_suffix(target.suffix + ".partial")
+        partial = target.with_name(f"{target.name}.partial.{os.getpid()}")
         tensors = {
             "weights": self.read_weights().contiguous(),
             "average": self.read_average().contiguous(),
@@ -234,6 +276,7 @@ class ShuaiModel:
             "heads": str(self.shape.heads),
             "hidden": str(self.shape.hidden),
             "dynamics": str(self.shape.dynamics),
+            "spatial": "1" if self.shape.spatial else "0",
             "steps": str(self.steps),
             "keep": repr(self.keep),
         }
@@ -254,6 +297,7 @@ class ShuaiModel:
                 heads=int(meta["heads"]),
                 hidden=int(meta["hidden"]),
                 dynamics=int(meta.get("dynamics", 0)),
+                spatial=int(meta.get("spatial", 0)) != 0,
             )
             if loaded_shape != self.shape:
                 raise ValueError(
@@ -373,10 +417,16 @@ class ShuaiModel:
     def enter(
         self, inputs: ttnn.Tensor, *, emit_scale: bool
     ) -> tuple[ttnn.Tensor, ttnn.Tensor, ttnn.Tensor | None]:
-        """Embeds the inputs, adds the token places and normalizes the sum.
+        """Embeds the inputs, adds the token places (for ViT) and normalizes the sum.
 
         Frees sharded inputs, because they take a third of L1.
         """
+        if self.shape.spatial:
+            x = self.linear(inputs, "embed", BF16)
+            if inputs.is_sharded():
+                free(inputs)
+            normal, _, scale = rms_norm_fwd(x, out_dtype=BFP8, emit_scale=emit_scale)
+            return normal, x, scale
         if inputs.is_sharded():
             embedded = self.linear(inputs, "embed", BF16)
             free(inputs)
@@ -392,6 +442,46 @@ class ShuaiModel:
         x = self.place(inputs)
         normal, _, scale = rms_norm_fwd(x, out_dtype=BFP8, emit_scale=emit_scale)
         return normal, x, scale
+
+    def _shift5(
+        self,
+        x: ttnn.Tensor,
+        *,
+        transpose: bool,
+        out_dtype: Any,
+    ) -> ttnn.Tensor:
+        """Applies 2D 5-point orthogonal shift `[I, I, N, S, W, E]` (or transpose) in one batched matmul."""
+        in_l1 = x.is_sharded()
+        rows = int(x.shape[2])
+        hidden = int(x.shape[3])
+        boards = rows // TOKENS
+        g = hidden // 6
+        x_dram = ttnn.to_memory_config(x, DRAM) if in_l1 else x
+        x_4d = ttnn.reshape(x_dram, (boards, 1, TOKENS, hidden))
+        x_t = ttnn.transpose(x_4d, -2, -1)
+        if in_l1:
+            free(x_dram)
+        x_6 = ttnn.reshape(x_t, (boards, 6, g, TOKENS))
+        # `(S @ X)^T = X^T @ S^T` -> right-multiply by transposed shift table across all 6 groups at once.
+        mat_t = self._shift6_fwd if transpose else self._shift6_bwd
+        assert mat_t is not None
+        y_6 = ttnn.matmul(
+            x_6,
+            mat_t,
+            dtype=out_dtype,
+            compute_kernel_config=BACK if transpose else KERNEL,
+            memory_config=DRAM,
+        )
+        free(x_6, x_t)
+        y_t = ttnn.reshape(y_6, (boards, 1, hidden, TOKENS))
+        y_4d = ttnn.transpose(y_t, -2, -1)
+        free(y_t, y_6)
+        out = ttnn.reshape(y_4d, (1, 1, rows, hidden))
+        if in_l1:
+            out_l1 = ttnn.to_memory_config(out, row_shards(self.mesh, rows, hidden))
+            free(out, y_4d)
+            return out_l1
+        return out
 
     def place(self, inputs: ttnn.Tensor) -> ttnn.Tensor:
         width, rows = self.shape.width, int(inputs.shape[2])
@@ -477,8 +567,14 @@ class ShuaiModel:
                     [*keep(normal, scale), None if in_l1 else active] if keeps else ()
                 )
                 drop(normal, scale)
-                narrow_out = self.linear(active, f"{layer}.narrow")
-                drop(active)
+                if self.shape.spatial:
+                    shifted = self._shift5(active, transpose=False, out_dtype=BFP8)
+                    drop(active)
+                    narrow_out = self.linear(shifted, f"{layer}.narrow")
+                    free(shifted)
+                else:
+                    narrow_out = self.linear(active, f"{layer}.narrow")
+                    drop(active)
                 if tape is not None:
                     tape.append(tuple(row))
                 normal, x_next, scale = rms_norm_fwd(
@@ -662,8 +758,18 @@ class ShuaiModel:
             for layer in reversed(range(self.shape.layers)):
                 with flight_scope(f"bwd.layer.{layer}"):
                     normal, scale, qkv, read, normal2, scale2, active = tape.pop()
-                    grads[f"{layer}.narrow"] = self.outer(active, g)
-                    g_active = self.back(g, f"{layer}.narrow")
+                    if self.shape.spatial:
+                        shifted = self._shift5(active, transpose=False, out_dtype=BFP8)
+                        grads[f"{layer}.narrow"] = self.outer(shifted, g)
+                        free(shifted)
+                        g_shifted = self.back(g, f"{layer}.narrow")
+                        g_active = self._shift5(
+                            g_shifted, transpose=True, out_dtype=BF16
+                        )
+                        free(g_shifted)
+                    else:
+                        grads[f"{layer}.narrow"] = self.outer(active, g)
+                        g_active = self.back(g, f"{layer}.narrow")
                     g_wide = ttnn.multiply(
                         g_active,
                         active,
@@ -683,8 +789,11 @@ class ShuaiModel:
                         normal, scale, self.back(g_mixed, f"{layer}.attend"), residual=g
                     )
             grads["embed"] = self.outer(tiles, g)
-            g = ttnn.reshape(g, (boards, 1, TOKENS, width))
-            grads["place"] = ttnn.sum(g, dim=0, keepdim=True, compute_kernel_config=SUM)
+            if not self.shape.spatial:
+                g = ttnn.reshape(g, (boards, 1, TOKENS, width))
+                grads["place"] = ttnn.sum(
+                    g, dim=0, keepdim=True, compute_kernel_config=SUM
+                )
         return grads
 
     def _backward_l1(
@@ -722,6 +831,9 @@ class ShuaiModel:
         tiles = load_inputs()
         grads["embed"] = self.outer(tiles, g)
         free(tiles)
+        if self.shape.spatial:
+            free(g)
+            return
         rows, width = int(g.shape[2]), self.shape.width
         by_board = ttnn.reshape(
             ttnn.to_memory_config(g, DRAM), (rows // TOKENS, 1, TOKENS, width)
@@ -766,7 +878,14 @@ class ShuaiModel:
                 normal, scale, _, read, normal2, scale2, _ = tape.pop()
                 normal2 = load(normal2)
                 active = self.linear(normal2, f"{layer}.widen", activation=RELU)
-                back = learn(f"{layer}.narrow", active, g)
+                if self.shape.spatial:
+                    shifted = self._shift5(active, transpose=False, out_dtype=BFP8)
+                    back_shifted = learn(f"{layer}.narrow", shifted, g)
+                    free(shifted)
+                    back = self._shift5(back_shifted, transpose=True, out_dtype=BF16)
+                    free(back_shifted)
+                else:
+                    back = learn(f"{layer}.narrow", active, g)
                 wide = ttnn.multiply(
                     back,
                     active,

@@ -217,6 +217,7 @@ mod tests {
             heads: 2,
             hidden: 96,
             dynamics: 1,
+            spatial: false,
         };
         let network = Arc::new(Network::random(shape, &mut rng));
         let count = 43;

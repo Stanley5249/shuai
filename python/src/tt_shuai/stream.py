@@ -15,7 +15,7 @@ import torch
 import ttnn
 
 from tt_shuai.diagnostics import Sample, matrix_statistics
-from tt_shuai.mesh import BF16, DRAM, allocate, mapper
+from tt_shuai.mesh import BF16, DRAM, allocate, free, mapper
 from tt_shuai.model import SUM, ShuaiModel
 from tt_shuai.ops.gather import gather_boards
 from tt_shuai.shape import FORESIGHT, OUTPUTS, TOKENS
@@ -249,7 +249,12 @@ class Stream:
         )
 
     def _inputs(self, half: int) -> ttnn.Tensor:
-        return gather_boards(self.slots[0][0], self.index[half])
+        boards = gather_boards(self.slots[0][0], self.index[half])
+        if self.model.shape.width > 128:
+            dram = ttnn.to_memory_config(boards, DRAM)
+            free(boards)
+            return dram
+        return boards
 
     def _capture(self, *, samples: bool) -> None:
         model = self.model
@@ -273,10 +278,20 @@ class Stream:
         ttnn.synchronize_device(self.mesh)
 
         def dream_inputs(step: int = 0) -> ttnn.Tensor:
-            return gather_boards(self.slots[0][0], self.dream_indices[step])
+            boards = gather_boards(self.slots[0][0], self.dream_indices[step])
+            if model.shape.width > 128:
+                dram = ttnn.to_memory_config(boards, DRAM)
+                free(boards)
+                return dram
+            return boards
 
         def dream_moves(step: int) -> ttnn.Tensor:
-            return gather_boards(self.moves, self.move_index[step])
+            moves = gather_boards(self.moves, self.move_index[step])
+            if model.shape.width > 128:
+                dram = ttnn.to_memory_config(moves, DRAM)
+                free(moves)
+                return dram
+            return moves
 
         def imagine() -> tuple[list[ttnn.Tensor], list[Any], list[ttnn.Tensor]]:
             assert dream is not None
@@ -326,6 +341,10 @@ class Stream:
         def oppose(half: int) -> ttnn.Tensor:
             assert self.rival is not None
             boards = gather_boards(self.slots[0][0], self.rival_index[half])
+            if self.rival.shape.width > 128:
+                dram = ttnn.to_memory_config(boards, DRAM)
+                free(boards)
+                boards = dram
             out = self.rival.answer(boards)
             return ttnn.untilize(out, use_multicore=True, memory_config=DRAM)
 
@@ -554,4 +573,7 @@ class Stream:
     def read_norm(self) -> float:
         """Returns the gradient norm of the last update before clipping."""
         parts = ttnn.get_device_tensors(self.host_norm_sq)
-        return math.sqrt(float(ttnn.to_torch(parts[0]).flatten()[0]))
+        norm_sq = float(ttnn.to_torch(parts[0]).flatten()[0])
+        if not math.isfinite(norm_sq) or norm_sq < 0.0:
+            return float("nan")
+        return math.sqrt(norm_sq)

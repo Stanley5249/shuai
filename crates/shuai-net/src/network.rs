@@ -6,7 +6,7 @@ use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 use thiserror::Error;
 
 use crate::frame::FAST_TOKEN_SIDE;
-use crate::{FORESIGHT, INPUTS, OUTPUTS, TOKENS};
+use crate::{FORESIGHT, INPUTS, OUTPUTS, ObservationSchema, TOKENS};
 
 /// Keeps the norm of a token without numbers finite.
 const EPSILON: f32 = 1e-6;
@@ -20,6 +20,9 @@ pub enum NetworkError {
     /// The header does not give the network's shape.
     #[error("the file does not say how large its network is")]
     Shape,
+    /// The checkpoint metadata declares an incompatible format, input width, or observation schema.
+    #[error("incompatible checkpoint: {0}")]
+    Incompatible(String),
     /// A tensor has another size than the shape asks for.
     #[error("tensor {0} has the wrong size or type")]
     Tensor(String),
@@ -39,6 +42,9 @@ pub struct Shape {
     /// The layers that turn a latent position and the moves of a tick into the next one. A
     /// network without any cannot imagine.
     pub dynamics: usize,
+    /// Enables `GeoViT`: removes absolute `place` embeddings and applies 2D 5-point
+    /// orthogonal spatial-shift mixing (`[self, self, N, S, W, E]`) inside every FFN.
+    pub spatial: bool,
 }
 
 impl Shape {
@@ -46,10 +52,10 @@ impl Shape {
     #[must_use]
     pub fn matrices(self) -> Vec<(String, usize, usize)> {
         let Self { width, hidden, .. } = self;
-        let mut matrices = vec![
-            ("embed".to_owned(), INPUTS, width),
-            ("place".to_owned(), TOKENS, width),
-        ];
+        let mut matrices = vec![("embed".to_owned(), INPUTS, width)];
+        if !self.spatial {
+            matrices.push(("place".to_owned(), TOKENS, width));
+        }
         let layer = |layer: usize| {
             [
                 (format!("{layer}.attend"), width, 3 * width),
@@ -144,18 +150,27 @@ impl Evaluator for Network {
 #[derive(Debug, Clone)]
 pub struct Network {
     shape: Shape,
+    schema: ObservationSchema,
     weights: Vec<f32>,
     /// Where each matrix is in the weights.
     ranges: Vec<Range<usize>>,
 }
 
 impl Network {
-    /// Uses weights in the order of [`Shape::matrices`].
+    /// Uses weights in the order of [`Shape::matrices`], targeting the current observation schema.
     ///
     /// # Panics
-    /// Panics if their number does not fit the shape.
+    /// Panics if the weight count or shape invariants do not fit.
     #[must_use]
     pub fn new(shape: Shape, weights: Vec<f32>) -> Self {
+        assert!(
+            shape.width > 0
+                && shape.heads > 0
+                && shape.width.is_multiple_of(shape.heads)
+                && shape.hidden > 0
+                && (!shape.spatial || shape.hidden.is_multiple_of(6)),
+            "invalid network shape {shape:?}"
+        );
         assert_eq!(weights.len(), shape.size());
         let mut end = 0;
         let ranges = (shape.matrices().iter())
@@ -167,9 +182,23 @@ impl Network {
             .collect();
         Self {
             shape,
+            schema: ObservationSchema::default(),
             weights,
             ranges,
         }
+    }
+
+    /// Sets the [`ObservationSchema`] metadata carried by this network.
+    #[must_use]
+    pub const fn with_schema(mut self, schema: ObservationSchema) -> Self {
+        self.schema = schema;
+        self
+    }
+
+    /// Returns the [`ObservationSchema`] this checkpoint was trained with.
+    #[must_use]
+    pub const fn schema(&self) -> ObservationSchema {
+        self.schema
     }
 
     /// Returns an untrained network.
@@ -214,6 +243,7 @@ impl Network {
             },
             weights,
         )
+        .with_schema(self.schema)
     }
 
     /// Returns the part of the network that answers, without its dynamics.
@@ -223,7 +253,7 @@ impl Network {
             dynamics: 0,
             ..self.shape
         };
-        Self::new(shape, self.weights[..shape.size()].to_vec())
+        Self::new(shape, self.weights[..shape.size()].to_vec()).with_schema(self.schema)
     }
 
     /// Returns the network's shape.
@@ -244,10 +274,32 @@ impl Network {
     /// Returns an error if the file is damaged or holds something else.
     pub fn decode(file: &[u8]) -> Result<Self, NetworkError> {
         let (_, header) = SafeTensors::read_metadata(file)?;
-        let field = |name: &str| {
-            let fields = header.metadata().as_ref()?;
-            fields.get(name)?.parse::<usize>().ok()
-        };
+        let meta = header.metadata().as_ref();
+        if let Some(format) = meta.and_then(|fields| fields.get("format"))
+            && format != "v2"
+        {
+            return Err(NetworkError::Incompatible(format!(
+                "unsupported format `{format}` (expected `v2`)"
+            )));
+        }
+        if let Some(inputs_str) = meta.and_then(|fields| fields.get("inputs")) {
+            let inputs = inputs_str.parse::<usize>().map_err(|_| {
+                NetworkError::Incompatible(format!("invalid inputs metadata `{inputs_str}`"))
+            })?;
+            if inputs != INPUTS {
+                return Err(NetworkError::Incompatible(format!(
+                    "checkpoint expects {inputs} inputs per token, but this build encodes {INPUTS}"
+                )));
+            }
+        }
+        let obs_raw = meta.and_then(|fields| fields.get("obs").map(String::as_str));
+        let schema = ObservationSchema::from_metadata(obs_raw).ok_or_else(|| {
+            NetworkError::Incompatible(format!(
+                "unknown observation schema `{}`",
+                obs_raw.unwrap_or("")
+            ))
+        })?;
+        let field = |name: &str| meta?.get(name)?.parse::<usize>().ok();
         let shape = (|| {
             Some(Shape {
                 width: field("width")?,
@@ -255,9 +307,20 @@ impl Network {
                 heads: field("heads")?,
                 hidden: field("hidden")?,
                 dynamics: field("dynamics").unwrap_or(0),
+                spatial: field("spatial").unwrap_or(0) != 0,
             })
         })();
         let shape = shape.ok_or(NetworkError::Shape)?;
+        if shape.width == 0
+            || shape.heads == 0
+            || !shape.width.is_multiple_of(shape.heads)
+            || shape.hidden == 0
+            || (shape.spatial && !shape.hidden.is_multiple_of(6))
+        {
+            return Err(NetworkError::Incompatible(format!(
+                "invalid shape invariants: {shape:?}"
+            )));
+        }
         let tensors = SafeTensors::deserialize(file)?;
         let mut weights = Vec::new();
         for (name, rows, columns) in shape.matrices() {
@@ -268,7 +331,7 @@ impl Network {
             let (numbers, _) = tensor.data().as_chunks::<4>();
             weights.extend(numbers.iter().map(|&bytes| f32::from_le_bytes(bytes)));
         }
-        Ok(Self::new(shape, weights))
+        Ok(Self::new(shape, weights).with_schema(schema))
     }
 
     /// Writes a safetensors file.
@@ -283,9 +346,11 @@ impl Network {
             heads,
             hidden,
             dynamics,
+            spatial,
         } = self.shape;
-        let header = [
+        let mut header = vec![
             ("format".to_owned(), "v2".to_owned()),
+            ("obs".to_owned(), self.schema.as_metadata_str().to_owned()),
             ("inputs".to_owned(), INPUTS.to_string()),
             ("width".to_owned(), width.to_string()),
             ("layers".to_owned(), layers.to_string()),
@@ -293,6 +358,9 @@ impl Network {
             ("hidden".to_owned(), hidden.to_string()),
             ("dynamics".to_owned(), dynamics.to_string()),
         ];
+        if spatial {
+            header.push(("spatial".to_owned(), "1".to_owned()));
+        }
         let bytes: Vec<u8> = self.weights.iter().flat_map(|w| w.to_le_bytes()).collect();
         let matrices = self.shape.matrices();
         let tensors: Vec<(String, TensorView<'_>)> = (matrices.iter().zip(&self.ranges))
@@ -302,8 +370,8 @@ impl Network {
                 (name.clone(), view.expect("a range covers its matrix"))
             })
             .collect();
-        safetensors::serialize(tensors, Some(HashMap::from(header)))
-            .expect("the tensors have valid shapes")
+        let header_map: HashMap<String, String> = header.into_iter().collect();
+        safetensors::serialize(tensors, Some(header_map)).expect("the tensors have valid shapes")
     }
 
     /// Runs the network on the [`INPUTS`] numbers of each token of one `24x24` board.
@@ -326,6 +394,14 @@ impl Network {
         self.forward_grid_batch(inputs, 1, token_rows, token_cols)
     }
 
+    fn first_layer_index(&self) -> usize {
+        if self.shape.spatial { 1 } else { 2 }
+    }
+
+    fn answer_index(&self) -> usize {
+        self.first_layer_index() + 4 * self.shape.layers
+    }
+
     /// Runs a batched forward pass on `count` boards of token grid `(token_rows, token_cols)`.
     ///
     /// Packs all `count * tokens` rows into single batched `sgemm` calls per linear layer.
@@ -342,7 +418,7 @@ impl Network {
     ) -> Vec<f32> {
         let latents = self.represent(inputs, count, token_rows, token_cols);
         let rows = count * token_rows * token_cols;
-        multiply(&latents, self.matrix(2 + 4 * self.shape.layers), rows)
+        multiply(&latents, self.matrix(self.answer_index()), rows)
     }
 
     /// Returns the latent position of `count` boards: `width` numbers for each token, which
@@ -364,26 +440,33 @@ impl Network {
         let width = self.shape.width;
         let total_rows = count * tokens;
         let mut x = multiply(inputs, self.matrix(0), total_rows);
-        let place_raw = self.matrix(1);
-        let place_interp;
-        let place: &[f32] = if token_rows == FAST_TOKEN_SIDE && token_cols == FAST_TOKEN_SIDE {
-            place_raw
-        } else {
-            place_interp = interpolate_place(place_raw, token_rows, token_cols, width);
-            &place_interp
-        };
-        for board in x.chunks_exact_mut(tokens * width) {
-            add(board, place);
+        if !self.shape.spatial {
+            let place_raw = self.matrix(1);
+            let place_interp;
+            let place: &[f32] = if token_rows == FAST_TOKEN_SIDE && token_cols == FAST_TOKEN_SIDE {
+                place_raw
+            } else {
+                place_interp = interpolate_place(place_raw, token_rows, token_cols, width);
+                &place_interp
+            };
+            for board in x.chunks_exact_mut(tokens * width) {
+                add(board, place);
+            }
         }
 
-        self.run_layers(x, 2, self.shape.layers, [count, tokens])
+        self.run_layers(
+            x,
+            self.first_layer_index(),
+            self.shape.layers,
+            [count, token_rows, token_cols],
+        )
     }
 
     /// Answers from latent positions of fast-path boards.
     #[must_use]
     pub fn answers(&self, latents: &[f32]) -> Vec<f32> {
         let rows = latents.len() / self.shape.width;
-        multiply(latents, self.matrix(2 + 4 * self.shape.layers), rows)
+        multiply(latents, self.matrix(self.answer_index()), rows)
     }
 
     /// Returns what only an imagining network says about latent positions: [`FORESIGHT`] numbers
@@ -407,7 +490,7 @@ impl Network {
         assert!(self.shape.dynamics > 0, "the network cannot imagine");
         let (width, count) = (self.shape.width, moves.len());
         assert_eq!(latents.len(), count * TOKENS * width);
-        let first = 2 + 4 * self.shape.layers + 1;
+        let first = self.answer_index() + 1;
         let act = self.matrix(first);
         let row = |input: usize| &act[input * width..][..width];
         let mut x = latents.to_vec();
@@ -429,7 +512,12 @@ impl Network {
                 );
             }
         }
-        self.run_layers(x, first + 1, self.shape.dynamics, [count, TOKENS])
+        self.run_layers(
+            x,
+            first + 1,
+            self.shape.dynamics,
+            [count, FAST_TOKEN_SIDE, FAST_TOKEN_SIDE],
+        )
     }
 
     fn matrix(&self, index: usize) -> &[f32] {
@@ -442,14 +530,16 @@ impl Network {
         mut x: Vec<f32>,
         first: usize,
         layers: usize,
-        [count, tokens]: [usize; 2],
+        [count, token_rows, token_cols]: [usize; 3],
     ) -> Vec<f32> {
         let Shape {
             width,
             heads,
             hidden,
+            spatial,
             ..
         } = self.shape;
+        let tokens = token_rows * token_cols;
         let total_rows = count * tokens;
         let mut matrices = self.ranges[first..]
             .iter()
@@ -474,9 +564,62 @@ impl Network {
             for number in &mut wide {
                 *number = number.max(0.0);
             }
+            if spatial {
+                let mut shifted = vec![0.0_f32; wide.len()];
+                shift5_2d_into(&wide, &mut shifted, count, token_rows, token_cols, hidden);
+                wide = shifted;
+            }
             add(&mut x, &multiply(&wide, next(), total_rows));
         }
         normalize(&x, width)
+    }
+}
+
+/// Applies 2D 5-point orthogonal spatial-shift mixing (`[self, self, N, S, W, E]`) over
+/// 6 equal channel groups on a `(token_rows, token_cols)` token lattice.
+pub(crate) fn shift5_2d_into(
+    active: &[f32],
+    out: &mut [f32],
+    count: usize,
+    token_rows: usize,
+    token_cols: usize,
+    hidden: usize,
+) {
+    assert!(
+        hidden.is_multiple_of(6),
+        "GeoViT spatial shift requires hidden divisible by 6"
+    );
+    let g = hidden / 6;
+    let tokens = token_rows * token_cols;
+    assert_eq!(active.len(), count * tokens * hidden);
+    assert_eq!(out.len(), active.len());
+    out.fill(0.0);
+    for b in 0..count {
+        let base = b * tokens * hidden;
+        for r in 0..token_rows {
+            for c in 0..token_cols {
+                let dst_tok = r * token_cols + c;
+                let dst = &mut out[base + dst_tok * hidden..][..hidden];
+                let src_self = &active[base + dst_tok * hidden..][..hidden];
+                dst[..2 * g].copy_from_slice(&src_self[..2 * g]);
+                if r > 0 {
+                    let s = &active[base + ((r - 1) * token_cols + c) * hidden..];
+                    dst[2 * g..3 * g].copy_from_slice(&s[2 * g..3 * g]);
+                }
+                if r + 1 < token_rows {
+                    let s = &active[base + ((r + 1) * token_cols + c) * hidden..];
+                    dst[3 * g..4 * g].copy_from_slice(&s[3 * g..4 * g]);
+                }
+                if c > 0 {
+                    let s = &active[base + (r * token_cols + c - 1) * hidden..];
+                    dst[4 * g..5 * g].copy_from_slice(&s[4 * g..5 * g]);
+                }
+                if c + 1 < token_cols {
+                    let s = &active[base + (r * token_cols + c + 1) * hidden..];
+                    dst[5 * g..6 * g].copy_from_slice(&s[5 * g..6 * g]);
+                }
+            }
+        }
     }
 }
 
@@ -665,7 +808,78 @@ mod tests {
         heads: 2,
         hidden: 64,
         dynamics: 0,
+        spatial: false,
     };
+
+    const SPATIAL_SMALL: Shape = Shape {
+        width: 32,
+        layers: 2,
+        heads: 2,
+        hidden: 96,
+        dynamics: 0,
+        spatial: true,
+    };
+
+    #[test]
+    fn geovit_round_trips_and_rejects_incompatible_metadata() {
+        let mut rng = Rng::with_seed(11);
+        let net = Network::random(SPATIAL_SMALL, &mut rng);
+        let encoded = net.encode();
+        let loaded = Network::decode(&encoded).unwrap();
+        assert_eq!(loaded.shape(), SPATIAL_SMALL);
+        assert_eq!(loaded.schema(), ObservationSchema::SeatTiePriority);
+
+        let legacy = net.with_schema(ObservationSchema::LegacyTurnLog);
+        let loaded_legacy = Network::decode(&legacy.encode()).unwrap();
+        assert_eq!(loaded_legacy.schema(), ObservationSchema::LegacyTurnLog);
+
+        // Shift equivariance on interior tokens (3,3) -> (4,4).
+        let mut inp1 = vec![0.0_f32; TOKENS * INPUTS];
+        let mut inp2 = vec![0.0_f32; TOKENS * INPUTS];
+        let (t1, t2) = (3 * 8 + 3, 4 * 8 + 4);
+        for i in 0..INPUTS {
+            let v = rng.f32() - 0.5;
+            inp1[t1 * INPUTS + i] = v;
+            inp2[t2 * INPUTS + i] = v;
+        }
+        let y1 = loaded.forward(&inp1);
+        let y2 = loaded.forward(&inp2);
+        for o in 0..OUTPUTS {
+            assert!(
+                (y1[t1 * OUTPUTS + o] - y2[t2 * OUTPUTS + o]).abs() < 1e-5,
+                "shift mismatch at output {o}"
+            );
+        }
+
+        // Incompatible obs tag or input width must be rejected loudly.
+        let mut bad_obs = HashMap::from([
+            ("format".to_owned(), "v2".to_owned()),
+            ("obs".to_owned(), "v99".to_owned()),
+            ("inputs".to_owned(), INPUTS.to_string()),
+            ("width".to_owned(), "32".to_owned()),
+            ("layers".to_owned(), "2".to_owned()),
+            ("heads".to_owned(), "2".to_owned()),
+            ("hidden".to_owned(), "64".to_owned()),
+        ]);
+        let bad = safetensors::serialize(
+            std::iter::empty::<(&str, TensorView<'_>)>(),
+            Some(bad_obs.clone()),
+        )
+        .unwrap();
+        assert!(matches!(
+            Network::decode(&bad),
+            Err(NetworkError::Incompatible(_))
+        ));
+        bad_obs.insert("obs".to_owned(), "v3".to_owned());
+        bad_obs.insert("inputs".to_owned(), "320".to_owned());
+        let bad_in =
+            safetensors::serialize(std::iter::empty::<(&str, TensorView<'_>)>(), Some(bad_obs))
+                .unwrap();
+        assert!(matches!(
+            Network::decode(&bad_in),
+            Err(NetworkError::Incompatible(_))
+        ));
+    }
 
     #[test]
     fn a_saved_network_answers_the_same() {

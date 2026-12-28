@@ -89,7 +89,9 @@ fn play(networks: [&Arc<Network>; 2], seed: u64) -> (Vec<Tick>, Option<bool>) {
     let mut game = Game::new(&random_map(&[1, 2], seed)).expect("generated maps are valid");
     let mut bots = networks.map(|network| Shuai::planned(Arc::clone(network)));
     let frame = Frame::new(game.view(0, false).grid).expect("generated maps fit");
-    let mut observer = Observer::new(&game.view(0, false), frame.clone()).expect("two players");
+    let mut observer = Observer::new(&game.view(0, false), frame.clone())
+        .expect("two players")
+        .with_schema(networks[0].schema());
     let mut ticks = Vec::new();
     while game.winning_team().is_none() && game.turn() < MAX_TURNS {
         let views = [0, 1].map(|player| game.view(player, false));

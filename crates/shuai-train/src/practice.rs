@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use fastrand::Rng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use shuai_net::{Answer, Network, PASS, SelfPlayCandidate, Thoughts, propose_selfplay_candidates};
+use shuai_net::{
+    Answer, Network, ObservationSchema, PASS, SelfPlayCandidate, Thoughts,
+    propose_selfplay_candidates,
+};
 use shuai_sim::opening::{Opening, ROUND};
 use shuai_sim::prelude::*;
 
@@ -153,15 +156,15 @@ struct Table {
 }
 
 impl Table {
-    fn new(progress: f32, mut rng: Rng) -> Self {
+    fn new(progress: f32, schema: ObservationSchema, mut rng: Rng) -> Self {
         let tier = sample_tier(progress, &mut rng);
-        Self::from_seed(tier, rng.get_seed())
+        Self::from_seed(tier, rng.get_seed(), schema)
     }
 
-    fn from_seed(tier: Tier, seed: u64) -> Self {
+    fn from_seed(tier: Tier, seed: u64, schema: ObservationSchema) -> Self {
         let mut rng = Rng::with_seed(seed);
         let (setup, warmup, game, _, turn_limit) = build_game(tier, &mut rng);
-        let seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
+        let seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng).with_schema(schema));
         // Use the Verus-proved opening on half of Full games so the network trains on both
         // post-optimal-opening mid-games and turn-0 openings.
         let use_opening = tier == Tier::Full && rng.bool();
@@ -213,6 +216,7 @@ struct Sample {
 struct EpisodeReader {
     start_seed: u64,
     episode: Arc<Episode>,
+    schema: ObservationSchema,
     game: Game,
     seat: Seat,
     step: usize,
@@ -220,13 +224,14 @@ struct EpisodeReader {
 }
 
 impl EpisodeReader {
-    fn new(buffer: &[Arc<Episode>], mut rng: Rng) -> Self {
+    fn new(buffer: &[Arc<Episode>], schema: ObservationSchema, mut rng: Rng) -> Self {
         let episode = pick_episode(buffer, &mut rng);
         let start_seed = rng.get_seed();
-        let (game, seat, step) = start_reader(&episode, &mut rng);
+        let (game, seat, step) = start_reader(&episode, schema, &mut rng);
         Self {
             start_seed,
             episode,
+            schema,
             game,
             seat,
             step,
@@ -245,7 +250,7 @@ impl EpisodeReader {
         {
             self.episode = pick_episode(buffer, &mut self.rng);
             self.start_seed = self.rng.get_seed();
-            let (game, seat, step) = start_reader(&self.episode, &mut self.rng);
+            let (game, seat, step) = start_reader(&self.episode, self.schema, &mut self.rng);
             self.game = game;
             self.seat = seat;
             self.step = step;
@@ -328,18 +333,22 @@ fn pick_episode(buffer: &[Arc<Episode>], rng: &mut Rng) -> Arc<Episode> {
     Arc::clone(&buffer[rng.usize(0..len)])
 }
 
-fn reader_view(episode: &Episode, rng: &mut Rng) -> (Game, Seat) {
+fn reader_view(episode: &Episode, schema: ObservationSchema, rng: &mut Rng) -> (Game, Seat) {
     let mut game = Game::new(&episode.setup).expect("episode setup is valid");
     for _ in 0..episode.warmup {
         game.tick();
     }
     let player = usize::from(rng.bool());
-    let seat = Seat::new(&game, player, rng);
+    let seat = Seat::new(&game, player, rng).with_schema(schema);
     (game, seat)
 }
 
-fn start_reader(episode: &Episode, rng: &mut Rng) -> (Game, Seat, usize) {
-    let (game, seat) = reader_view(episode, rng);
+fn start_reader(
+    episode: &Episode,
+    schema: ObservationSchema,
+    rng: &mut Rng,
+) -> (Game, Seat, usize) {
+    let (game, seat) = reader_view(episode, schema, rng);
     let len = episode.moves[seat.player].len();
     let offset = if len > 1 {
         rng.usize(0..len.min(24))
@@ -440,6 +449,7 @@ pub fn practice(
     let hyperparams = HyperParams::from_env()?;
     let run_seed = rng.get_seed();
     let shape = first.shape();
+    let schema = first.schema();
     let mut device = Device::start(python, shape, first.weights())?;
     let native_opt = device.uses_native_optimizer();
     let mut optimizer =
@@ -450,14 +460,22 @@ pub fn practice(
     let (mut tables, mut buffer, mut readers) = if let Some(path) = &resume
         && matches!(budget, Budget::Rounds(_))
     {
-        let state = checkpoint::load(path, budget, run_seed, shape, sp_candidates, hyperparams)?;
+        let state = checkpoint::load(
+            path,
+            budget,
+            run_seed,
+            shape,
+            schema,
+            sp_candidates,
+            hyperparams,
+        )?;
         opt_steps = device.load_checkpoint(path)?;
         if opt_steps != state.schedule.updates {
             return Err("optimizer step mismatch".into());
         }
         start_round = state.schedule.round + 1;
         rng = Rng::with_seed(state.schedule.rng);
-        state.restore()?
+        state.restore(schema)?
     } else {
         if let Some(path) = &resume {
             opt_steps = device.load_checkpoint(path)?;
@@ -465,7 +483,9 @@ pub fn practice(
             device.init_optimizer(first.weights(), AVERAGE_KEEP)?;
         }
         (
-            (0..TABLES).map(|_| Table::new(0.0, rng.fork())).collect(),
+            (0..TABLES)
+                .map(|_| Table::new(0.0, schema, rng.fork()))
+                .collect(),
             VecDeque::with_capacity(hyperparams.buffer_capacity),
             Vec::new(),
         )
@@ -531,7 +551,7 @@ pub fn practice(
             let slice: Vec<Arc<Episode>> = buffer.iter().cloned().collect();
             if readers.is_empty() {
                 readers = (0..READERS)
-                    .map(|_| EpisodeReader::new(&slice, rng.fork()))
+                    .map(|_| EpisodeReader::new(&slice, schema, rng.fork()))
                     .collect();
             }
             for step in 0..BATCHES_PER_ROUND {
@@ -642,10 +662,10 @@ pub fn practice(
             } else {
                 device.export_average()?.to_vec()
             };
-            save(output, shape, &average)?;
+            save(output, shape, schema, &average)?;
             if let Some(dir) = &snapshots {
                 let path = dir.join(format!("round-{round:03}.safetensors"));
-                save(&path, shape, &average)?;
+                save(&path, shape, schema, &average)?;
             }
         }
         if (round == 1 || round % SAVE == 0 || done >= 1.0)
@@ -655,6 +675,7 @@ pub fn practice(
                 Budget::Rounds(total) => {
                     let state = checkpoint::State::capture(
                         shape,
+                        schema,
                         sp_candidates,
                         hyperparams,
                         &tables,
@@ -681,7 +702,7 @@ pub fn practice(
             };
             let sides = [average.as_slice(), first.weights()];
             let exam_start = Instant::now();
-            let tally = play_all(&mut device, sides, 1_000_000)?;
+            let tally = play_all(&mut device, sides, [schema, first.schema()], 1_000_000)?;
             println!(
                 "exam against the first weights: {} wins, {} losses, {} open, {:.0} s",
                 tally.won,
@@ -906,7 +927,8 @@ fn play_turn(
                 tier: table.tier,
             });
             let new_t0 = profiling.then(Instant::now);
-            *table = Table::new(progress, table.rng.fork());
+            let schema = table.seats[0].observer.schema();
+            *table = Table::new(progress, schema, table.rng.fork());
             timing.table_new_ns += RoundProfile::elapsed_ns(new_t0);
             timing.table_new_calls += 1;
             timing.total_ns = RoundProfile::elapsed_ns(table_t0);

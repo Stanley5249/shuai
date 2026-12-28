@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use fastrand::Rng;
-use shuai_net::{Frame, Observer, PASS};
+use shuai_net::{Frame, ObservationSchema, Observer, PASS};
 use shuai_sim::prelude::*;
 
 /// One player of a running game, as the network sees it.
@@ -51,6 +51,13 @@ impl Seat {
         };
         seat.observe(view);
         Some(seat)
+    }
+
+    /// Sets the [`ObservationSchema`] used when encoding this seat's observer.
+    #[must_use]
+    pub fn with_schema(mut self, schema: ObservationSchema) -> Self {
+        self.observer = self.observer.with_schema(schema);
+        self
     }
 
     /// Takes the other seat with a guess of what its player knows.

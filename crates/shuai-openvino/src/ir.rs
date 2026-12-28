@@ -147,13 +147,16 @@ fn signed(size: usize) -> i64 {
 /// A fixed size lets the plugins plan their memory and kernels once.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "an attention head has few numbers"
+    clippy::too_many_lines,
+    reason = "an attention head has few numbers and IR construction stays together"
 )]
 pub fn write(network: &Network, boards: usize) -> Model {
     let Shape {
         width,
         layers,
         heads,
+        hidden,
+        spatial,
         ..
     } = network.shape();
     let head = width / heads;
@@ -171,9 +174,37 @@ pub fn write(network: &Network, boards: usize) -> Model {
     let parameter = format!(r#"shape="{shape}" element_type="f32""#);
     let inputs = writer.operation("Parameter", &parameter, &[]);
     let embed = matrix(&mut writer, "embed");
-    let place = matrix(&mut writer, "place");
     let embedded = writer.multiply(inputs, embed, false);
-    let mut tokens = writer.each("Add", embedded, place);
+    let mut tokens = if spatial {
+        embedded
+    } else {
+        let place = matrix(&mut writer, "place");
+        writer.each("Add", embedded, place)
+    };
+    let shift_matrix = spatial.then(|| {
+        // 6-group `[I, I, N, S, W, E]` 64x64 shift matrices matching `shift5_2d_into`.
+        let mut data = vec![0.0_f32; 6 * TOKENS * TOKENS];
+        for r in 0..8_usize {
+            for c in 0..8_usize {
+                let dst = r * 8 + c;
+                data[dst * TOKENS + dst] = 1.0;
+                data[TOKENS * TOKENS + dst * TOKENS + dst] = 1.0;
+                if r > 0 {
+                    data[2 * TOKENS * TOKENS + dst * TOKENS + ((r - 1) * 8 + c)] = 1.0;
+                }
+                if r + 1 < 8 {
+                    data[3 * TOKENS * TOKENS + dst * TOKENS + ((r + 1) * 8 + c)] = 1.0;
+                }
+                if c > 0 {
+                    data[4 * TOKENS * TOKENS + dst * TOKENS + (r * 8 + c - 1)] = 1.0;
+                }
+                if c + 1 < 8 {
+                    data[5 * TOKENS * TOKENS + dst * TOKENS + (r * 8 + c + 1)] = 1.0;
+                }
+            }
+        }
+        writer.floats(&[1, 6, TOKENS, TOKENS], &data)
+    });
     for _ in 0..layers {
         let [attend, join, widen, narrow] =
             ["attend", "join", "widen", "narrow"].map(|name| matrix(&mut writer, name));
@@ -202,6 +233,16 @@ pub fn write(network: &Network, boards: usize) -> Model {
         let normal = writer.normalize(tokens);
         let wide = writer.multiply(normal, widen, false);
         let wide = writer.operation("ReLU", "", &[wide]);
+        let wide = if let Some(shift) = shift_matrix {
+            let group = hidden / 6;
+            let reshaped = writer.reshape(wide, &[boards, TOKENS, 6, group]);
+            let transposed = writer.transpose(reshaped, &[0, 2, 1, 3]);
+            let shifted = writer.multiply(shift, transposed, false);
+            let back = writer.transpose(shifted, &[0, 2, 1, 3]);
+            writer.reshape(back, &[boards, TOKENS, hidden])
+        } else {
+            wide
+        };
         let narrow = writer.multiply(wide, narrow, false);
         tokens = writer.each("Add", tokens, narrow);
     }

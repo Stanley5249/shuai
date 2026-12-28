@@ -20,8 +20,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
-    Answer, HORIZONS, Moves, Network, OpeningPlan, OpeningStep, PASS, RESOURCES, Strategy, Style,
-    Thoughts, resources, tactical_move,
+    Answer, HORIZONS, Moves, Network, ObservationSchema, OpeningPlan, OpeningStep, PASS, RESOURCES,
+    Strategy, Style, Thoughts, resources, tactical_move,
 };
 use shuai_sim::prelude::*;
 
@@ -256,7 +256,7 @@ pub struct Start {
 
 impl Start {
     /// Repeats a game of people from its first turn.
-    fn repeat(library: &[Arc<Record>], rng: &mut Rng) -> Self {
+    fn repeat(library: &[Arc<Record>], schema: ObservationSchema, rng: &mut Rng) -> Self {
         let script = Script::pick(library, rng);
         let setup = script.setup().clone();
         let game = Game::new(&setup).expect("the library plays its games");
@@ -265,7 +265,7 @@ impl Start {
             log: None,
             tier: Tier::Full,
             homes: [setup.generals[0], setup.generals[1]],
-            seats: [0, 1].map(|player| Seat::new(&game, player, rng)),
+            seats: [0, 1].map(|player| Seat::new(&game, player, rng).with_schema(schema)),
             limit: script.turns(),
             script: Some(script),
             setup,
@@ -273,11 +273,11 @@ impl Start {
         }
     }
 
-    pub fn new(seed: u64, progress: f32, small_maps: f32) -> Self {
+    pub fn new(seed: u64, progress: f32, small_maps: f32, schema: ObservationSchema) -> Self {
         let mut rng = Rng::with_seed(seed);
         let tier = pick_tier(progress, small_maps, &mut rng);
         let (setup, _, mut game, homes, limit) = build_game(tier, &mut rng);
-        let mut seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
+        let mut seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng).with_schema(schema));
         if tier == Tier::Full {
             // Some games leave the plan early, because contact can interrupt it in play too.
             let end = if rng.f32() < 0.85 {
@@ -464,6 +464,7 @@ fn pick_style(rng: &mut Rng) -> Style {
 /// waiting. A game that comes twice still goes another way, because the policy samples.
 struct Planners {
     library: Vec<Arc<Record>>,
+    schema: ObservationSchema,
     shelf: Arc<Shelf>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -476,10 +477,16 @@ struct Shelf {
 }
 
 impl Planners {
-    fn start(library: Vec<Arc<Record>>, progress: f32, small_maps: f32, rng: &mut Rng) -> Self {
+    fn start(
+        library: Vec<Arc<Record>>,
+        progress: f32,
+        small_maps: f32,
+        schema: ObservationSchema,
+        rng: &mut Rng,
+    ) -> Self {
         let seeds: Vec<u64> = (0..TABLES).map(|_| rng.u64(..)).collect();
         let starts = (seeds.into_par_iter())
-            .map(|seed| Arc::new(Start::new(seed, progress, small_maps)))
+            .map(|seed| Arc::new(Start::new(seed, progress, small_maps, schema)))
             .collect();
         let shelf = Arc::new(Shelf {
             starts: Mutex::new(starts),
@@ -491,12 +498,13 @@ impl Planners {
                 let (shelf, rng) = (Arc::clone(&shelf), rng.fork());
                 std::thread::spawn(move || {
                     run_when_idle();
-                    shelf.fill(small_maps, rng);
+                    shelf.fill(small_maps, schema, rng);
                 })
             })
             .collect();
         Self {
             library,
+            schema,
             shelf,
             threads,
         }
@@ -504,7 +512,7 @@ impl Planners {
 
     fn next(&self, settings: Settings, rng: &mut Rng) -> Start {
         if !self.library.is_empty() && rng.f32() < settings.humans {
-            Start::repeat(&self.library, rng)
+            Start::repeat(&self.library, self.schema, rng)
         } else {
             self.take(rng)
         }
@@ -524,11 +532,11 @@ impl Planners {
 }
 
 impl Shelf {
-    fn fill(&self, small_maps: f32, mut rng: Rng) {
+    fn fill(&self, small_maps: f32, schema: ObservationSchema, mut rng: Rng) {
         let mut place = rng.usize(..SHELF);
         while !self.is_over.load(Ordering::Relaxed) {
             let progress = f32::from_bits(self.progress.load(Ordering::Relaxed));
-            let start = Arc::new(Start::new(rng.u64(..), progress, small_maps));
+            let start = Arc::new(Start::new(rng.u64(..), progress, small_maps, schema));
             let mut starts = self.starts.lock().expect("no planner panics");
             if starts.len() < SHELF {
                 starts.push(start);
@@ -902,7 +910,8 @@ pub fn train(
         Some(folder) if settings.humans > 0.0 => library::read(&folder)?,
         _ => Vec::new(),
     };
-    let planners = Planners::start(library, begin, settings.small_maps, &mut rng);
+    let schema = first.schema();
+    let planners = Planners::start(library, begin, settings.small_maps, schema, &mut rng);
     let rngs: Vec<Rng> = (0..TABLES).map(|_| rng.fork()).collect();
     let mut tables: Vec<Table> = (rngs.into_par_iter().enumerate())
         .map(|(index, rng)| {
@@ -1155,7 +1164,7 @@ pub fn train(
                 writer.flush();
             }
             let average = stream.device().export_average()?.to_vec();
-            save(output, shape, &average)?;
+            save(output, shape, schema, &average)?;
             if state.round.is_multiple_of(5 * SAVE) {
                 league.past.push((state.round, average.clone()));
             }
@@ -1163,7 +1172,7 @@ pub fn train(
                 && (state.round.is_multiple_of(5 * SAVE) || state.round == last_round)
             {
                 let path = folder.join(format!("round-{:05}.safetensors", state.round));
-                save(&path, shape, &average)?;
+                save(&path, shape, schema, &average)?;
             }
             if let Some(path) = &checkpoint {
                 stream.device().save_checkpoint(path)?;
@@ -2208,7 +2217,7 @@ mod tests {
     #[test]
     fn full_games_start_after_the_opening_with_matching_observers() {
         let start = (0..40)
-            .map(|seed| Start::new(seed, 1.0, 1.0))
+            .map(|seed| Start::new(seed, 1.0, 1.0, ObservationSchema::SeatTiePriority))
             .find(|start| start.tier == Tier::Full && start.game.turn() == 50)
             .expect("most games play the whole opening");
         for seat in &start.seats {

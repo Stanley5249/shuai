@@ -332,7 +332,9 @@ impl Game {
         if self.players[player].dead || self.winning_team.is_some() {
             return;
         }
-        let land_expires = self.turn.saturating_add(self.scaled(SURRENDER_TURNS).max(1));
+        let land_expires = self
+            .turn
+            .saturating_add(self.scaled(SURRENDER_TURNS).max(1));
         self.players[player].surrender = Some((self.turn, land_expires));
         self.exits.push((player, self.turn));
         self.kill(player);

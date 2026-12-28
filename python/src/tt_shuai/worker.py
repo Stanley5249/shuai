@@ -29,9 +29,13 @@ if TYPE_CHECKING:
     from tt_shuai.diagnostics import Sample
 
 
+_REPLY_LOCK = threading.Lock()
+
+
 def _reply(message: str) -> None:
-    sys.stdout.write(f"{message}\n")
-    sys.stdout.flush()
+    with _REPLY_LOCK:
+        sys.stdout.write(f"{message}\n")
+        sys.stdout.flush()
 
 
 class _WorkerProfile:
@@ -301,12 +305,21 @@ class _Waiter:
     def _run(self) -> None:
         while (item := self.items.get()) is not None:
             event, answer = item
+            if event is None and isinstance(answer, threading.Event):
+                answer.set()
+                continue
             ttnn.event_synchronize(event)
             _reply(answer())
 
     def add(self, event: Any, answer: Callable[[], str] = lambda: "done") -> None:
         """Sends the reply once the event has passed, after all earlier replies."""
         self.items.put((event, answer))
+
+    def drain(self) -> None:
+        """Waits until every previously queued asynchronous reply has been sent."""
+        done = threading.Event()
+        self.items.put((None, done))
+        done.wait()
 
     def close(self) -> None:
         self.items.put(None)
@@ -379,10 +392,13 @@ def _serve_stream(
         if not parts:
             continue
         if parts[0] == "load_rival" and rival is not None:
+            waiter.drain()
             ttnn.synchronize_device(mesh)
             rival[0].load_weights(weights)
             _reply("done")
         elif parts[0] not in busy:
+            waiter.drain()
+            ttnn.synchronize_device(mesh)
             _reply(_state(model, weights, parts))
         elif tag:
             run_id, attempt, training_round, step = tag
@@ -405,7 +421,10 @@ def main() -> None:
     # A sixth size asks for a PPO stream with rounds of that many ticks. Three more give the ticks
     # to imagine, the boards of each batch that do and the weight of their latent positions, and
     # the last one asks for a rival.
-    shape = Shape(*map(int, sizes[:5]))
+    shape = Shape(
+        *map(int, sizes[:5]),
+        spatial=os.environ.get("SHUAI_SPATIAL") == "1",
+    )
     ticks, steps, dreamers, latent, has_rival = (*map(float, sizes[5:]), *[0.0] * 5)[:5]
     ticks, steps, dreamers = int(ticks), int(steps), int(dreamers)
     size = shape.size()

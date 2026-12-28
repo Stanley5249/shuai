@@ -345,6 +345,7 @@ mod tests {
             heads: 2,
             hidden: 32,
             dynamics: 0,
+            spatial: false,
         };
         let network = Network::random(shape, &mut fastrand::Rng::with_seed(7));
         let fallback = Arc::new(network);

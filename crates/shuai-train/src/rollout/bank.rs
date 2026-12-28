@@ -12,7 +12,7 @@ use std::path::Path;
 use fastrand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use shuai_net::Network;
+use shuai_net::{Network, ObservationSchema};
 use shuai_search::{
     Backend, Branch, Choice, SHARPNESS, Settings, Side, World, lead, tick_with_moves,
 };
@@ -86,6 +86,7 @@ impl Sample {
 /// Plays the policy against itself and draws decisions evenly among those with a real choice.
 pub fn collect(
     card: &mut Card,
+    schema: ObservationSchema,
     seed: u64,
     games: usize,
     limits: Sizes,
@@ -97,7 +98,7 @@ pub fn collect(
     let mut rng = Rng::with_seed(seed ^ 0x5eed);
     let mut running: Vec<_> = (0..games)
         .map(|game| {
-            let start = Start::new(seed + game as u64, 1.0, 0.0);
+            let start = Start::new(seed + game as u64, 1.0, 0.0, schema);
             let sides =
                 [0, 1].map(|side| Side::new(start.seats[side].clone(), quiet, None, rng.fork()));
             let truth = World {
@@ -226,7 +227,7 @@ pub fn fill(
         open("judge.f32")?,
     );
     let mut card = Card::start(python, network)?;
-    let samples = collect(&mut card, seed, games, limits)?;
+    let samples = collect(&mut card, network.schema(), seed, games, limits)?;
     let depth = limits.depth;
     if !DEPTHS.contains(&depth) {
         return Err(format!("the depth must be one of {DEPTHS:?}").into());

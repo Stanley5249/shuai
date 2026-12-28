@@ -148,8 +148,8 @@ fn evaluate(network: &Arc<Network>) {
                     Shuai::raw(Arc::clone(network)),
                     Shuai::planned(Arc::clone(network)),
                 ]
-                    .into_iter()
-                    .enumerate()
+                .into_iter()
+                .enumerate()
                 {
                     let step = bot.decide(&view);
                     let result = outcome(step);

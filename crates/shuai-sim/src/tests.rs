@@ -321,7 +321,11 @@ fn extreme_speed_keeps_release_progress_finite_and_expires_land() {
         }
         if speed < 1.0 {
             game.tick();
-            assert_eq!(game.owner(2), None, "low-speed surrendered land must expire");
+            assert_eq!(
+                game.owner(2),
+                None,
+                "low-speed surrendered land must expire"
+            );
         }
     }
 }
@@ -351,7 +355,10 @@ fn timeout_preserves_winning_team_and_breaks_army_ties_by_land() {
 fn negative_city_army_is_rejected_and_halving_does_not_overflow() {
     let mut setup: Setup = "A 40 B".parse().unwrap();
     setup.cities[0].army = -5;
-    assert_eq!(Game::new(&setup).unwrap_err(), crate::setup::SetupError::Army(-5));
+    assert_eq!(
+        Game::new(&setup).unwrap_err(),
+        crate::setup::SetupError::Army(-5)
+    );
 
     let mut game = game("A . B", &[1, 2], &[(0, 0, i32::MAX)]);
     game.push_attack(
