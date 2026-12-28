@@ -60,9 +60,6 @@ pub struct Settings {
     /// Number of D4-dihedral root viewpoints evaluated in one batch for prior & belief super-resolution.
     #[serde(default = "one_view")]
     pub views: usize,
-    /// Whether to retain and belief-filter surviving candidate worlds across consecutive turns.
-    #[serde(default)]
-    pub reuse: bool,
 }
 
 const fn one_view() -> usize {
@@ -91,7 +88,6 @@ impl Default for Settings {
             budget: 0,
             deadline: 0,
             views: 1,
-            reuse: false,
         }
     }
 }

@@ -84,8 +84,6 @@ pub struct Branch {
     pub value: f32,
     /// Earlier values, for a study of the depth.
     pub trail: Vec<f32>,
-    /// Optional 1-tick post-move world snapshot captured for cross-turn belief reuse.
-    pub tick1: Option<World>,
 }
 
 impl Branch {

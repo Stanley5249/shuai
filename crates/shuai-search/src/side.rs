@@ -65,8 +65,6 @@ pub struct Side {
     /// Whether to keep the insight of each decision, which takes time.
     pub(crate) explains: bool,
     pub(crate) insight: Option<Insight>,
-    /// Surviving rollout worlds from the winning move of the previous turn (when `reuse=true`).
-    pub(crate) cached_worlds: Vec<World>,
 }
 
 /// Why a side made its last move.
@@ -143,7 +141,6 @@ impl Side {
             report: Report::default(),
             explains: false,
             insight: None,
-            cached_worlds: Vec::new(),
         }
     }
 
@@ -247,8 +244,8 @@ impl Side {
         choices
     }
 
-    /// Draws positions that this side cannot tell from the true one, optionally using multi-view
-    /// belief super-resolution and belief-filtered reuse of surviving worlds from the previous turn.
+    /// Draws positions that this side cannot tell from the true one, with a belief
+    /// that averages the given views.
     pub fn worlds_multi<N: Copy + Into<f32>>(
         &mut self,
         frames: &[Frame],
@@ -257,44 +254,6 @@ impl Side {
         truth: Option<&World>,
     ) -> Vec<World> {
         let mut worlds = Vec::with_capacity(count);
-        if self.settings.reuse && !self.settings.knows_all && !self.cached_worlds.is_empty() {
-            let observer = &self.seat.observer;
-            let enemy = 1 - self.seat.player;
-            // Filter cached continuation worlds against the latest real observation.
-            let max_reuse = count / 2;
-            for world in std::mem::take(&mut self.cached_worlds) {
-                if worlds.len() >= max_reuse {
-                    break;
-                }
-                let enemy_home = world.game.view(enemy, false).generals[enemy];
-                let consistent_home = enemy_home.is_some_and(|h| observer.may_hide_general(h));
-                if !consistent_home {
-                    continue;
-                }
-                let seen = world.game.view(self.seat.player, false);
-                let mut ok = world.game.turn() == observer.turn();
-                if ok {
-                    for tile in 0..seen.terrain.len() {
-                        if observer.is_visible(tile)
-                            && (seen.terrain[tile] != observer.remembered_terrain(tile)
-                                || seen.armies[tile] != observer.remembered_army(tile))
-                        {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if ok {
-                    let mut rebuilt = world;
-                    rebuilt.seats[self.seat.player] = self.seat.clone();
-                    worlds.push(rebuilt);
-                }
-            }
-        }
-        let need = count.saturating_sub(worlds.len());
-        if need == 0 {
-            return worlds;
-        }
         let buffers: Vec<Vec<f32>> = view_outputs.iter().map(|out| floats(out)).collect();
         let slices: Vec<&[f32]> = buffers.iter().map(Vec::as_slice).collect();
         let belief = if self.settings.knows_all {
@@ -304,7 +263,7 @@ impl Side {
         } else {
             Belief::new(&self.seat.observer, slices[0])
         };
-        for _ in 0..need {
+        for _ in 0..count {
             let world = if let Some(belief) = &belief {
                 let (game, opponent) = belief.sample(&mut self.rng);
                 let mut seats = [self.seat.clone(), self.seat.opposite(opponent)];
@@ -382,7 +341,6 @@ impl Side {
                     growth: (self.settings.growth, lead(&world.game)),
                     value: 0.0,
                     trail: Vec::new(),
-                    tick1: None,
                 });
             }
         }

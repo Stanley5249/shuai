@@ -8,7 +8,7 @@ use shuai_sim::prelude::*;
 
 use crate::SHARPNESS;
 use crate::backend::Backend;
-use crate::branch::{Branch, Guide, World};
+use crate::branch::{Branch, Guide};
 use crate::seat::Seat;
 use crate::side::{Choice, Turn};
 
@@ -113,8 +113,6 @@ impl<B: Backend> Searcher<B> {
         let asked = clock.elapsed();
         let mut played = 0;
         let mut stopped_early = false;
-        let mut next_turn_worlds: Vec<Vec<(Option<Attack>, Vec<World>)>> =
-            vec![Vec::new(); searches.len()];
         if !searches.is_empty() {
             for phase in 0.. {
                 if let Some(limit) = deadline {
@@ -141,7 +139,6 @@ impl<B: Backend> Searcher<B> {
                     &mut searches,
                     phase,
                     deadline,
-                    &mut next_turn_worlds,
                 )?;
                 slowest = slowest.max(start.elapsed());
                 played += 1;
@@ -164,7 +161,7 @@ impl<B: Backend> Searcher<B> {
             total_us = clock.elapsed().as_micros(),
             "decided"
         );
-        for ((place, choices), saved_worlds) in searches.into_iter().zip(next_turn_worlds) {
+        for (place, choices) in searches {
             let index = open[place];
             let side = &mut *turns[index].side;
             if side.explains {
@@ -175,16 +172,6 @@ impl<B: Backend> Searcher<B> {
                 .max_by(|a, b| worth(a).total_cmp(&worth(b)))
                 .expect("there are choices")
                 .clone();
-            // Cache post-1-tick continuation worlds for the winning move when `reuse=true`.
-            side.cached_worlds.clear();
-            if side.settings.reuse {
-                for (attack, worlds) in saved_worlds {
-                    if attack == best.attack {
-                        side.cached_worlds = worlds;
-                        break;
-                    }
-                }
-            }
             // The first candidate may have left before the final, so compare what is left.
             let first =
                 (choices.iter().max_by(|a, b| a.chance.total_cmp(&b.chance))).expect("same");
@@ -211,7 +198,7 @@ impl<B: Backend> Searcher<B> {
     /// Plays one phase of the games of each search.
     #[expect(
         clippy::too_many_arguments,
-        reason = "internal search phase helper sharing root multi-view buffers and 1-tick reuse"
+        reason = "internal search phase helper sharing the answers for the root views"
     )]
     fn compare(
         &mut self,
@@ -222,7 +209,6 @@ impl<B: Backend> Searcher<B> {
         searches: &mut [(usize, Vec<Choice>)],
         phase: usize,
         deadline: Option<Instant>,
-        next_turn_worlds: &mut [Vec<(Option<Attack>, Vec<World>)>],
     ) -> Result<(), Box<dyn Error>> {
         let mut jobs: Vec<Job<'_, '_, B::Output>> = Vec::new();
         let mut waiting = searches.iter_mut().peekable();
@@ -264,11 +250,6 @@ impl<B: Backend> Searcher<B> {
                 turn.side.branches(&worlds, choices)
             });
         let sizes: Vec<usize> = started.iter().map(Vec::len).collect();
-        let capture_tick1 = phase == 0
-            && depth >= 1
-            && searches
-                .iter()
-                .any(|(place, _)| turns[open[*place]].side.settings.reuse);
         let mut branches: Vec<Branch> = started.into_iter().flatten().collect();
         self.backend
             .play(&mut branches, depth, deadline, |branch, outputs, tick| {
@@ -276,20 +257,10 @@ impl<B: Backend> Searcher<B> {
                     branch.finish(outputs);
                 } else {
                     branch.advance(outputs, SHARPNESS);
-                    if capture_tick1 && tick == 0 && branch.game.winning_team().is_none() {
-                        branch.tick1 = Some(World {
-                            game: branch.game.clone(),
-                            seats: branch.seats.clone(),
-                        });
-                    }
                 }
             })?;
         let mut rest = branches.as_slice();
-        for (((place, choices), size), saved) in searches
-            .iter_mut()
-            .zip(sizes)
-            .zip(next_turn_worlds.iter_mut())
-        {
+        for ((place, choices), size) in searches.iter_mut().zip(sizes) {
             let (own, others) = rest.split_at(size);
             rest = others;
             let sign = if turns[open[*place]].side.seat.player == 0 {
@@ -298,17 +269,6 @@ impl<B: Backend> Searcher<B> {
                 -1.0
             };
             let each = size / choices.len();
-            if phase == 0 && turns[open[*place]].side.settings.reuse {
-                saved.clear();
-                for (choice, group) in choices.iter().zip(own.chunks(each.max(1))) {
-                    let worlds: Vec<World> = group
-                        .iter()
-                        .filter_map(|branch| branch.tick1.clone())
-                        .take(32)
-                        .collect();
-                    saved.push((choice.attack, worlds));
-                }
-            }
             for (choice, games) in choices.iter_mut().zip(own.chunks(each.max(1))) {
                 choice.games += games.len() as f32;
                 choice.sum += games.iter().map(|game| sign * game.value).sum::<f32>();
@@ -333,7 +293,7 @@ mod tests {
     use crate::{Local, Searcher, Seat, Settings, Side, Turn, tick_with_moves};
 
     #[test]
-    fn multiview_and_belief_filtered_reuse_work_across_consecutive_turns() {
+    fn averaged_views_search_two_turns_in_a_row() {
         let setup = random_map(&[1, 2], 7);
         let mut game = Game::new(&setup).expect("valid setup");
         let shape = Shape {
@@ -356,7 +316,6 @@ mod tests {
             candidates: 4,
             finalists: 2,
             views: 4,
-            reuse: true,
             ..Settings::default()
         };
         let mut rng = Rng::with_seed(101);
@@ -375,10 +334,6 @@ mod tests {
                 truth: None,
             }])
             .expect("first search succeeds")[0];
-        assert!(
-            !side.cached_worlds.is_empty(),
-            "reuse=true should cache 1-tick continuation worlds after deciding"
-        );
         let executed = tick_with_moves(&mut game, [first_move, None]);
         side.seat.observer.moved(executed[0]);
         side.seat.update(&game);
@@ -389,7 +344,7 @@ mod tests {
                 view: view1,
                 truth: None,
             }])
-            .expect("second search with reused belief succeeds")[0];
+            .expect("second search succeeds")[0];
         if let Some(attack) = second_move {
             let legal: Vec<Attack> = side
                 .seat
@@ -401,7 +356,7 @@ mod tests {
                 legal
                     .iter()
                     .any(|m| m.start == attack.start && m.end == attack.end),
-                "reused search must return a legal move"
+                "the search must return a legal move"
             );
         }
     }
