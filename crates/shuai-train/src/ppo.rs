@@ -27,7 +27,7 @@ use shuai_net::{
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
-use crate::curriculum::{Tier, build_distance_game, build_game};
+use crate::curriculum::{DISTANCE_STAGES, Tier, build_distance_game, build_game};
 use crate::device::{
     BOARD_OUTPUTS, BOARDS, Batch, CHIPS, Dreams, HALF, HALVES, RIVAL_STRIDE, Stream, chip_of,
 };
@@ -56,6 +56,10 @@ const GRADED: usize = 8;
 
 /// What one run may change. `SHUAI_PPO="gamma=0.999,epochs=2"` overrides the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each switch is one independent choice of a run"
+)]
 struct Settings {
     /// Ticks that all games play between two learning rounds.
     ticks: usize,
@@ -139,6 +143,10 @@ struct Settings {
     /// Enable Average-Joe-style generals-distance curriculum on realistic boards (17..23).
     #[serde(default)]
     distance_curriculum: bool,
+    /// Move the generals apart when most games end with a winner, and closer when few do. Without
+    /// this, each distance gets the same share of the run.
+    #[serde(default)]
+    gated_curriculum: bool,
     /// Start full maps from turn 0 instead of playing the 50-turn scripted opening.
     #[serde(default)]
     skip_opening: bool,
@@ -195,6 +203,7 @@ impl Default for Settings {
             dream_economy: 5.0,
             truncate_as_terminal: false,
             distance_curriculum: false,
+            gated_curriculum: false,
             skip_opening: false,
             entropy_end: None,
             last_round: usize::MAX,
@@ -255,6 +264,9 @@ impl Settings {
             && (end < 0.0 || !end.is_finite())
         {
             return Err("entropy_end must be non-negative and finite".into());
+        }
+        if self.gated_curriculum && !self.distance_curriculum {
+            return Err("gated_curriculum needs distance_curriculum".into());
         }
         if self.lesson < 0.0 || self.rival < 0.0 || self.lesson + self.rival > 1.0 {
             return Err("lesson and rival must be non-negative with lesson + rival <= 1".into());
@@ -876,6 +888,61 @@ impl Score {
     }
 }
 
+/// How far apart the generals start, when results decide that instead of the schedule.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct Gate {
+    /// The index in [`DISTANCE_STAGES`].
+    stage: usize,
+    /// The recent share of games with a winner.
+    decided: f32,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            stage: 0,
+            decided: Self::START,
+        }
+    }
+}
+
+impl Gate {
+    const ADVANCE: f32 = 0.75;
+    const RETREAT: f32 = 0.35;
+    /// The share assumed in a new stage, between both limits.
+    const START: f32 = 0.55;
+    /// How many ended games it takes to forget most of the older ones.
+    const MEMORY: f32 = 1000.0;
+
+    /// Returns the point of a timed run in the middle of this stage.
+    fn progress(self) -> f32 {
+        (self.stage as f32 + 0.5) / DISTANCE_STAGES.len() as f32
+    }
+
+    /// Learns the results of a round, and changes the stage if they are clear.
+    fn count(&mut self, decided: usize, open: usize) {
+        let games = (decided + open) as f32;
+        if games == 0.0 {
+            return;
+        }
+        let share = decided as f32 / games;
+        self.decided += (share - self.decided) * (1.0 - (-games / Self::MEMORY).exp());
+        let stage = if self.decided >= Self::ADVANCE {
+            (self.stage + 1).min(DISTANCE_STAGES.len() - 1)
+        } else if self.decided <= Self::RETREAT {
+            self.stage.saturating_sub(1)
+        } else {
+            return;
+        };
+        if stage != self.stage {
+            *self = Self {
+                stage,
+                decided: Self::START,
+            };
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Progress {
     seed: u64,
@@ -890,6 +957,8 @@ struct Progress {
     settings: Settings,
     #[serde(default)]
     rng: u64,
+    #[serde(default)]
+    gate: Gate,
 }
 
 fn default_legacy_obs() -> String {
@@ -1010,6 +1079,7 @@ impl PpoCheckpoint {
                 obs: progress.obs.clone(),
                 settings: progress.settings,
                 rng: progress.rng,
+                gate: progress.gate,
             },
             tables: tables
                 .iter()
@@ -1280,6 +1350,7 @@ pub fn train(
         obs: schema.as_metadata_str().to_owned(),
         settings,
         rng: rng.get_seed(),
+        gate: Gate::default(),
     };
     let library = match path("SHUAI_HUMANS") {
         Some(folder) if settings.humans > 0.0 => library::read(&folder)?,
@@ -1415,7 +1486,11 @@ pub fn train(
     let started = Instant::now();
     while state.round < last_round {
         let progress = state.round as f32 / state.rounds as f32;
-        starts.set_progress(progress);
+        starts.set_progress(if settings.gated_curriculum {
+            state.gate.progress()
+        } else {
+            progress
+        });
         if settings.league > 0.0 && state.round > 0 && state.round.is_multiple_of(League::ROUNDS) {
             let rival = league.pick(&mut rng).to_vec();
             stream.load_rival(&rival)?;
@@ -1585,6 +1660,13 @@ pub fn train(
             }
         }
 
+        if settings.gated_curriculum {
+            let (decided, open) = (rollout.tally.iter()).fold((0, 0), |(decided, open), one| {
+                (decided + one.decided, open + one.open)
+            });
+            state.gate.count(decided, open);
+        }
+
         let updates = (state.updates - before) as f32;
         let policy_mean = |sum: f32| sum / total.policy_boards.max(1.0);
         let critic_mean = |sum: f32| sum / total.critic_boards.max(1.0);
@@ -1620,6 +1702,7 @@ pub fn train(
             "still_economy_mse": total.still_error.map(critic_mean),
             "dream": dreamt.iter().map(|one| one.show()).collect::<Vec<_>>(),
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
+            "stage": settings.gated_curriculum.then_some(state.gate.stage),
             "advantage_deviation": deviation,
             "value_explained": value_explained,
             "land": rollout.growth.map(|[land, seats]| land / seats.max(1.0)),
@@ -2522,6 +2605,7 @@ const _: () = assert!(PASS <= u16::MAX as usize);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::curriculum::distance_stage;
     use shuai_search::softmax;
 
     use crate::loss::logits;
@@ -2556,6 +2640,32 @@ mod tests {
             value_target: 0.0,
             win_target: 0.0,
         }
+    }
+
+    #[test]
+    fn the_gate_follows_the_share_of_decided_games() {
+        let mut gate = Gate::default();
+        for _ in 0..40 {
+            gate.count(50, 50);
+        }
+        assert_eq!(gate.stage, 0);
+        for _ in 0..200 {
+            gate.count(90, 10);
+        }
+        assert_eq!(gate.stage, DISTANCE_STAGES.len() - 1);
+        for (stage, &expected) in DISTANCE_STAGES.iter().enumerate() {
+            let gate = Gate {
+                stage,
+                decided: 0.0,
+            };
+            assert_eq!(distance_stage(gate.progress()), expected);
+        }
+        gate.count(0, 0);
+        assert_eq!(gate.stage, DISTANCE_STAGES.len() - 1);
+        for _ in 0..200 {
+            gate.count(0, 100);
+        }
+        assert_eq!(gate.stage, 0);
     }
 
     #[test]
