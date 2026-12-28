@@ -14,7 +14,7 @@ Can better inputs make search worth more? [One batch of rollouts](../experiments
 | [Belief](belief.md) | What did fog hide? Where can enemy armies go? Which replies can we skip? |
 | [Representation](representation.md) | Can the network tell two moves apart? Would predicting changes help? |
 | [Training](training.md) | What teaches a first win? Do economic forecasts, stronger teachers or more opponents improve play? |
-| [Strategy](strategy.md) | When should Shuai wait, scout, gather, defend or commit to an attack? |
+| [Strategy](strategy.md) | When should Shuai wait, scout, gather, defend or commit to an attack? [How can it recover from a deficit?](strategy.md#when-should-shuai-stop-attacking) |
 | [Openings](openings.md) | What can we prove? Which equally large opening leaves a better position? |
 | [Simulation](simulation.md) | Can we trust the rules, generated maps, opponents and test clock? |
 | [Performance](performance.md) | Which work belongs on the CPU or the card? Can we reproduce a speedup? |

@@ -30,6 +30,16 @@ Compare the current policy with distance fields, recent move history and a targe
 
 Compare short and long gathers before a strike. Include a passive opponent that waits for roughly 50 troops and rushes, a defender that concentrates early and a player that expands instead. Randomize timing within a style. A rally point that always selects home can trap the entire army there. Check the route taken after gathering.
 
+## When should Shuai stop attacking?
+
+**Open.** In observed games V4800 often wins close fights but appears to keep attacking when it needs more income. The [checkpoint comparison](../experiments/2026-12-29-v4800.md) leaves that question open. A late game can start with a winning attack. Training on endings alone may give the policy few chances to practice recovery.
+
+For [#26](https://github.com/Stanley5249/shuai/issues/26), freeze one position per held-out replay before comparing V4800 and V2000. Reconstruct both players' observations and memory. Define bands for visible army and land gaps before scoring. Keep mixed leads separate. Match game phase and immediate threats. Give each checkpoint the same seat, opponents and seeds.
+
+Compare pressure, [taking a city](#when-is-a-city-worth-taking), expansion and defense. Count reachable, affordable cities and check whether the policy considered each one. Record army and land gaps after 50 and 200 ticks. Report earlier finishes separately so a fast win never counts as a failure to recover. Report wins, losses, draws and uncertainty by map for each band.
+
+If pressure repeatedly costs wins, compare ordinary self-play with training on validated deficit positions at equal compute and fixed reward. Check that gains on unseen deficits preserve wins from even positions and leads. Test [reward changes](https://github.com/Stanley5249/shuai/issues/20) separately.
+
 ## When is a city worth taking?
 
 **Open.** A neutral city may be excluded from paths through the map and still be a valid destination. Check its reachable neighbors before blaming a policy that never takes cities. Measure time to recoup the spent army, the chance of losing the city and the exposure of the route home.

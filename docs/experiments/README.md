@@ -4,6 +4,8 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 
 | Question | Evidence |
 | --- | --- |
+| Can V4800 win from behind? | [Checkpoint results and limits of the city count](2026-12-29-v4800.md) |
+| Should GeoViT replace V4800? | [Paired games and a live order audit](2026-12-29-geovit.md) |
 | Can the network distinguish tied attacks by seat? | [Seat inputs, historical replay checks and swap outcomes](2026-12-28-readiness.md) |
 | Should Shuai defend or trade generals? | [Forced swaps and a defense puzzle](2026-12-28-general-swap.md) |
 | Do later checkpoints beat older opponents? | [Historical league](2026-12-26-league.md) |
