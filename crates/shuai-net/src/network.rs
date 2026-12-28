@@ -26,6 +26,9 @@ pub enum NetworkError {
     /// A tensor has another size than the shape asks for.
     #[error("tensor {0} has the wrong size or type")]
     Tensor(String),
+    /// Training diverged. Such a network still picks legal moves, so it would lose unnoticed.
+    #[error("tensor {0} has weights that are not finite")]
+    Diverged(String),
 }
 
 /// How large a network is.
@@ -329,7 +332,11 @@ impl Network {
                 return Err(NetworkError::Tensor(name));
             }
             let (numbers, _) = tensor.data().as_chunks::<4>();
+            let first = weights.len();
             weights.extend(numbers.iter().map(|&bytes| f32::from_le_bytes(bytes)));
+            if !weights[first..].iter().all(|weight| weight.is_finite()) {
+                return Err(NetworkError::Diverged(name));
+            }
         }
         Ok(Self::new(shape, weights).with_schema(schema))
     }
@@ -819,6 +826,16 @@ mod tests {
         dynamics: 0,
         spatial: true,
     };
+
+    #[test]
+    fn diverged_weights_do_not_load() {
+        let mut network = Network::random(SMALL, &mut Rng::with_seed(3));
+        *network.weights.last_mut().unwrap() = f32::NAN;
+        assert!(matches!(
+            Network::decode(&network.encode()),
+            Err(NetworkError::Diverged(_))
+        ));
+    }
 
     #[test]
     fn geovit_round_trips_and_rejects_incompatible_metadata() {
