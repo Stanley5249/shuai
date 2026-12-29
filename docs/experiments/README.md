@@ -19,6 +19,7 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 | Why did PPO stop improving, and why does Human.exe still win? | [Imitation, land and army size](2026-12-27-imitation.md) |
 | Does playing moves forward on the card help? | [Rollout search](2026-12-27-rollout-search.md) |
 | Does a larger search budget choose better moves? | [Budgets, trees and beliefs on fixed positions](2026-12-27-search-budget.md) |
+| Can OpenVINO replace our own forward pass? How much can a faster host save in training? | [One runtime for processors](2026-12-30-one-runtime.md) |
 | Can the search run without a Tenstorrent card? | [OpenVINO on an Intel GPU and processor](2026-12-28-openvino-search.md) |
 | Can a small network learn the economy and dynamics, and does latent search help? | [Lessons, league and live games](2026-12-27-latent-economy.md) |
 | Did more training or more search help? | [Paired development games](2026-12-26-search.md) |

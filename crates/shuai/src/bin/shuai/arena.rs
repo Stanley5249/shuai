@@ -134,7 +134,7 @@ pub fn run(args: &Args) -> Result<()> {
         spec.freeze()?;
     }
     let searches = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
-    let compute = args.compute.or(Device::Cpu);
+    let compute = args.compute.or(Device::DEFAULT);
     let threads = args.threads.unwrap_or(if specs.iter().any(searches) {
         // Each decision fills a batch by itself.
         8

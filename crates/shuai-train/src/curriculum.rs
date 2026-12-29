@@ -15,8 +15,6 @@ pub enum Tier {
 }
 
 impl Tier {
-    pub const ALL: [Self; 3] = [Self::Tactical, Self::Medium, Self::Full];
-
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -33,29 +31,6 @@ impl Tier {
             Self::Medium => 500,
             Self::Full => 1500,
         }
-    }
-}
-
-/// Samples a tier according to training progress in `[0.0, 1.0]`.
-///
-/// Early rounds emphasize fast decisive tactical boards to bootstrap terminal reward signal;
-/// later rounds shift to mostly full maps while keeping a small tactical refresher slice.
-#[must_use]
-pub fn sample_tier(progress: f32, rng: &mut Rng) -> Tier {
-    let (tactical, medium) = if progress < 0.25 {
-        (0.15, 0.25)
-    } else if progress < 0.60 {
-        (0.10, 0.15)
-    } else {
-        (0.05, 0.10)
-    };
-    let roll = rng.f32();
-    if roll < tactical {
-        Tier::Tactical
-    } else if roll < tactical + medium {
-        Tier::Medium
-    } else {
-        Tier::Full
     }
 }
 
@@ -333,7 +308,7 @@ mod tests {
     #[test]
     fn curriculum_generates_valid_connected_games_for_every_tier() {
         let mut rng = Rng::with_seed(42);
-        for tier in Tier::ALL {
+        for tier in [Tier::Tactical, Tier::Medium, Tier::Full] {
             for _ in 0..100 {
                 let (_, _, game, homes, limit) = build_game(tier, &mut rng);
                 assert!(limit > game.turn());

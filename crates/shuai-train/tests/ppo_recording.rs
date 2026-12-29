@@ -119,7 +119,7 @@ done
         .env("SHUAI_LEAGUE", "league")
         .env("SHUAI_PPO", "ticks=2,epochs=1,burn_in=1,small_maps=2.5")
         .env("RAYON_NUM_THREADS", "2")
-        .args(["start", "ppo", "731", "1"]);
+        .args(["start", "731", "1"]);
     let result = cmd.output().unwrap();
     assert!(
         result.status.success(),

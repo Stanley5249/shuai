@@ -40,7 +40,7 @@ The [economy-only comparison](../experiments/2026-12-27-search-controls.md#did-p
 
 **Open.** Save the move distribution from a larger development search and the difference in estimated value between candidates. Compare learning its visits, learning its favorite move and using only self-play outcomes. Include uncertain roots where the teacher changed its mind. A cheap student must beat its original policy with search off. Charge the teacher's time to training.
 
-Human games from `SHUAI_HUMANS` are another possible teacher. Compare a short imitation phase with a continuing fraction of demonstrations. Score against unseen play styles as well as the teacher. [Imitation trials](../experiments/2026-12-27-imitation.md) show why imitation accuracy alone can mislead.
+Human games are not a teacher, because Shuai [trains only against itself](../decisions.md#train-only-with-ppo-against-its-own-checkpoints). [Imitation trials](../experiments/2026-12-27-imitation.md) show why imitation accuracy alone can mislead.
 
 ## Can the policy improve while the critic learns?
 

@@ -1,17 +1,19 @@
 //! Runs the Shuai network with [OpenVINO] on Intel graphics and on processors.
 //!
-//! The library loads when the first evaluator starts, so this crate builds without it. The
-//! default environment of the project's `pyproject.toml` has it.
+//! The library loads when the first evaluator starts, so this crate builds without it. `pixi
+//! install` puts it in the default environment of the project, where this crate looks first.
 //!
 //! [OpenVINO]: https://docs.openvino.ai/2026/index.html
 
 mod ir;
 
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
 
 use openvino::{
-    Core, DeviceType, ElementType, InferRequest, InferenceError, PropertyKey, RwPropertyKey,
+    Core, DeviceType, ElementType, InferRequest, InferenceError, Model, PropertyKey, RwPropertyKey,
     SetupError, Shape, Tensor,
 };
 use shuai_net::{Evaluator, INPUTS, Network, OUTPUTS, PATCH, SIDE, TOKENS};
@@ -28,19 +30,26 @@ const BATCHES: [usize; 5] = [128, 64, 32, 8, 1];
 /// Where OpenVINO runs the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Device {
-    /// The processor, with this many threads.
-    Cpu { threads: usize },
+    /// The processor. `games` threads can ask at the same time, and share `threads` cores.
+    Cpu { threads: usize, games: usize },
     /// The first Intel GPU.
     Gpu,
+}
+
+impl Device {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cpu { .. } => "CPU",
+            Self::Gpu => "GPU",
+        }
+    }
 }
 
 /// Why OpenVINO cannot run the network.
 #[derive(Debug, Error)]
 pub enum OpenVinoError {
     /// The library is not installed, or the system does not find it.
-    #[error(
-        "OpenVINO is not on the library path. Start the program with `pixi run` in the project"
-    )]
+    #[error("OpenVINO is not installed. Run `pixi install` in the project")]
     Missing(#[source] SetupError),
     /// The library has no plugin or driver for the device.
     #[error("OpenVINO finds no {wanted} here, only {found}")]
@@ -54,11 +63,49 @@ pub enum OpenVinoError {
 ///
 /// Larger maps than 24x24 run on the reference instead.
 pub struct OpenVinoEvaluator {
-    /// A request for each of [`BATCHES`]. The device computes one at a time anyway.
-    requests: Mutex<Vec<InferRequest>>,
+    core: Mutex<Core>,
+    /// One for each of [`BATCHES`].
+    pools: [Pool; BATCHES.len()],
     device: Device,
     fallback: Arc<Network>,
 }
+
+/// The network for one number of boards, and the requests that no thread uses.
+struct Pool {
+    graph: Model,
+    /// The free requests, and how many exist.
+    requests: Mutex<(Vec<InferRequest>, usize)>,
+    returned: Condvar,
+}
+
+impl Pool {
+    /// Runs `job` with a request of its own. Without a free one it makes another, up to `most`.
+    fn with<T>(
+        &self,
+        most: usize,
+        make: impl FnOnce(&Model) -> Result<InferRequest, InferenceError>,
+        job: impl FnOnce(&mut InferRequest) -> Result<T, InferenceError>,
+    ) -> Result<T, InferenceError> {
+        let mut requests = (self.returned)
+            .wait_while(self.requests.lock().expect(NO_PANIC), |(free, count)| {
+                free.is_empty() && *count == most
+            })
+            .expect(NO_PANIC);
+        let free = requests.0.pop();
+        requests.1 += usize::from(free.is_none());
+        drop(requests);
+        let mut request = match free {
+            Some(request) => request,
+            None => make(&self.graph)?,
+        };
+        let result = job(&mut request);
+        self.requests.lock().expect(NO_PANIC).0.push(request);
+        self.returned.notify_one();
+        result
+    }
+}
+
+const NO_PANIC: &str = "nothing panics while it holds the requests";
 
 impl fmt::Debug for OpenVinoEvaluator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -77,15 +124,18 @@ impl OpenVinoEvaluator {
     /// # Panics
     /// Panics if the network has more weights than a tensor can hold.
     pub fn new(network: Arc<Network>, device: Device) -> Result<Self, OpenVinoError> {
-        // Loads the library, which every other call needs.
+        // Without the environment of the project, the next call looks in the system.
+        let _ = openvino_sys::library::load_from(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.pixi/envs/default")
+                .join(if cfg!(windows) { "Library/bin" } else { "lib" })
+                .join(format!("{DLL_PREFIX}openvino_c{DLL_SUFFIX}")),
+        );
         let mut core = Core::new().map_err(|error| match error {
             SetupError::Inference(error) => OpenVinoError::Call(error),
             missing @ SetupError::Loading(_) => OpenVinoError::Missing(missing),
         })?;
-        let name = match device {
-            Device::Cpu { .. } => "CPU",
-            Device::Gpu => "GPU",
-        };
+        let name = device.name();
         let found: Vec<String> = (core.available_devices()?.iter())
             .map(ToString::to_string)
             .collect();
@@ -97,57 +147,79 @@ impl OpenVinoEvaluator {
             });
         }
         let target = || DeviceType::from(name);
-        core.set_property(&target(), &RwPropertyKey::HintPerformanceMode, "LATENCY")?;
         match device {
-            Device::Cpu { threads } => {
-                core.set_property(
-                    &target(),
-                    &RwPropertyKey::InferenceNumThreads,
-                    &threads.max(1).to_string(),
-                )?;
+            Device::Cpu { threads, games } => {
+                let threads = (threads / games.max(1)).max(1);
+                for (key, value) in [
+                    (RwPropertyKey::NumStreams, "1".to_owned()),
+                    (RwPropertyKey::InferenceNumThreads, threads.to_string()),
+                    // Several programs would otherwise crowd on the same cores.
+                    (RwPropertyKey::HintEnableCpuPinning, "NO".to_owned()),
+                ] {
+                    core.set_property(&target(), &key, &value)?;
+                }
             }
             Device::Gpu => {
+                core.set_property(&target(), &RwPropertyKey::HintPerformanceMode, "LATENCY")?;
                 core.set_property(&target(), &RwPropertyKey::HintInferencePrecision, "f16")?;
             }
         }
-        let requests = (BATCHES.iter())
-            .map(|&boards| {
-                let model = ir::write(&network, boards);
-                let size = i64::try_from(model.numbers.len()).expect("a network is small");
-                let mut numbers = Tensor::new(ElementType::U8, &Shape::new(&[size])?)?;
-                numbers.get_raw_data_mut()?.copy_from_slice(&model.numbers);
-                let model = core.read_model_from_buffer(model.graph.as_bytes(), Some(&numbers))?;
-                core.compile_model(&model, target())?.create_infer_request()
-            })
-            .collect::<Result<_, InferenceError>>()?;
+        let mut pools = Vec::with_capacity(BATCHES.len());
+        for boards in BATCHES {
+            let model = ir::write(&network, boards);
+            let size = i64::try_from(model.numbers.len()).expect("a network is small");
+            let mut numbers = Tensor::new(ElementType::U8, &Shape::new(&[size])?)?;
+            numbers.get_raw_data_mut()?.copy_from_slice(&model.numbers);
+            let graph = core.read_model_from_buffer(model.graph.as_bytes(), Some(&numbers))?;
+            let first = compile(&mut core, &graph, device)?;
+            pools.push(Pool {
+                graph,
+                requests: Mutex::new((vec![first], 1)),
+                returned: Condvar::new(),
+            });
+        }
         let full_name = core.get_property(&target(), &PropertyKey::DeviceFullName)?;
         tracing::info!(device = full_name, "OpenVINO is ready");
         Ok(Self {
-            requests: Mutex::new(requests),
+            core: Mutex::new(core),
+            pools: (pools.try_into().ok()).expect("each batch has a pool"),
             device,
             fallback: network,
         })
     }
 
     fn infer(&self, inputs: &[f32], outputs: &mut Vec<f32>) -> Result<(), InferenceError> {
-        let mut requests = self.requests.lock().expect("no call panics");
+        let most = match self.device {
+            Device::Cpu { games, .. } => games.max(1),
+            Device::Gpu => 1,
+        };
+        let make =
+            |graph: &Model| compile(&mut self.core.lock().expect(NO_PANIC), graph, self.device);
         let mut rest = inputs;
         while !rest.is_empty() {
-            let count = rest.len() / BOARD;
-            let index = batch(count);
+            let index = batch(rest.len() / BOARD);
             let (now, later) = rest.split_at(rest.len().min(BATCHES[index] * BOARD));
             rest = later;
-            let request = &mut requests[index];
-            let mut tensor = request.get_input_tensor()?;
-            let slots = tensor.get_data_mut::<f32>()?;
-            slots[..now.len()].copy_from_slice(now);
-            slots[now.len()..].fill(0.0);
-            request.infer()?;
-            let answers = request.get_output_tensor()?;
-            outputs.extend_from_slice(&answers.get_data::<f32>()?[..now.len() / BOARD * ANSWER]);
+            self.pools[index].with(most, make, |request| {
+                let mut tensor = request.get_input_tensor()?;
+                let slots = tensor.get_data_mut::<f32>()?;
+                slots[..now.len()].copy_from_slice(now);
+                slots[now.len()..].fill(0.0);
+                request.infer()?;
+                let answers = request.get_output_tensor()?;
+                let answers = answers.get_data::<f32>()?;
+                outputs.extend_from_slice(&answers[..now.len() / BOARD * ANSWER]);
+                Ok(())
+            })?;
         }
         Ok(())
     }
+}
+
+/// Requests of one compiled network would wait for each other, so each gets its own.
+fn compile(core: &mut Core, graph: &Model, device: Device) -> Result<InferRequest, InferenceError> {
+    core.compile_model(graph, device.name().into())?
+        .create_infer_request()
 }
 
 /// Returns the largest batch that `count` boards fill to three quarters, or else the smallest.
@@ -206,7 +278,6 @@ mod tests {
         assert_eq!(sizes(300), [128, 128, 32, 8, 1, 1, 1, 1]);
     }
 
-    /// The runtime is not on every computer. `pixi run` finds it.
     #[test]
     #[ignore = "needs the OpenVINO runtime"]
     fn every_device_answers_like_the_reference() {
@@ -226,7 +297,16 @@ mod tests {
             .collect();
         let expected = network.forward_batch(&inputs, count);
         let mut tested = 0;
-        for (device, limit) in [(Device::Cpu { threads: 2 }, 1e-4), (Device::Gpu, 1e-2)] {
+        for (device, limit) in [
+            (
+                Device::Cpu {
+                    threads: 2,
+                    games: 2,
+                },
+                1e-4,
+            ),
+            (Device::Gpu, 1e-2),
+        ] {
             let evaluator = match OpenVinoEvaluator::new(Arc::clone(&network), device) {
                 Err(OpenVinoError::Device { .. }) if device == Device::Gpu => continue,
                 evaluator => evaluator.unwrap(),

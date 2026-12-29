@@ -38,12 +38,6 @@ pub struct Lesson {
 }
 
 impl Lesson {
-    pub fn new(outputs: &[Bf16]) -> Self {
-        let mut lesson = Self::default();
-        lesson.reset(outputs);
-        lesson
-    }
-
     pub fn reset(&mut self, outputs: &[Bf16]) {
         assert_eq!(outputs.len(), BOARD_OUTPUTS);
         self.outputs.clear();
@@ -197,11 +191,6 @@ impl Lesson {
             *target = (slope * share).into();
         }
     }
-}
-
-/// Returns the logits of some actions.
-pub fn logits(answer: Answer<'_>, actions: &[u16]) -> Vec<f32> {
-    (actions.iter().map(|&action| answer.action(action.into()))).collect()
 }
 
 const _: () = assert!(OUTPUTS == 96 && PASS <= u16::MAX as usize);

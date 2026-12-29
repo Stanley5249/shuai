@@ -6,7 +6,7 @@ A model ID is the SHA-256 of one inference file. Two files with identical policy
 
 ```sh
 cargo build --release -p shuai-train
-tt-pilot run target/release/shuai-train start ppo 731 300
+tt-pilot run target/release/shuai-train start 731 300
 tt-pilot run target/release/shuai-train resume "$id"
 ```
 

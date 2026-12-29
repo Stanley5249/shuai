@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
+use std::hint::select_unpredictable as select;
 use std::sync::OnceLock;
 
 use shuai_sim::prelude::{Attack, Game, Position, Terrain, View};
@@ -449,24 +450,32 @@ impl Observer {
         opponent
     }
 
-    /// Iterates over the actions that the rules allow now, without the pass.
-    pub fn actions(&self) -> impl Iterator<Item = usize> {
-        (0..self.armies.len())
-            .filter(|&tile| self.is_mine(tile) && self.armies[tile] > 1)
-            .flat_map(move |tile| {
-                let slot = self.frame.slot(tile);
-                let open = move |next: Option<usize>| {
-                    next.is_some_and(|next| self.terrain[next] != Terrain::Mountain)
-                };
-                (self.frame.around(tile).into_iter().enumerate())
-                    .filter(move |&(_, next)| open(next))
-                    .flat_map(move |(direction, _)| {
-                        let action = slot * 8 + direction * 2;
-                        // Half of two is one army, and so is all that can leave.
-                        let halves = if self.armies[tile] > 2 { 2 } else { 1 };
-                        action..action + halves
-                    })
-            })
+    /// Returns the actions that the rules allow now, without the pass.
+    ///
+    /// # Panics
+    /// Panics if an action does not fit its type, which [`Frame::new`] rules out.
+    #[must_use]
+    pub fn actions(&self) -> Vec<u16> {
+        let mut actions = Vec::with_capacity(512);
+        for tile in 0..self.armies.len() {
+            let army = self.armies[tile];
+            if !self.is_mine(tile) || army <= 1 {
+                continue;
+            }
+            // Every action of the tile is written, and the next one replaces what is not legal.
+            let first = u16::try_from(self.frame.slot(tile) * 8).expect("actions are few");
+            let (mut legal, mut count) = ([0; 9], 0);
+            for (side, next) in (0..).zip(self.frame.around(tile)) {
+                let is_open = next.is_some_and(|next| self.terrain[next] != Terrain::Mountain);
+                legal[count] = first + 2 * side;
+                count += usize::from(is_open);
+                // Half of two is one army, and so is all that can leave.
+                legal[count] = first + 2 * side + 1;
+                count += usize::from(is_open && army > 2);
+            }
+            actions.extend_from_slice(&legal[..count]);
+        }
+        actions
     }
 
     fn is_mine(&self, tile: usize) -> bool {
@@ -549,68 +558,48 @@ impl Observer {
     /// # Panics
     /// Panics if `frame.grid() != self.frame().grid()` or `inputs.len() != frame.tokens() * INPUTS`.
     pub fn encode_for(&self, frame: &Frame, inputs: &mut [f32]) {
-        self.encode_mapped(frame, inputs, 0.0, |value| value);
-    }
-
-    /// Writes what the network reads, converting each written value through `map`.
-    ///
-    /// Unwritten slots stay `zero`, avoiding an intermediate `f32` buffer when targeting narrower
-    /// device formats such as BF16.
-    ///
-    /// # Panics
-    /// Panics if `frame.grid() != self.frame().grid()` or `inputs.len() != frame.tokens() * INPUTS`.
-    pub fn encode_mapped<T: Copy>(
-        &self,
-        frame: &Frame,
-        inputs: &mut [T],
-        zero: T,
-        map: impl Fn(f32) -> T,
-    ) {
         assert_eq!(inputs.len(), frame.tokens() * INPUTS);
-        inputs.fill(zero);
-        let globals = self.encode_each(frame, &map, |index, value| inputs[index] = value);
-        let globals = globals.map(map);
+        inputs.fill(0.0);
+        let globals = self.encode_each(
+            frame,
+            |value| value,
+            |start, cell| inputs[start..][..CHANNELS].copy_from_slice(cell),
+        );
         for token in inputs.as_chunks_mut::<INPUTS>().0 {
             token[CELLS * CHANNELS..].copy_from_slice(&globals);
         }
     }
 
-    /// Passes each number that a cell has to `put`, with its index in the inputs, and returns the
-    /// numbers that end every token.
+    /// Passes the numbers of each cell to `put`, with the index of the first one in the inputs, and
+    /// returns the numbers that end every token. Cells outside of the map are zero and do not come.
     ///
-    /// No index comes twice, and what does not come is zero. This lets sparse formats skip the
-    /// zeros, which are most of the inputs.
+    /// Most numbers are computed for every tile and set to zero where they do not apply, because
+    /// the games of a batch differ so much that a processor cannot predict the branches.
     ///
     /// # Panics
     /// Panics if `frame.grid() != self.frame().grid()`.
     #[expect(
         clippy::cast_precision_loss,
         clippy::too_many_lines,
-        reason = "armies and turns fit f32; single pass over tiles avoids extra scratch reads"
+        reason = "armies and turns fit f32, and one pass over the tiles writes all channels"
+    )]
+    #[expect(
+        clippy::needless_bitwise_bool,
+        reason = "the processor often guesses these branches wrong"
     )]
     pub fn encode_each<T: Copy>(
         &self,
         frame: &Frame,
         map: impl Fn(f32) -> T,
-        mut put: impl FnMut(usize, T),
+        mut put: impl FnMut(usize, &[T; CHANNELS]),
     ) -> [f32; GLOBALS] {
-        #[derive(Default)]
-        struct EncodeScratch {
-            blocked: Vec<bool>,
-            from_home: Vec<u16>,
-            from_enemy: Vec<u16>,
-            from_goal: Vec<u16>,
-            fog_gen_prior: Vec<f32>,
-            queue: Vec<u16>,
-            exp_lut: Vec<f32>,
-        }
         thread_local! {
-            static SCRATCH: RefCell<EncodeScratch> = RefCell::new(EncodeScratch::default());
+            static SCRATCH: RefCell<Scratch> = RefCell::default();
         }
 
         assert_eq!(frame.grid(), self.frame.grid());
         let size = self.armies.len();
-        let min_gen_dist = self.effective_min_general_distance();
+        let least_distance = self.effective_min_general_distance();
         let my_total_army = self
             .my_scores
             .front()
@@ -621,26 +610,21 @@ impl Observer {
             .map_or((1.0, 1.0), |&(army, land)| {
                 ((army as f32).max(1.0), (land as f32).max(1.0))
             });
-        let zero = map(0.0);
-        let one = map(1.0);
-        let neg_one = map(-1.0);
-        let half = map(0.5);
-        let quarter = map(0.25);
+        let [zero, one, threat, own_edge, still_edge] = [0.0, 1.0, -1.0, 0.5, 0.25].map(&map);
+        let flag = |is_set: bool| select(is_set, one, zero);
+        let near = |distance: u16| {
+            // The longest listed distance stands for one that does not exist.
+            let listed = NEAR[usize::from(distance).min(NEAR.len() - 1)];
+            let is_listed = usize::from(distance) < NEAR.len() - 1 || distance == FAR;
+            map(if is_listed {
+                listed
+            } else {
+                nearness(distance)
+            })
+        };
 
         SCRATCH.with_borrow_mut(|scratch| {
-            scratch.blocked.clear();
-            scratch.blocked.reserve(size);
-            let mut has_seen_enemy = false;
-            for tile in 0..size {
-                let terrain = self.terrain[tile];
-                let is_blocked = matches!(terrain, Terrain::Mountain | Terrain::FogObstacle)
-                    || (self.is_city[tile] && terrain == Terrain::Empty);
-                scratch.blocked.push(is_blocked);
-                if self.is_enemy(tile) {
-                    has_seen_enemy = true;
-                }
-            }
-
+            let has_seen_enemy = self.fill_sides(scratch);
             Self::fill_distances(
                 frame,
                 &scratch.blocked,
@@ -660,167 +644,69 @@ impl Observer {
                 scratch.from_enemy.clear();
                 scratch.from_enemy.resize(size, FAR);
             }
+            let (goal, unseen_fog) = self.guess_general(frame, least_distance, scratch);
+            Self::fill_distances(
+                frame,
+                &scratch.blocked,
+                goal.into_iter(),
+                &mut scratch.from_goal,
+                &mut scratch.queue,
+            );
 
-            // Legal fog-general prior over candidate tiles.
-            scratch.fog_gen_prior.clear();
-            scratch.fog_gen_prior.resize(size, 0.0);
-            let mut unseen_fog = 0_usize;
-            let mut best_prior_tile = None;
-            let mut best_prior_val = 0.0_f32;
-            if let Some(eh) = self.enemy_home {
-                scratch.fog_gen_prior[eh] = 1.0;
-                best_prior_tile = Some(eh);
-            } else {
-                let mut gen_sum = 0.0_f32;
-                for tile in 0..size {
-                    if self.is_seen[tile] || self.terrain[tile] != Terrain::Fog {
-                        continue;
-                    }
-                    unseen_fog += 1;
-                    if frame.distance(tile, self.home) < min_gen_dist {
-                        continue;
-                    }
-                    let d_home = f32::from(scratch.from_home[tile].min(64));
-                    let mut open_neighbors = 0_u32;
-                    for n in frame.around_raw(tile) {
-                        if n != u16::MAX
-                            && !matches!(
-                                self.terrain[usize::from(n)],
-                                Terrain::Mountain | Terrain::FogObstacle
-                            )
-                        {
-                            open_neighbors += 1;
-                        }
-                    }
-                    let mut w = (0.5 + 0.25 * open_neighbors as f32) * (1.0 + d_home / 16.0);
-                    if has_seen_enemy {
-                        let d_enemy = scratch.from_enemy[tile];
-                        if d_enemy < FAR {
-                            w *= 1.0 + 3.0 / (1.0 + f32::from(d_enemy) / 4.0);
-                        }
-                    }
-                    scratch.fog_gen_prior[tile] = w;
-                    gen_sum += w;
-                    if w > best_prior_val {
-                        best_prior_val = w;
-                        best_prior_tile = Some(tile);
-                    }
-                }
-                if gen_sum > 0.0 {
-                    for val in &mut scratch.fog_gen_prior {
-                        *val /= gen_sum;
-                    }
-                }
-            }
-
-            let goal_source = self.enemy_home.or(best_prior_tile);
-            if goal_source.is_some() {
-                Self::fill_distances(
-                    frame,
-                    &scratch.blocked,
-                    goal_source.into_iter(),
-                    &mut scratch.from_goal,
-                    &mut scratch.queue,
-                );
-            } else {
-                scratch.from_goal.clear();
-                scratch.from_goal.resize(size, FAR);
-            }
-
-            let from_home = &scratch.from_home;
-            let from_enemy = &scratch.from_enemy;
-            let from_goal = &scratch.from_goal;
-            let fog_gen_prior = &scratch.fog_gen_prior;
             let enemy_radius = enemy_total_land.sqrt().max(2.0);
             let unseen_density = (enemy_total_land / unseen_fog.max(1) as f32).clamp(0.0, 1.0);
-            let nearest_enemy_home = if has_seen_enemy {
-                (0..size)
-                    .filter(|&t| self.is_enemy(t) && from_home[t] < FAR)
-                    .map(|t| from_home[t])
-                    .min()
-                    .unwrap_or(FAR)
-            } else {
-                FAR
-            };
-            let home_under_pressure = nearest_enemy_home <= 7;
-
-            // Precompute exact exp(-d / enemy_radius) only for distances that appear.
-            scratch.exp_lut.clear();
-            if has_seen_enemy {
-                let mut max_fog_dist = 0_usize;
-                for tile in 0..size {
-                    if self.terrain[tile] == Terrain::Fog {
-                        let d_e = from_enemy[tile];
-                        if d_e < FAR {
-                            max_fog_dist = max_fog_dist.max(usize::from(d_e));
-                        }
-                    }
-                }
-                if max_fog_dist > 0 {
-                    scratch.exp_lut.reserve(max_fog_dist + 1);
-                    for d in 0..=max_fog_dist {
-                        scratch.exp_lut.push(
-                            (-f32::from(u16::try_from(d).unwrap_or(FAR)) / enemy_radius).exp(),
-                        );
-                    }
-                }
+            let (mut nearest_enemy, mut furthest) = (FAR, 0);
+            for tile in 0..size {
+                let is_enemy = self.is_enemy(tile);
+                nearest_enemy = nearest_enemy.min(select(is_enemy, scratch.from_home[tile], FAR));
+                let distance = scratch.from_enemy[tile];
+                furthest = furthest.max(select(distance == FAR, 0, distance));
             }
-            let exp_lut = &scratch.exp_lut;
+            let is_pressed = nearest_enemy <= 7;
+            scratch.enemy_reach.clear();
+            (scratch.enemy_reach)
+                .extend((0..=furthest).map(|steps| (-f32::from(steps) / enemy_radius).exp()));
 
-            let near = |distance: u16| {
-                if distance == FAR {
-                    zero
-                } else {
-                    map(1.0 / (1.0 + f32::from(distance) / 4.0))
-                }
-            };
-            let is_end = |attack: Option<Attack>, tile| attack.is_some_and(|step| step.end == tile);
+            // What makes a tile worth a move to it, by the bits of [`Side::kind`].
+            let worth: [T; 16] = std::array::from_fn(|kind| {
+                let has = |bit: u8| kind & usize::from(bit) != 0;
+                map(match (has(MINE), has(ENEMY), has(CITY), has(VISIBLE)) {
+                    (true, ..) => 0.0,
+                    (_, true, true, _) => 0.8,
+                    (_, true, _, true) => 0.55,
+                    (_, true, ..) => 0.35,
+                    (_, _, true, _) => 0.3,
+                    _ => 0.15,
+                })
+            });
+            let (pressed_home, beside_home) = (map(0.6), map(-0.5));
+            let sides = &scratch.sides[..=size];
 
             for tile in 0..size {
-                let start = frame.cell_offset(tile);
-                let mut set = |channel: usize, value: T| put(start + channel, value);
+                let mut cell = [zero; CHANNELS];
+                let mut set = |channel: usize, value: T| cell[channel] = value;
                 let terrain = self.terrain[tile];
                 let is_visible = self.is_visible[tile];
+                let is_seen = self.is_seen[tile];
                 let army_i = self.armies[tile];
                 let army = army_i as f32;
                 let mine = self.is_mine(tile);
                 let enemy = self.is_enemy(tile);
+                let is_fog = terrain == Terrain::Fog;
 
                 // 0..12: Spatial & Terrain
                 set(0, one);
-                if mine {
-                    set(1, one);
-                }
-                if enemy && is_visible {
-                    set(2, one);
-                }
-                if is_visible && terrain == Terrain::Empty {
-                    set(3, one);
-                }
-                if !is_visible {
-                    set(4, one);
-                }
-                if !self.is_seen[tile] {
-                    set(5, one);
-                }
-                if terrain == Terrain::Mountain {
-                    set(6, one);
-                }
-                if terrain == Terrain::FogObstacle {
-                    set(7, one);
-                }
-                if self.is_city[tile] {
-                    set(8, one);
-                }
-                if self.home == tile {
-                    set(9, one);
-                }
-                if self.enemy_home == Some(tile) {
-                    set(10, one);
-                }
-                if enemy && !is_visible {
-                    set(11, one);
-                }
+                set(1, flag(mine));
+                set(2, flag(enemy & is_visible));
+                set(3, flag(is_visible & (terrain == Terrain::Empty)));
+                set(4, flag(!is_visible));
+                set(5, flag(!is_seen));
+                set(6, flag(terrain == Terrain::Mountain));
+                set(7, flag(terrain == Terrain::FogObstacle));
+                set(8, flag(self.is_city[tile]));
+                set(9, flag(tile == self.home));
+                set(10, flag(self.enemy_home == Some(tile)));
+                set(11, flag(enemy & !is_visible));
 
                 // 12..23: Multi-scale unclamped army features (distinguishes > 2000 & > 10000)
                 if mine {
@@ -828,12 +714,8 @@ impl Observer {
                     set(13, map(army / (army + 50.0)));
                     set(14, map(army / (army + 1000.0)));
                     set(15, map((army / my_total_army).clamp(0.0, 1.0)));
-                    if army_i > 1 {
-                        set(16, one);
-                    }
-                    if army_i > 2 {
-                        set(17, one);
-                    }
+                    set(16, flag(army_i > 1));
+                    set(17, flag(army_i > 2));
                 } else if enemy && is_visible {
                     set(18, map(logarithm_i32(army_i) / 10.0));
                     set(19, map(army / (army + 1000.0)));
@@ -845,160 +727,149 @@ impl Observer {
                 }
 
                 // 23..36: Memory, Fog Priors, Distances, History & Border Geometry
-                if self.is_seen[tile] {
-                    let age = self.turn - self.seen_at[tile];
-                    if age != 0 {
-                        set(23, map(logarithm_u32(age) / 7.0));
-                    }
-                }
-                let may_hide = if let Some(eh) = self.enemy_home {
-                    eh == tile
-                } else {
-                    !self.is_seen[tile]
-                        && terrain == Terrain::Fog
-                        && frame.distance(tile, self.home) >= min_gen_dist
-                };
-                if may_hide {
-                    set(24, one);
-                }
-                let prior = fog_gen_prior[tile];
-                if prior != 0.0 {
-                    set(25, map((prior * 20.0).min(1.0)));
-                }
-                if enemy && is_visible {
-                    set(26, one);
-                } else if enemy {
-                    set(26, map(0.85));
-                } else if terrain == Terrain::Fog {
-                    let d_e = from_enemy[tile];
-                    if d_e < FAR {
-                        let v = exp_lut
-                            .get(usize::from(d_e))
-                            .copied()
-                            .unwrap_or_else(|| (-f32::from(d_e) / enemy_radius).exp());
-                        set(26, map(v));
-                    } else if frame.distance(tile, self.home) >= 6 {
-                        set(26, map(unseen_density));
-                    } else {
-                        set(26, map(0.2 * unseen_density));
-                    }
-                }
-                if self.is_exposed[tile] {
-                    set(27, one);
-                }
-                set(28, near(from_home[tile]));
-                if has_seen_enemy {
-                    set(29, near(from_enemy[tile]));
-                }
-                set(30, near(from_goal[tile]));
-                if self.moves[0].is_some_and(|step| step.start == tile) {
-                    set(31, one);
-                }
-                if is_end(self.moves[0], tile) {
-                    set(32, one);
-                }
-                if is_end(self.moves[1], tile) {
-                    set(33, one);
-                }
-                let change = self.changes[tile];
-                if change != 0 {
-                    set(34, map(logarithm_i32(change) / 8.0));
-                }
+                let age = select(is_seen, self.turn - self.seen_at[tile], 0);
+                set(23, map(logarithm_u32(age) / 7.0));
+                let home_distance = frame.distance(tile, self.home);
+                let may_hide = !is_seen & is_fog & (home_distance >= least_distance);
+                let is_guess = self.enemy_home.map_or(may_hide, |home| home == tile);
+                set(24, flag(is_guess));
+                set(25, map((scratch.prior[tile] * 20.0).min(1.0)));
+                let from_enemy = scratch.from_enemy[tile];
+                let reach = scratch.enemy_reach[usize::from(from_enemy.min(furthest))];
+                let unseen = select(home_distance >= 6, unseen_density, 0.2 * unseen_density);
+                let hidden = select(from_enemy == FAR, unseen, reach);
+                let known = select(is_visible, 1.0, 0.85);
+                set(26, map(select(enemy, known, select(is_fog, hidden, 0.0))));
+                set(27, flag(self.is_exposed[tile]));
+                set(28, near(scratch.from_home[tile]));
+                set(29, near(from_enemy));
+                set(30, near(scratch.from_goal[tile]));
+                let [last, before] = self.moves;
+                set(31, flag(last.is_some_and(|step| step.start == tile)));
+                set(32, flag(last.is_some_and(|step| step.end == tile)));
+                set(33, flag(before.is_some_and(|step| step.end == tile)));
+                set(34, map(logarithm_i32(self.changes[tile]) / 8.0));
                 set(35, map(frame.border_norm(tile)));
 
                 // 36..52: Frame-aligned Directional Edges & Full/Half Action Outcomes (4 * 4)
                 let around = frame.around_raw(tile);
-                for (dir, neighbor) in around.into_iter().enumerate() {
-                    if neighbor == u16::MAX {
-                        continue;
-                    }
-                    let next = usize::from(neighbor);
-                    let next_terrain = self.terrain[next];
-                    if matches!(next_terrain, Terrain::Mountain | Terrain::FogObstacle) {
-                        continue;
-                    }
-                    let base = 36 + dir * 4;
-                    let next_mine = self.is_mine(next);
-                    let next_enemy = self.is_enemy(next);
-                    let next_vis = self.is_visible[next];
-                    let est_def = if next_mine {
-                        0
-                    } else if next_vis || next_enemy || self.is_city[next] {
-                        self.armies[next].max(0)
-                    } else {
-                        0
-                    };
-
-                    // Edge type / threat: preserve adjacent lethal threat signal (-1.0) on movable
-                    // own tiles too instead of masking it behind the positive move-availability flag.
-                    let threatened = next_enemy && next_vis && self.armies[next] - 1 > army_i;
-                    if mine && army_i > 1 {
+                let can_move = mine && army_i > 1;
+                for (base, neighbor) in (36..).step_by(4).zip(around) {
+                    // The last side stands for the outside, which is as closed as a mountain.
+                    let next = usize::from(neighbor).min(size);
+                    let beside = sides[next];
+                    let open = |value: T| select(beside.is_open, value, zero);
+                    let next_mine = beside.kind & MINE != 0;
+                    let quiet = select(can_move, select(next_mine, own_edge, one), still_edge);
+                    // An adjacent lethal threat shows on movable own tiles too.
+                    set(base, open(select(beside.threat > army_i, threat, quiet)));
+                    if can_move {
+                        // The log scale handles armies above 2000 without a limit.
+                        let outcome = |moved: i32| map(logarithm_i32(moved + beside.change) / 10.0);
+                        set(base + 1, open(outcome(army_i - 1)));
                         set(
-                            base,
-                            if threatened {
-                                neg_one
-                            } else if next_mine {
-                                half
-                            } else {
-                                one
-                            },
+                            base + 2,
+                            open(select(army_i > 2, outcome(army_i / 2), zero)),
                         );
-                        // Full-move outcome (unclamped log-scale handles > 2000)
-                        let full_move = army_i - 1;
-                        set(
-                            base + 1,
-                            if next_mine {
-                                map(logarithm_i32(full_move + self.armies[next]) / 10.0)
-                            } else {
-                                map(logarithm_i32(full_move - est_def) / 10.0)
-                            },
-                        );
-                        // Half-move outcome
-                        if army_i > 2 {
-                            let half_move = army_i / 2;
-                            set(
-                                base + 2,
-                                if next_mine {
-                                    map(logarithm_i32(half_move + self.armies[next]) / 10.0)
-                                } else {
-                                    map(logarithm_i32(half_move - est_def) / 10.0)
-                                },
-                            );
-                        }
-                    } else if threatened {
-                        set(base, neg_one);
-                    } else {
-                        set(base, quarter);
                     }
-
-                    // Target priority / home risk along this direction
-                    set(
-                        base + 3,
-                        if self.enemy_home == Some(next) {
-                            one
-                        } else if next_enemy && self.is_city[next] {
-                            map(0.8)
-                        } else if next_enemy && next_vis {
-                            map(0.55)
-                        } else if next_enemy {
-                            map(0.35)
-                        } else if self.is_city[next] && !next_mine {
-                            map(0.3)
-                        } else if !next_mine {
-                            map(0.15)
-                        } else if tile == self.home && home_under_pressure {
-                            map(-0.5)
-                        } else if next == self.home && home_under_pressure {
-                            map(0.6)
-                        } else {
-                            zero
-                        },
-                    );
+                    let value = worth[usize::from(beside.kind)];
+                    let is_guarded = is_pressed & next_mine;
+                    let value = select(is_guarded & (next == self.home), pressed_home, value);
+                    let value = select(is_guarded & (tile == self.home), beside_home, value);
+                    let value = select(self.enemy_home == Some(next), one, value);
+                    set(base + 3, open(value));
                 }
+                put(frame.cell_offset(tile), &cell);
             }
         });
-
         self.globals()
+    }
+
+    /// Notes what each tile is to its neighbors, and returns whether the opponent has known land.
+    #[expect(
+        clippy::needless_bitwise_bool,
+        reason = "the processor often guesses these branches wrong"
+    )]
+    fn fill_sides(&self, scratch: &mut Scratch) -> bool {
+        let mut has_seen_enemy = false;
+        scratch.blocked.clear();
+        scratch.sides.clear();
+        for tile in 0..self.armies.len() {
+            let terrain = self.terrain[tile];
+            let (mine, enemy) = (self.is_mine(tile), self.is_enemy(tile));
+            let (is_city, is_visible) = (self.is_city[tile], self.is_visible[tile]);
+            let is_open = !matches!(terrain, Terrain::Mountain | Terrain::FogObstacle);
+            (scratch.blocked).push(!is_open | (is_city & (terrain == Terrain::Empty)));
+            has_seen_enemy |= enemy;
+            let army = self.armies[tile];
+            let defense = select(is_visible | enemy | is_city, army.max(0), 0);
+            scratch.sides.push(Side {
+                kind: (u8::from(mine) * MINE)
+                    | (u8::from(enemy) * ENEMY)
+                    | (u8::from(is_city) * CITY)
+                    | (u8::from(is_visible) * VISIBLE),
+                is_open,
+                change: select(mine, army, -defense),
+                threat: select(enemy & is_visible, army - 1, i32::MIN),
+            });
+        }
+        scratch.sides.push(Side {
+            kind: 0,
+            is_open: false,
+            change: 0,
+            threat: i32::MIN,
+        });
+        has_seen_enemy
+    }
+
+    /// Fills in the chance of each tile to hide the opponent's general, and returns the best one
+    /// and the number of tiles that were never in sight.
+    #[expect(clippy::cast_precision_loss, reason = "neighbors are few")]
+    #[expect(
+        clippy::needless_bitwise_bool,
+        reason = "the processor often guesses these branches wrong"
+    )]
+    fn guess_general(
+        &self,
+        frame: &Frame,
+        least_distance: usize,
+        scratch: &mut Scratch,
+    ) -> (Option<usize>, usize) {
+        let size = self.armies.len();
+        scratch.prior.clear();
+        if let Some(home) = self.enemy_home {
+            scratch.prior.resize(size, 0.0);
+            scratch.prior[home] = 1.0;
+            return (Some(home), 0);
+        }
+        let (mut unseen, mut sum) = (0, 0.0);
+        let (mut best, mut most) = (None, 0.0);
+        for tile in 0..size {
+            let is_unseen = !self.is_seen[tile] & (self.terrain[tile] == Terrain::Fog);
+            unseen += usize::from(is_unseen);
+            let from_home = f32::from(scratch.from_home[tile].min(64));
+            let open: u32 = (frame.around_raw(tile).into_iter())
+                .map(|next| u32::from(scratch.sides[usize::from(next).min(size)].is_open))
+                .sum();
+            let from_enemy = scratch.from_enemy[tile];
+            let pull = 1.0 + 3.0 / (1.0 + f32::from(from_enemy) / 4.0);
+            let weight = (0.5 + 0.25 * open as f32)
+                * (1.0 + from_home / 16.0)
+                * select(from_enemy == FAR, 1.0, pull);
+            let may_hide = is_unseen & (frame.distance(tile, self.home) >= least_distance);
+            let weight = select(may_hide, weight, 0.0);
+            scratch.prior.push(weight);
+            sum += weight;
+            if weight > most {
+                (best, most) = (Some(tile), weight);
+            }
+        }
+        if sum > 0.0 {
+            for chance in &mut scratch.prior {
+                *chance /= sum;
+            }
+        }
+        (best, unseen)
     }
 
     #[expect(
@@ -1066,8 +937,70 @@ impl Observer {
     }
 }
 
+/// The bits of [`Side::kind`].
+const MINE: u8 = 1;
+const ENEMY: u8 = 2;
+const CITY: u8 = 4;
+const VISIBLE: u8 = 8;
+
+/// What a tile is to the tiles next to it.
+#[derive(Debug, Clone, Copy)]
+struct Side {
+    kind: u8,
+    /// Whether the tile is no known or likely mountain.
+    is_open: bool,
+    /// What arriving armies gain or lose there.
+    change: i32,
+    /// The army that could leave it to attack, if the opponent holds it in sight.
+    threat: i32,
+}
+
+/// Buffers of [`Observer::encode_each`], one value for each tile.
+#[derive(Debug, Default)]
+struct Scratch {
+    blocked: Vec<bool>,
+    /// One more side than tiles, for what is outside of the map.
+    sides: Vec<Side>,
+    from_home: Vec<u16>,
+    from_enemy: Vec<u16>,
+    from_goal: Vec<u16>,
+    prior: Vec<f32>,
+    queue: Vec<u16>,
+    /// How likely the opponent holds a hidden tile, by the steps from its known land.
+    enemy_reach: Vec<f32>,
+}
+
+/// Turns a distance into a number that is large nearby.
+const fn nearness(distance: u16) -> f32 {
+    1.0 / (1.0 + distance as f32 / 4.0)
+}
+
+/// The [`nearness`] of the distances on usual maps, and then 0.
+static NEAR: [f32; 256] = {
+    let mut near = [0.0; 256];
+    let mut distance = 0;
+    while distance < 255 {
+        near[distance as usize] = nearness(distance);
+        distance += 1;
+    }
+    near
+};
+
 /// Rows of the highest board that [`fill_rows`] takes, with an empty one on each side.
 const ROWS: usize = 64;
+
+/// For each byte of a row, no bits for the tiles that it has, and all bits for the others.
+static ABSENT: [[u16; 8]; 256] = {
+    let mut absent = [[FAR; 8]; 256];
+    let mut tile = 0;
+    while tile < 8 * 256 {
+        if ((tile / 8) >> (tile % 8)) & 1 == 1 {
+            absent[tile / 8][tile % 8] = 0;
+        }
+        tile += 1;
+    }
+    absent
+};
 
 /// Fills in the steps to the nearest source, for boards whose rows fit in 32 bits.
 ///
@@ -1080,35 +1013,39 @@ fn fill_rows(
 ) {
     let height = blocked.len() / width;
     let (mut free, mut reached, mut next) = ([0_u32; ROWS], [0_u32; ROWS], [0_u32; ROWS]);
+    let mut steps = [[[FAR; 8]; 4]; ROWS];
     for (row, tiles) in free[1..].iter_mut().zip(blocked.chunks_exact(width)) {
         for (column, &is_blocked) in tiles.iter().enumerate() {
             *row |= u32::from(!is_blocked) << column;
         }
     }
     for tile in from {
-        distances[tile] = 0;
         let (row, bit) = (1 + tile / width, 1 << (tile % width));
         reached[row] |= bit;
         free[row] &= !bit;
     }
-    for distance in 1.. {
+    let bytes = width.div_ceil(8);
+    for distance in 0.. {
         let mut any = 0;
         for row in 1..=height {
             let here = reached[row];
-            let around = here << 1 | here >> 1 | reached[row - 1] | reached[row + 1];
-            let mut new = free[row] & around;
-            next[row] = new;
-            free[row] ^= new;
-            any |= new;
-            while new != 0 {
-                distances[(row - 1) * width + new.trailing_zeros() as usize] = distance;
-                new &= new - 1;
+            any |= here;
+            for (steps, byte) in steps[row][..bytes].iter_mut().zip(here.to_le_bytes()) {
+                for (step, absent) in steps.iter_mut().zip(ABSENT[usize::from(byte)]) {
+                    *step &= absent | distance;
+                }
             }
+            let around = here << 1 | here >> 1 | reached[row - 1] | reached[row + 1];
+            next[row] = free[row] & around;
+            free[row] ^= next[row];
         }
         if any == 0 {
-            return;
+            break;
         }
         std::mem::swap(&mut reached, &mut next);
+    }
+    for (row, steps) in distances.chunks_exact_mut(width).zip(&steps[1..]) {
+        row.copy_from_slice(&steps.as_flattened()[..width]);
     }
 }
 
@@ -1135,10 +1072,10 @@ fn ln1p_lut() -> &'static [f32; LOG_LUT_LEN] {
 #[inline]
 #[expect(clippy::cast_precision_loss, reason = "armies fit cleanly in f32")]
 fn logarithm_i32(number: i32) -> f32 {
-    let mag = number.unsigned_abs() as usize;
-    if mag < LOG_LUT_LEN {
-        let val = ln1p_lut()[mag];
-        if number < 0 { -val } else { val }
+    let size = number.unsigned_abs() as usize;
+    if size < LOG_LUT_LEN {
+        let value = ln1p_lut()[size];
+        select(number < 0, -value, value)
     } else {
         logarithm(number as f32)
     }
@@ -1357,9 +1294,9 @@ mod tests {
         let mut observer = Observer::new(&game.view(0, false), frame).unwrap();
         let mut moved = 0;
         for _ in 0..300 {
-            let actions: Vec<usize> = observer.actions().collect();
+            let actions = observer.actions();
             let action = actions.get(usize::from(rng.u16(..)) % actions.len().max(1));
-            let attack = action.map(|&action| observer.frame().attack(action).unwrap());
+            let attack = action.map(|&action| observer.frame().attack(action.into()).unwrap());
             if let Some(attack) = attack {
                 game.push_attack(0, attack, 1);
                 moved += 1;

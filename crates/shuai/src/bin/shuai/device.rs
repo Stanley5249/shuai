@@ -1,70 +1,46 @@
 //! Where networks run.
 
-#[cfg(all(feature = "tt", target_os = "linux"))]
-mod tt;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use miette::Result;
-#[cfg(feature = "openvino")]
-use miette::{IntoDiagnostic, WrapErr};
-use shuai_net::{CpuEvaluator, Evaluator, ForkPool, Network};
-#[cfg(feature = "openvino")]
+use miette::{IntoDiagnostic, Result, WrapErr, miette};
+use shuai_net::{Evaluator, Network};
 use shuai_openvino::OpenVinoEvaluator;
 
 /// The hardware for the forward pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Device {
-    /// The processor, without other software. This is the reference.
-    Cpu,
-    /// An Intel GPU and the processor through OpenVINO. They share the games of a search.
-    #[cfg(feature = "openvino")]
+    /// An Intel GPU and the processor. They share the games of a search.
     Openvino,
-    /// The processor through OpenVINO.
-    #[cfg(feature = "openvino")]
+    /// The processor. This is the reference.
     OpenvinoCpu,
-    /// An Intel GPU through OpenVINO.
-    #[cfg(feature = "openvino")]
+    /// An Intel GPU.
     OpenvinoGpu,
-    /// One Tenstorrent Wormhole chip.
-    #[cfg(all(feature = "tt", target_os = "linux"))]
+    /// A Tenstorrent Wormhole card, for `rollout` on Linux.
     Tt,
 }
 
 impl Device {
+    /// Every computer has a processor, and it answers the same each time.
+    pub const DEFAULT: Self = Self::OpenvinoCpu;
+
     pub fn name(self) -> &'static str {
         match self {
-            Self::Cpu => "cpu",
-            #[cfg(feature = "openvino")]
             Self::Openvino => "openvino",
-            #[cfg(feature = "openvino")]
             Self::OpenvinoCpu => "openvino-cpu",
-            #[cfg(feature = "openvino")]
             Self::OpenvinoGpu => "openvino-gpu",
-            #[cfg(all(feature = "tt", target_os = "linux"))]
             Self::Tt => "tt",
         }
     }
 
     /// Tells whether `shuai-train` searches on this device, because it owns the card.
     pub fn searches_elsewhere(self) -> bool {
-        match self {
-            #[cfg(all(feature = "tt", target_os = "linux"))]
-            Self::Tt => true,
-            _ => false,
-        }
+        self == Self::Tt
     }
 
     /// Tells whether the processor computes forward passes.
     pub fn is_processor(self) -> bool {
-        match self {
-            Self::Cpu => true,
-            #[cfg(feature = "openvino")]
-            Self::Openvino | Self::OpenvinoCpu => true,
-            #[cfg(any(feature = "openvino", all(feature = "tt", target_os = "linux")))]
-            _ => false,
-        }
+        matches!(self, Self::Openvino | Self::OpenvinoCpu)
     }
 }
 
@@ -112,67 +88,39 @@ impl Compute {
     }
 
     /// Loads networks for `games` at the same time, and returns the evaluators of each.
-    /// The first one is the fastest for a single board.
-    #[cfg_attr(
-        not(any(feature = "openvino", all(feature = "tt", target_os = "linux"))),
-        expect(
-            clippy::unnecessary_wraps,
-            reason = "only other devices can be missing"
-        )
-    )]
+    /// The first one is the fastest for a single board. A bot that `searches` leaves half of the
+    /// processor to its short games.
     pub fn open(
         self,
         models: &[(PathBuf, Arc<Network>)],
         games: usize,
+        searches: bool,
     ) -> Result<Vec<Vec<Arc<dyn Evaluator>>>> {
-        if models.is_empty() {
-            return Ok(Vec::new());
-        }
-        match self.device {
-            Device::Cpu => {
-                // With as many games as threads, a forward pass has no helpers to gain from.
-                let pool = (self.threads > games).then(|| ForkPool::start(self.threads, games));
-                Ok((models.iter())
-                    .map(|(_, network)| -> Vec<Arc<dyn Evaluator>> {
-                        let evaluator = CpuEvaluator::new(Arc::clone(network), pool.clone());
-                        vec![Arc::new(evaluator)]
-                    })
-                    .collect())
-            }
-            #[cfg(feature = "openvino")]
-            Device::Openvino | Device::OpenvinoCpu | Device::OpenvinoGpu => {
-                let threads = self.threads.div_ceil(2).min(MOST_THREADS);
-                let processor = shuai_openvino::Device::Cpu { threads };
-                match self.device {
-                    Device::Openvino => openvino(models, &[processor, shuai_openvino::Device::Gpu]),
-                    Device::OpenvinoCpu => openvino(models, &[processor]),
-                    _ => openvino(models, &[shuai_openvino::Device::Gpu]),
-                }
-            }
-            #[cfg(all(feature = "tt", target_os = "linux"))]
-            Device::Tt => {
-                let evaluators = tt::open(models, games)?;
-                Ok(evaluators.into_iter().map(|one| vec![one]).collect())
-            }
-        }
+        let (threads, games) = if searches {
+            // One thread sends the batches of all searches, so each batch gets all cores.
+            (self.threads.div_ceil(2).min(MOST_THREADS), 1)
+        } else {
+            (self.threads, games)
+        };
+        let processor = shuai_openvino::Device::Cpu { threads, games };
+        let devices: &[_] = match self.device {
+            Device::Openvino => &[processor, shuai_openvino::Device::Gpu],
+            Device::OpenvinoCpu => &[processor],
+            Device::OpenvinoGpu => &[shuai_openvino::Device::Gpu],
+            Device::Tt if models.is_empty() => &[],
+            Device::Tt => return Err(miette!("`tt` only runs `rollout`. Choose another --device")),
+        };
+        let open = |network: &Arc<Network>, device| -> Result<Arc<dyn Evaluator>> {
+            let evaluator = OpenVinoEvaluator::new(Arc::clone(network), device);
+            Ok(Arc::new(evaluator.into_diagnostic()?))
+        };
+        (models.iter())
+            .map(|(path, network)| {
+                (devices.iter())
+                    .map(|&device| open(network, device))
+                    .collect::<Result<_>>()
+                    .wrap_err_with(|| format!("cannot run {}", path.display()))
+            })
+            .collect()
     }
-}
-
-#[cfg(feature = "openvino")]
-fn openvino(
-    models: &[(PathBuf, Arc<Network>)],
-    devices: &[shuai_openvino::Device],
-) -> Result<Vec<Vec<Arc<dyn Evaluator>>>> {
-    let open = |network: &Arc<Network>, device| -> Result<Arc<dyn Evaluator>> {
-        let evaluator = OpenVinoEvaluator::new(Arc::clone(network), device).into_diagnostic()?;
-        Ok(Arc::new(evaluator))
-    };
-    (models.iter())
-        .map(|(path, network)| {
-            (devices.iter())
-                .map(|&device| open(network, device))
-                .collect::<Result<_>>()
-                .wrap_err_with(|| format!("cannot run {}", path.display()))
-        })
-        .collect()
 }

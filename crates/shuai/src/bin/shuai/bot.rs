@@ -96,7 +96,8 @@ impl Player {
                 device.name()
             ));
         }
-        let evaluators = compute.open(&networks, games)?;
+        let searches = specs.iter().any(|spec| spec.policy == Policy::Rollout);
+        let evaluators = compute.open(&networks, games, searches)?;
         (specs.iter())
             .map(|spec| {
                 let source = if spec.policy == Policy::Served {

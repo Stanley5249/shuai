@@ -3080,7 +3080,6 @@ dependencies = [
  "futures-util",
  "jiff 0.2.46",
  "libc",
- "memmap2",
  "miette",
  "serde",
  "serde_json",
@@ -3139,6 +3138,7 @@ version = "0.1.0"
 dependencies = [
  "fastrand",
  "openvino",
+ "openvino-sys",
  "shuai-net",
  "thiserror",
  "tracing",

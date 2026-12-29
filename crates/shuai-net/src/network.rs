@@ -89,8 +89,7 @@ impl Shape {
 
 /// Evaluates one or more encoded board inputs (`tokens * INPUTS` floats per board).
 ///
-/// [`Network`] provides the default CPU implementation. [`CpuEvaluator`](crate::CpuEvaluator)
-/// is faster, and a host can supply an accelerator.
+/// [`Network`] is the slow reference. A host supplies a fast one.
 pub trait Evaluator: Send + Sync + std::fmt::Debug {
     /// Runs a forward pass on one fast-path `24x24` board (`inputs.len() == TOKENS * INPUTS`).
     fn forward(&self, inputs: &[f32]) -> Vec<f32>;

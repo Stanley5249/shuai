@@ -384,7 +384,8 @@ mod tests {
             });
             for turn in 1..500 {
                 for (player, observer) in observers.iter().enumerate() {
-                    let actions: Vec<usize> = observer.actions().collect();
+                    let actions: Vec<usize> =
+                        observer.actions().into_iter().map(usize::from).collect();
                     if !actions.is_empty() {
                         let action = actions[rng.u32(..) as usize % actions.len()];
                         let attack = observer.frame().attack(action).unwrap();

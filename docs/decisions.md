@@ -72,11 +72,17 @@ The server speaks a small subset of Socket.IO, written by hand on top of `axum`.
 
 ## Keep optimizer state on the Tenstorrent card
 
-Running AdamW on the host required a gradient download and a weight upload every step. Keeping the optimizer and EMA on the card removes both transfers. The trade-off is that the host must explicitly request a checkpoint before the worker exits. Keep the CPU optimizer as a numerical reference.
+Running AdamW on the host required a gradient download and a weight upload every step. Keeping the optimizer and EMA on the card removes both transfers. The trade-off is that the host must explicitly request a checkpoint before the worker exits.
 
 ## Keep device access outside the bot
 
-`shuai-net` holds the network, its CPU evaluator and the policies. It never starts a process. The `shuai` command supplies the TT implementation of `Evaluator`, which runs a Python worker. So every client shares the same policy, and one thread can batch the positions of several games.
+`shuai-net` holds the network and the policies. It never starts a process or a thread. Each device supplies an `Evaluator`, so every client shares the same policy.
+
+## Run networks with OpenVINO or on the card
+
+Shuai once had its own forward pass for processors, a second TT worker for single boards, and OpenVINO. OpenVINO [keeps up](experiments/2026-12-30-one-runtime.md) with the hand-written code, so it is now the only runtime for processors and Intel GPUs. The card trains and runs `rollout` through one worker, `shuai-train`. `raw` and `planned` do not run on it.
+
+Each concurrent game gets its own copy of the compiled network. Sharing one was slower, because the games handed their boards to other threads. Batching boards across games would be faster still, but the batch size changes the rounding, so the same seed would no longer give the same game.
 
 ## Share one database for identities and history
 
@@ -87,6 +93,10 @@ The trainer publishes completed rounds as Parquet. Large weights, optimizer stat
 ## Drop the hand-written strategy
 
 The `standard:` policy let hand-written rules decide with the predictions of the network. The network alone beat it by 187-13 with V4800, and the strategy won 6 of 128 games with a later one. As a training opponent it lost 97% of its games by the end of [the long run](experiments/2026-12-29-strategy.md). It is gone from play, search and training. Use older models as opponents through `league`. Checkpoints that saved the strategy cannot resume.
+
+## Train only with PPO against its own checkpoints
+
+Search targets with a replay buffer and imitation of human games were two other ways to train. PPO produced every strong network since V4800, so both are gone. Opponents come from `league` and are older weights of Shuai. Training on Human.exe or on people would fit their style and spoil them as a test.
 
 ## Start close and reward land
 

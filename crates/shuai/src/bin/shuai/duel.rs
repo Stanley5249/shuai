@@ -160,7 +160,7 @@ pub async fn run(args: Args) -> Result<()> {
     if sample.is_none() {
         eprintln!("Generated maps are for development only.");
     }
-    let compute = args.compute.or(Device::Cpu);
+    let compute = args.compute.or(Device::DEFAULT);
     let files = hash(&contenders, compute.device)?;
     if sample.is_some() && contenders.iter().any(Contender::is_unknown) {
         return Err(miette!(

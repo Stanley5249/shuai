@@ -140,14 +140,16 @@ impl Seat {
     }
 
     /// Returns the actions that the rules allow, with the pass at the end.
-    ///
-    /// # Panics
-    /// Panics if an action does not fit its type, which no 24x24 board has.
     #[must_use]
     pub fn actions(&self) -> Vec<u16> {
-        (self.observer.actions().chain([PASS]))
-            .map(|action| u16::try_from(action).expect("actions are few"))
-            .collect()
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "24x24x8 actions fit 16 bits"
+        )]
+        const LAST: u16 = PASS as u16;
+        let mut actions = self.observer.actions();
+        actions.push(LAST);
+        actions
     }
 
     /// Returns the slot in the network's answer of each tile.

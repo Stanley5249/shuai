@@ -8,9 +8,9 @@ use std::error::Error;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -32,9 +32,8 @@ use crate::device::{
     BOARD_OUTPUTS, BOARDS, Batch, CHIPS, Dreams, HALF, HALVES, RIVAL_STRIDE, Stream, chip_of,
 };
 use crate::dream;
-use crate::library::{self, Record, Script};
 use crate::loss::{Economy, Lesson, Truth};
-use crate::practice::recording::{GameLog, GameRecord, Recorder, Round};
+use crate::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::save;
 use crate::seat::{Labels, Seat};
 use crate::sparse::{Place, Sheet};
@@ -96,13 +95,6 @@ struct Settings {
     /// Rounds in which only the critic learns, because a random critic misleads the policy.
     /// The policy stays close to the one that played.
     critic_rounds: usize,
-    /// How strongly the policy imitates the moves of repeated games of people, or 0 to leave
-    /// them out.
-    #[serde(default)]
-    imitate: f32,
-    /// The share of games that repeat a game of people from `SHUAI_HUMANS`.
-    #[serde(default)]
-    humans: f32,
     /// The share of every second table's games in which an earlier snapshot plays one seat.
     #[serde(default)]
     league: f32,
@@ -182,8 +174,6 @@ impl Default for Settings {
             small_maps: 1.0,
             burn_in: 600,
             critic_rounds: 10,
-            imitate: 0.0,
-            humans: 0.0,
             league: 0.0,
             economy: 0.0,
             dreams: 0,
@@ -264,8 +254,8 @@ impl Settings {
         if self.gated_curriculum && !self.distance_curriculum {
             return Err("gated_curriculum needs distance_curriculum".into());
         }
-        if !(0.0..=1.0).contains(&self.humans) || !(0.0..=1.0).contains(&self.league) {
-            return Err("humans and league must be in [0, 1]".into());
+        if !(0.0..=1.0).contains(&self.league) {
+            return Err("league must be in [0, 1]".into());
         }
         if !(0.0..=1.0).contains(&self.late_start) || !(0.0..=1.0).contains(&self.cheap_cities) {
             return Err("late_start and cheap_cities must be in [0, 1]".into());
@@ -347,34 +337,9 @@ pub struct Start {
 
     pub seats: [Seat; 2],
     pub limit: u32,
-    /// The game of people that this one repeats.
-    script: Option<Script>,
 }
 
 impl Start {
-    /// Repeats a specific recorded game from its first turn.
-    fn repeat_at(
-        library: &[Arc<Record>],
-        index: usize,
-        schema: ObservationSchema,
-        rng: &mut Rng,
-    ) -> Self {
-        let script = Script::at(library, index);
-        let setup = script.setup().clone();
-        let game = Game::new(&setup).expect("the library plays its games");
-        Self {
-            seed: 0,
-            log: None,
-            tier: Tier::Full,
-            homes: [setup.generals[0], setup.generals[1]],
-            seats: [0, 1].map(|player| Seat::new(&game, player, rng).with_schema(schema)),
-            limit: script.turns(),
-            script: Some(script),
-            setup,
-            game,
-        }
-    }
-
     pub fn new(seed: u64, progress: f32, small_maps: f32, schema: ObservationSchema) -> Self {
         Self::with_rules(seed, progress, small_maps, schema, &StartRules::default())
     }
@@ -453,7 +418,6 @@ impl Start {
             homes,
             seats,
             limit,
-            script: None,
         }
     }
 
@@ -594,17 +558,11 @@ struct StartRules {
     cheap_cities: f32,
 }
 
+/// What [`StartSource::rebuild`] needs to make a game again.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-enum TableOrigin {
-    Generated {
-        seed: u64,
-        progress_bits: u32,
-        small_maps_bits: u32,
-    },
-    Script {
-        index: usize,
-        seat_seed: u64,
-    },
+struct TableOrigin {
+    seed: u64,
+    progress_bits: u32,
 }
 
 struct Table {
@@ -622,8 +580,8 @@ struct Table {
 
 impl Table {
     fn new(starts: &StartSource, settings: Settings, has_rival: bool, mut rng: Rng) -> Self {
-        let (now, origin) = starts.next(settings, &mut rng);
-        let meets_rival = has_rival && now.script.is_none() && rng.f32() < settings.league;
+        let (now, origin) = starts.next(&mut rng);
+        let meets_rival = has_rival && rng.f32() < settings.league;
         Self {
             origin,
             has_rival,
@@ -642,21 +600,19 @@ impl Table {
     }
 
     fn restart(&mut self, starts: &StartSource, settings: Settings) {
-        let (now, origin) = starts.next(settings, &mut self.rng);
+        let (now, origin) = starts.next(&mut self.rng);
         self.origin = origin;
         self.now = now;
         self.moves[0].clear();
         self.moves[1].clear();
         self.potential = self.now.potential();
         self.growth = Default::default();
-        self.meets_rival =
-            self.has_rival && self.now.script.is_none() && self.rng.f32() < settings.league;
+        self.meets_rival = self.has_rival && self.rng.f32() < settings.league;
     }
 }
 
-/// Deterministic generator of new PPO games, replacing the old nondeterministic background shelf.
+/// Makes the games of a run, always the same ones for a seed.
 struct StartSource {
-    library: Vec<Arc<Record>>,
     small_maps: f32,
     rules: StartRules,
     schema: ObservationSchema,
@@ -666,14 +622,12 @@ struct StartSource {
 
 impl StartSource {
     fn new(
-        library: Vec<Arc<Record>>,
         train_maps: Vec<Setup>,
         progress: f32,
         settings: Settings,
         schema: ObservationSchema,
     ) -> Self {
         Self {
-            library,
             small_maps: settings.small_maps,
             rules: StartRules {
                 pool: MapPool::new(train_maps),
@@ -699,65 +653,22 @@ impl StartSource {
         }
     }
 
-    fn next(&self, settings: Settings, rng: &mut Rng) -> (Start, TableOrigin) {
-        if !self.library.is_empty() && rng.f32() < settings.humans {
-            let index = rng.usize(..self.library.len());
-            let seat_seed = rng.u64(..);
-            let start = Start::repeat_at(
-                &self.library,
-                index,
-                self.schema,
-                &mut Rng::with_seed(seat_seed),
-            );
-            (start, TableOrigin::Script { index, seat_seed })
-        } else {
-            let seed = rng.u64(..);
-            let progress_bits = self.progress.load(Ordering::Relaxed);
-            let start = Start::with_rules(
-                seed,
-                f32::from_bits(progress_bits),
-                self.small_maps,
-                self.schema,
-                &self.rules,
-            );
-            (
-                start,
-                TableOrigin::Generated {
-                    seed,
-                    progress_bits,
-                    small_maps_bits: self.small_maps.to_bits(),
-                },
-            )
-        }
+    fn next(&self, rng: &mut Rng) -> (Start, TableOrigin) {
+        let origin = TableOrigin {
+            seed: rng.u64(..),
+            progress_bits: self.progress.load(Ordering::Relaxed),
+        };
+        (self.rebuild(origin), origin)
     }
 
-    fn rebuild(&self, origin: TableOrigin) -> Result<Start, String> {
-        match origin {
-            TableOrigin::Generated {
-                seed,
-                progress_bits,
-                small_maps_bits,
-            } => Ok(Start::with_rules(
-                seed,
-                f32::from_bits(progress_bits),
-                f32::from_bits(small_maps_bits),
-                self.schema,
-                &self.rules,
-            )),
-            TableOrigin::Script { index, seat_seed } => {
-                if index >= self.library.len() {
-                    return Err(
-                        "checkpoint references a human replay missing from SHUAI_HUMANS".to_owned(),
-                    );
-                }
-                Ok(Start::repeat_at(
-                    &self.library,
-                    index,
-                    self.schema,
-                    &mut Rng::with_seed(seat_seed),
-                ))
-            }
-        }
+    fn rebuild(&self, origin: TableOrigin) -> Start {
+        Start::with_rules(
+            origin.seed,
+            f32::from_bits(origin.progress_bits),
+            self.small_maps,
+            self.schema,
+            &self.rules,
+        )
     }
 
     fn set_progress(&self, progress: f32) {
@@ -769,9 +680,7 @@ impl StartSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Policy,
-    /// A person in a repeated game, whose move the policy imitates.
-    Teacher,
-    /// An earlier snapshot, or a person whose move is no lesson.
+    /// An earlier snapshot, whose move is no lesson.
     Rival,
 }
 
@@ -788,7 +697,7 @@ pub struct Decision {
     /// The moves of both players on the seat's board, even if they did not come from the policy.
     own_action: usize,
     pub other_action: Option<usize>,
-    /// The slot and scaled army of each owned tile. The opponent's are negative.
+    /// The slot and scaled army of each owned tile for dreams. The opponent's are negative.
     pub board: Vec<(u16, f32)>,
     /// The resources before the tick, and what the network expected of their future.
     pub economy: [f32; RESOURCES],
@@ -901,9 +810,6 @@ struct Score {
     policy_boards: f32,
     /// On-policy decisions that received critic (`value`/`win`) updates.
     critic_boards: f32,
-    /// Decisions to imitate, and the sum of the policy's chances for them.
-    taught: f32,
-    taught_chance: f32,
     policy_loss: f32,
     kl: f32,
     clipped: f32,
@@ -927,8 +833,6 @@ impl Score {
             boards: self.boards + other.boards,
             policy_boards: self.policy_boards + other.policy_boards,
             critic_boards: self.critic_boards + other.critic_boards,
-            taught: self.taught + other.taught,
-            taught_chance: self.taught_chance + other.taught_chance,
             policy_loss: self.policy_loss + other.policy_loss,
             kl: self.kl + other.kl,
             clipped: self.clipped + other.clipped,
@@ -1151,7 +1055,7 @@ impl PpoCheckpoint {
                 if saved.moves[0].len() != saved.moves[1].len() {
                     return Err("unequal move counts in saved PPO table".to_owned());
                 }
-                let mut now = starts.rebuild(saved.origin)?;
+                let mut now = starts.rebuild(saved.origin);
                 for (&m0, &m1) in saved.moves[0].iter().zip(&saved.moves[1]) {
                     let executed = tick_with_moves(&mut now.game, [m0, m1]);
                     for (player, seat) in now.seats.iter_mut().enumerate() {
@@ -1163,9 +1067,6 @@ impl PpoCheckpoint {
                     for seat in &mut now.seats {
                         seat.update(&now.game);
                     }
-                }
-                if let Some(script) = &mut now.script {
-                    script.advance_to(now.game.turn());
                 }
                 Ok(Table {
                     origin: saved.origin,
@@ -1354,10 +1255,6 @@ pub fn train(
         rng: rng.get_seed(),
         gate: Gate::default(),
     };
-    let library = match path("SHUAI_HUMANS") {
-        Some(folder) if settings.humans > 0.0 => library::read(&folder)?,
-        _ => Vec::new(),
-    };
     let train_maps: Vec<Setup> = match path("SHUAI_TRAIN_MAPS") {
         Some(pool_path) => {
             let entries: Vec<shuai_sim::ladder::Map> =
@@ -1392,7 +1289,7 @@ pub fn train(
         None
     };
 
-    let starts = StartSource::new(library, train_maps, 0.0, settings, schema);
+    let starts = StartSource::new(train_maps, 0.0, settings, schema);
     starts.plan_openings();
     let cores = Cores::split(SPARE_CORES);
     cores.leave_team();
@@ -1690,7 +1587,6 @@ pub fn train(
             "updates": updates,
             "step": state.updates,
             "policy_share": total.policy_boards / total.boards.max(1.0),
-            "taught_share": total.taught / total.boards.max(1.0),
             "policy_loss": policy_mean(total.policy_loss),
             "kl": policy_mean(total.kl),
             "first_kl": first_kl,
@@ -1707,7 +1603,6 @@ pub fn train(
             "advantage_deviation": deviation,
             "value_explained": value_explained,
             "land": rollout.growth.map(|[land, seats]| land / seats.max(1.0)),
-            "taught_chance": total.taught_chance / total.taught.max(1.0),
             "gradient_norm": norms / updates.max(1.0),
             "tactical": games(Tier::Tactical),
             "medium": games(Tier::Medium),
@@ -1721,7 +1616,6 @@ pub fn train(
                 played_s: played,
                 learned_s: learned,
                 environment_steps: TABLES * settings.ticks,
-                buffer_games: 0,
                 value_explained: Some(value_explained),
                 advantage_deviation: Some(deviation),
             };
@@ -2050,7 +1944,6 @@ fn play_table(
         now.log = Some(GameLog::new(now.tier, now.seed, now.game.turn()));
     }
     let mut chosen = [None; 2];
-    let script = now.script.as_mut().map(|script| script.moves(&now.game));
     let (lands, armies) = count_resources(&now.game);
     let mut decisions = [0, 1].map(|player| {
         let seat = &now.seats[player];
@@ -2058,7 +1951,7 @@ fn play_table(
         let actions = seat.actions();
         let (chances, log_probs) = action_distribution(outputs, &actions, settings.sharpness);
         let mut rest = table.rng.f32();
-        let mut choice = chances
+        let choice = chances
             .iter()
             .position(|&chance| {
                 rest -= chance;
@@ -2066,24 +1959,11 @@ fn play_table(
             })
             .unwrap_or(actions.len() - 1);
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
-        let mut source = Source::Policy;
-        if let Some(moves) = script {
-            chosen[player] = moves[player];
-            let code =
-                chosen[player].map_or(Some(PASS), |attack| seat.observer.frame().action(attack));
-            let place = (actions.iter()).position(|&one| Some(usize::from(one)) == code);
-            source = Source::Rival;
-            if let Some(place) = place
-                && settings.imitate > 0.0
-                && (chosen[player].is_some() || Script::waits(&now.game))
-            {
-                choice = place;
-                source = Source::Teacher;
-            }
-        }
-        if table.meets_rival && player == 1 {
-            source = Source::Rival;
-        }
+        let source = if table.meets_rival && player == 1 {
+            Source::Rival
+        } else {
+            Source::Policy
+        };
         if let Some(log) = &mut now.log {
             log.choose(now.game.turn(), player, chosen[player], actions.len());
         }
@@ -2100,7 +1980,11 @@ fn play_table(
             turn: now.game.turn(),
             own_action: PASS,
             other_action: None,
-            board: seat.board(&now.game),
+            board: if settings.dreams > 0 {
+                seat.board(&now.game)
+            } else {
+                Vec::new()
+            },
             economy,
             expected: read_economy(outputs, &economy),
             economy_target: Economy::default(),
@@ -2127,12 +2011,7 @@ fn play_table(
     for (seat, attack) in now.seats.iter_mut().zip(executed) {
         seat.observer.moved(attack);
     }
-    let mut winner = now.game.winning_team().map(|team| usize::from(team - 1));
-    if let Some(script) = &now.script
-        && now.game.turn() >= now.limit
-    {
-        winner = Some(script.winner());
-    }
+    let winner = now.game.winning_team().map(|team| usize::from(team - 1));
     let ticks = now.game.turn();
     let is_terminated = winner.is_some();
     let is_truncated = !is_terminated && ticks >= now.limit;
@@ -2296,9 +2175,8 @@ fn is_active_policy(decision: &Decision, settings: Settings) -> bool {
 
 /// Returns the decisions to learn from, apart for each chip that keeps their observations.
 ///
-/// Below 100 percent, each chip keeps its proportional share of teacher decisions and fills
-/// the rest with the policy decisions that have the largest `|normalized advantage|`, preventing
-/// teacher decisions from starving policy learning.
+/// Below 100 percent, each chip keeps the policy decisions with the largest
+/// `|normalized advantage|`, and other decisions only fill what is left.
 fn training_pools(
     decisions: &[Decision],
     mean: f32,
@@ -2313,51 +2191,18 @@ fn training_pools(
     if percent < 100 {
         for pool in &mut pools {
             let keep = pool.len() / (100 / percent);
-            let mut policy = Vec::new();
-            let mut teacher = Vec::new();
-            let mut other = Vec::new();
-            for &i in pool.iter() {
-                let d = &decisions[i as usize];
-                if is_active_policy(d, settings) {
-                    policy.push(i);
-                } else if d.source == Source::Teacher {
-                    teacher.push(i);
-                } else {
-                    other.push(i);
-                }
-            }
-            let keep_teacher = (teacher.len() * percent / 100).min(keep);
-            let keep_policy = (keep - keep_teacher).min(policy.len());
-            if keep_policy < policy.len() {
+            let (mut policy, other): (Vec<u32>, Vec<u32>) =
+                (pool.iter()).partition(|&&i| is_active_policy(&decisions[i as usize], settings));
+            if keep < policy.len() {
                 let magnitude =
                     |i: u32| ((decisions[i as usize].advantage - mean) / deviation).abs();
-                policy.select_nth_unstable_by(keep_policy, |&i, &j| {
+                policy.select_nth_unstable_by(keep, |&i, &j| {
                     magnitude(j).total_cmp(&magnitude(i)).then(i.cmp(&j))
                 });
-                policy.truncate(keep_policy);
             }
-            pool.clear();
-            pool.extend_from_slice(&policy);
-            if keep_teacher > 0 {
-                let stride = teacher.len();
-                for k in 0..keep_teacher {
-                    pool.push(teacher[k * stride / keep_teacher]);
-                }
-            }
-            if pool.len() < keep {
-                let need = keep - pool.len();
-                let extra_teacher: Vec<u32> = teacher
-                    .iter()
-                    .copied()
-                    .filter(|i| !pool.contains(i))
-                    .take(need)
-                    .collect();
-                pool.extend(extra_teacher);
-            }
-            if pool.len() < keep {
-                let need = keep - pool.len();
-                pool.extend(other.into_iter().take(need));
-            }
+            policy.extend(other);
+            policy.truncate(keep);
+            *pool = policy;
         }
     }
     pools
@@ -2449,10 +2294,6 @@ impl Grader {
     }
 
     /// Writes the gradient of the loss of one decision into `slopes`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the lessons of a decision share a scratch"
-    )]
     fn grade_one(
         self,
         decision: &Decision,
@@ -2496,7 +2337,6 @@ impl Grader {
                 entropy -= chance * log;
             }
         }
-        let is_taught = decision.source == Source::Teacher;
         let advantage = (decision.advantage - mean) / deviation;
         let change = scratch.logs[decision.choice] - decision.old_log_prob;
         let ratio = change.clamp(-10.0, 10.0).exp();
@@ -2515,9 +2355,7 @@ impl Grader {
                 kl += before * (before.ln() - log);
             }
             let is_choice = f32::from(u8::from(number == decision.choice));
-            let slope = if is_taught {
-                settings.imitate * (chance - is_choice)
-            } else if teaches_policy {
+            let slope = if teaches_policy {
                 pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
             } else {
                 chance - before
@@ -2527,15 +2365,6 @@ impl Grader {
             lesson.push_action(action.into(), scaled);
         }
         let found = lesson.learn_truth(&decision.truth, settings.truth);
-        if is_taught {
-            lesson.finish(1.0 / BOARDS as f32, slopes);
-            return Score {
-                boards: 1.0,
-                taught: 1.0,
-                taught_chance: scratch.chances[decision.choice],
-                ..Score::default()
-            };
-        }
         let value_error = lesson.learn_value(decision.value_target, settings.value);
         let win_error = lesson.learn_win(decision.win_target, settings.win);
         let economy_error = lesson.learn_economy(
@@ -2553,8 +2382,6 @@ impl Grader {
             boards: 1.0,
             policy_boards: 1.0,
             critic_boards: 1.0,
-            taught: 0.0,
-            taught_chance: 0.0,
             policy_loss: -(ratio * advantage).min(cut * advantage),
             kl,
             clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
@@ -2579,8 +2406,6 @@ mod tests {
     use super::*;
     use crate::curriculum::distance_stage;
     use shuai_search::softmax;
-
-    use crate::loss::logits;
 
     fn decision(value: f32, reward: f32, is_last: bool) -> Decision {
         Decision {
@@ -2723,8 +2548,8 @@ mod tests {
         let answer = Answer::new(&numbers);
         let actions: Vec<u16> = (0..=u16::try_from(PASS).unwrap()).collect();
         let settings = Settings::default();
-        let sharp: Vec<f32> = (logits(answer, &actions).iter())
-            .map(|logit| logit * settings.sharpness)
+        let sharp: Vec<f32> = (actions.iter())
+            .map(|&action| answer.action(action.into()) * settings.sharpness)
             .collect();
         let (probs, logs) = action_distribution(&outputs, &actions, settings.sharpness);
         let expected = softmax(&sharp);
@@ -2865,7 +2690,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_teacher_shows_the_policy_a_move() {
+    fn a_rival_teaches_nothing() {
         let action = Answer::action_output(0);
         let slope_from = |source: Source| {
             let mut shown = decision(0.0, 0.0, false);
@@ -2878,10 +2703,7 @@ mod tests {
                 slopes: &mut slopes,
             };
             let grader = Grader {
-                settings: Settings {
-                    imitate: 1.0,
-                    ..Settings::default()
-                },
+                settings: Settings::default(),
                 teaches_policy: true,
                 mean: 0.0,
                 deviation: 1.0,
@@ -2889,7 +2711,6 @@ mod tests {
             grader.grade(&mut Team::new(1), std::slice::from_ref(&shown), &[0], batch);
             f32::from(slopes[action])
         };
-        assert!(slope_from(Source::Teacher) < 0.0);
         assert_eq!(slope_from(Source::Rival), 0.0);
         assert!(slope_from(Source::Policy) > 0.0);
     }
@@ -2968,40 +2789,8 @@ mod tests {
     }
 
     #[test]
-    fn teacher_does_not_starve_policy_under_keep_percent_25() {
-        // Replicate Group D's ~24% teacher mix under keep_percent=25: previously teachers filled
-        // 96% of the kept batch! With proportional reservation, teachers stay at ~24%.
-        let decisions: Vec<Decision> = (0..BOARDS)
-            .map(|i| {
-                let mut d = decision(0.0, 0.0, false);
-                d.source = if i % 4 == 0 {
-                    Source::Teacher
-                } else {
-                    Source::Policy
-                };
-                d.advantage = (i % 17) as f32;
-                d
-            })
-            .collect();
-        let settings = Settings::default();
-        let (mean, deviation) = spread(&decisions, settings);
-        let pools = training_pools(&decisions, mean, deviation, 25, settings);
-        let kept: Vec<&Decision> = pools
-            .iter()
-            .flatten()
-            .map(|&idx| &decisions[idx as usize])
-            .collect();
-        let policy_kept = kept.iter().filter(|d| d.source == Source::Policy).count();
-        let teacher_kept = kept.iter().filter(|d| d.source == Source::Teacher).count();
-        assert_eq!(kept.len(), BOARDS / 4);
-        assert_eq!(teacher_kept, (BOARDS / 4) / 4);
-        assert_eq!(policy_kept, kept.len() - teacher_kept);
-    }
-
-    #[test]
     fn mixed_batch_reports_true_policy_entropy_and_zeroes_rival_and_truncated_gradients() {
         let settings = Settings {
-            imitate: 1.0,
             entropy: 0.01,
             value: 1.0,
             win: 1.0,
@@ -3010,16 +2799,14 @@ mod tests {
         };
         let mut policy = decision(0.0, 0.0, false);
         policy.advantage = 0.5;
-        let mut teacher = decision(0.0, 0.0, false);
-        teacher.source = Source::Teacher;
         let mut rival = decision(0.0, 0.0, false);
         rival.source = Source::Rival;
         let mut trunc = decision(0.0, 0.0, false);
         trunc.is_truncated = true;
-        let decisions = [policy, teacher, rival, trunc];
+        let decisions = [policy, rival, trunc];
 
-        let outputs = vec![Bf16::default(); 4 * BOARD_OUTPUTS];
-        let mut slopes = vec![Bf16::default(); 4 * BOARD_OUTPUTS];
+        let outputs = vec![Bf16::default(); 3 * BOARD_OUTPUTS];
+        let mut slopes = vec![Bf16::default(); 3 * BOARD_OUTPUTS];
         let grader = Grader {
             settings,
             teaches_policy: true,
@@ -3029,24 +2816,19 @@ mod tests {
         let score = grader.grade(
             &mut Team::new(1),
             &decisions,
-            &[0, 1, 2, 3],
+            &[0, 1, 2],
             Batch {
                 outputs: &outputs,
                 slopes: &mut slopes,
             },
         );
-        assert_eq!(score.boards, 4.0);
+        assert_eq!(score.boards, 3.0);
         assert_eq!(score.policy_boards, 1.0);
         assert_eq!(score.critic_boards, 1.0);
-        assert_eq!(score.taught, 1.0);
-        // True policy entropy on 2 uniform actions is ln(2) ≈ 0.693, NOT diluted by 4x!
+        // True policy entropy on 2 uniform actions is ln(2) ≈ 0.693, not diluted by the other boards.
         assert!((score.entropy / score.policy_boards - 2.0_f32.ln()).abs() < 1e-5);
-        // Rival (board 2) and truncated (board 3) must receive exact zero gradients.
-        assert!(
-            slopes[2 * BOARD_OUTPUTS..4 * BOARD_OUTPUTS]
-                .iter()
-                .all(|&s| f32::from(s) == 0.0)
-        );
+        // Rival (board 1) and truncated (board 2) must receive exact zero gradients.
+        assert!(slopes[BOARD_OUTPUTS..].iter().all(|&s| f32::from(s) == 0.0));
     }
 
     #[test]
@@ -3189,7 +2971,6 @@ mod tests {
     fn ppo_checkpoint_round_trips_active_tables_bit_for_bit() {
         let starts = StartSource::new(
             Vec::new(),
-            Vec::new(),
             0.25,
             Settings::default(),
             ObservationSchema::SeatTiePriority,
@@ -3201,8 +2982,8 @@ mod tests {
                 table.now.seats[p]
                     .observer
                     .actions()
-                    .next()
-                    .and_then(|a| table.now.seats[p].observer.frame().attack(a))
+                    .first()
+                    .and_then(|&a| table.now.seats[p].observer.frame().attack(a.into()))
             });
             for p in 0..2 {
                 table.moves[p].push(chosen[p]);
@@ -3227,7 +3008,7 @@ mod tests {
         };
         let json = serde_json::to_vec(&saved).unwrap();
         let restored_saved: SavedTable = serde_json::from_slice(&json).unwrap();
-        let mut now = starts.rebuild(restored_saved.origin).unwrap();
+        let mut now = starts.rebuild(restored_saved.origin);
         for (&m0, &m1) in restored_saved.moves[0].iter().zip(&restored_saved.moves[1]) {
             let executed = tick_with_moves(&mut now.game, [m0, m1]);
             for (p, seat) in now.seats.iter_mut().enumerate() {
@@ -3237,11 +3018,11 @@ mod tests {
         }
         for p in 0..2 {
             let (mut a, mut b) = (
-                vec![Bf16::default(); crate::device::BOARD_INPUTS],
-                vec![Bf16::default(); crate::device::BOARD_INPUTS],
+                vec![0.0; crate::device::BOARD_INPUTS],
+                vec![0.0; crate::device::BOARD_INPUTS],
             );
-            table.now.seats[p].encode(&mut a);
-            now.seats[p].encode(&mut b);
+            table.now.seats[p].observer.encode(&mut a);
+            now.seats[p].observer.encode(&mut b);
             assert_eq!(a, b);
         }
     }

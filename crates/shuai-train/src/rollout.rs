@@ -1,6 +1,6 @@
 //! Searches on the card, for matches between settings and for live games.
 
-mod bank;
+mod sample;
 mod trial;
 
 use std::collections::BTreeMap;
@@ -395,7 +395,6 @@ pub fn measure(
     Ok(())
 }
 
-pub use bank::fill as fill_bank;
 pub use trial::run as try_selectors;
 
 /// Decides for live games over TCP, one connection each, until the process is stopped.

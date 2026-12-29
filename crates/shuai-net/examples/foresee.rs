@@ -118,7 +118,9 @@ fn play(networks: [&Arc<Network>; 2], seed: u64) -> (Vec<Tick>, Option<bool>) {
             ticks.push(Tick {
                 turn: game.turn(),
                 latent: networks[0].represent(&inputs, 1, 8, 8),
-                actions: observer.actions().chain([PASS]).collect(),
+                actions: (observer.actions().into_iter().map(usize::from))
+                    .chain([PASS])
+                    .collect(),
                 economy: count(&game),
                 board,
                 moves: attacks.map(|attack| code(attack).unwrap_or(PASS)),

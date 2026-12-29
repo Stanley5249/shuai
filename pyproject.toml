@@ -36,7 +36,7 @@ default = { features = ["openvino"], no-default-feature = true }
 tt = ["tt", "dev"]
 verus = { features = ["verus"], no-default-feature = true }
 
-# The OpenVINO runtime, which `--device openvino` loads.
+# The OpenVINO runtime. `shuai-openvino` finds it in this environment.
 [tool.pixi.feature.openvino.dependencies]
 # On Linux, only this package has the unversioned name that the Rust bindings look for.
 libopenvino-dev = "2026.5.*"

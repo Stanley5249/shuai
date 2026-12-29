@@ -3,7 +3,7 @@
 SET VARIABLE metric_files = (SELECT list(file) FROM glob([getvariable('runs') || '/metrics/*.parquet', getvariable('runs') || '/rounds/*/metrics.parquet']));
 CREATE OR REPLACE TEMP VIEW dream_log AS
 SELECT regexp_replace(filename, '/(rounds/[^/]+/metrics|metrics/[^/]+).parquet$', '') AS run,
-       unnest(from_json(payload, '{"round":"BIGINT","policy_share":"DOUBLE","taught_share":"DOUBLE",
+       unnest(from_json(payload, '{"round":"BIGINT","policy_share":"DOUBLE",
        "economy_mse":"DOUBLE[]","still_economy_mse":"DOUBLE[]",
        "league":"STRUCT(rival_round VARCHAR, games BIGINT, won BIGINT)",
        "dream":"STRUCT(boards DOUBLE, policy_kl DOUBLE, other_nll DOUBLE, win_mse DOUBLE, critic_mse DOUBLE, still_critic_mse DOUBLE, economy_mse DOUBLE, still_economy_mse DOUBLE, changed DOUBLE, changed_right DOUBLE, wrong_tiles DOUBLE, army_mse DOUBLE, still_army_mse DOUBLE)[]"}'))

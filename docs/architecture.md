@@ -19,11 +19,11 @@ shuai play/serve -> Server -> Room -> Match -> Game <- arena, training
 | `Server` | `shuai-server` | Rooms, the 500 ms clock, spectators and replay files |
 | `Session` | `shuai` | One client connection, for as many matches as it plays |
 | `Store` | `shuai-store` | The [data folder](#data), accounts, settings, model archive and run history |
-| `Evaluator` | `shuai-net` | Where a network runs: `CpuEvaluator`, or a TT chip |
+| `Evaluator` | `shuai-net` | Where a network runs. `shuai-openvino` has the one for processors and Intel GPUs |
 
 Every player, bot and page is a client. So a bot plays the same way on this computer and at generals.io, and a move that arrives late misses its turn in both. Only the arena and training skip the server, because they need thousands of turns per second.
 
-A client session plays one match at a time. The client and simulator both give the bot a player's view. During self-play the trainer may read the full board for labels. The bot cannot. See [decisions](decisions.md) for the trade-offs.
+A client session plays one match at a time. The client and simulator both give the bot a player's view. During training the trainer may read the full board for labels. The bot cannot. See [decisions](decisions.md) for the trade-offs.
 
 ```text
 Socket.IO -> Session -> GameState -> View -> Bot -> Attack
@@ -122,7 +122,7 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The rollout policy samples hidden positions from these predictions. No policy receives the true location.
 
-The forward pass runs on the CPU, or on TT chips through `Evaluator`. One thread owns each chip and batches the positions of all games. Both implementations receive the same observations. See [training](evaluation.md#train) for the Tenstorrent path.
+`shuai` runs the forward pass with OpenVINO, on the processor, an Intel GPU or both. On the Tenstorrent card, `shuai-train` owns the chips for [training](evaluation.md#train) and for `rollout`. `Network` has a slow forward pass in Rust as the reference, which also plays on maps above 24x24.
 
 ## Server and page
 
@@ -170,7 +170,6 @@ Runs from before 2026-12-30 keep only merged tables of rounds, updates, gradient
 | `pools/dev_maps.json`, `pools/train_maps.json` | Replay maps for development games and for `SHUAI_TRAIN_MAPS` |
 | `pools/ladder/` | Ladder maps for formal duels, with their replays. Never train on them |
 | `pools/training/` | The replays for training and their index |
-| `pools/humans-train/`, `pools/humans-held/` | Human games for `SHUAI_HUMANS`, and those held back |
 
 [The analysis views](../scripts/catalog.sql) use a temporary, account-free export. Run `uv run scripts/sql.py "FROM scores"` to query them. See [the storage decision](decisions.md#share-one-database-for-identities-and-history).
 

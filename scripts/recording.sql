@@ -20,8 +20,7 @@ CREATE OR REPLACE TEMP VIEW updates AS
         NULL::FLOAT AS policy_grad_rms, NULL::BIGINT AS epoch, NULL::FLOAT AS kl,
         NULL::FLOAT AS ratio_outside_clip, NULL::FLOAT AS value_mse,
         NULL::BOOLEAN AS critic_only, NULL::FLOAT AS learn_ms,
-        NULL::FLOAT AS grade_ms, NULL::FLOAT AS step_ms, NULL::FLOAT AS top1,
-        NULL::FLOAT AS general_probability, NULL::FLOAT AS uniform_entropy WHERE false;
+        NULL::FLOAT AS grade_ms, NULL::FLOAT AS step_ms, NULL::FLOAT AS uniform_entropy WHERE false;
 CREATE OR REPLACE TEMP VIEW games AS
     SELECT *, winner IS NULL AS truncated FROM records('games');
 CREATE OR REPLACE TEMP VIEW players AS FROM records('players');
@@ -70,7 +69,6 @@ CREATE OR REPLACE TEMP MACRO matrix_diagnostics(dataset := 'gradients') AS TABLE
     FROM gradients(dataset) GROUP BY ALL;
 
 -- Flight timestamps are worker-side host durations. Missing spans stay null.
--- Covers both self-play (`shuai.learn`, `shuai.step`) and PPO stream (`shuai.play`, `shuai.backward`, `shuai.update`).
 CREATE OR REPLACE TEMP MACRO flight_updates(path) AS TABLE
     WITH spans AS (
         SELECT run_id, attempt_id, round_id, optimizer_step,
@@ -78,10 +76,10 @@ CREATE OR REPLACE TEMP MACRO flight_updates(path) AS TABLE
                sum(host_ns) FILTER (name = 'shuai.learn') / 1e6 AS worker_learn_ms,
                sum(host_ns) FILTER (name = 'shuai.backward') / 1e6 AS worker_backward_ms,
                sum(host_ns) FILTER (name = 'shuai.update') / 1e6 AS worker_update_ms,
-               sum(host_ns) FILTER (name IN ('shuai.step', 'shuai.backward', 'shuai.update')) / 1e6 AS worker_step_ms
+               sum(host_ns) FILTER (name IN ('shuai.backward', 'shuai.update')) / 1e6 AS worker_step_ms
         FROM read_json(path, columns = {name: 'VARCHAR', run_id: 'VARCHAR',
             attempt_id: 'UBIGINT', round_id: 'UBIGINT', optimizer_step: 'UBIGINT', host_ns: 'BIGINT'})
-        WHERE name IN ('shuai.play', 'shuai.learn', 'shuai.step', 'shuai.backward', 'shuai.update')
+        WHERE name IN ('shuai.play', 'shuai.learn', 'shuai.backward', 'shuai.update')
         GROUP BY ALL
     )
     SELECT u.*, worker_play_ms, worker_learn_ms, worker_backward_ms, worker_update_ms, worker_step_ms

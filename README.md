@@ -44,25 +44,23 @@ The page also lists saved replays and opens `.gior` files and replay IDs from ge
 
 | Device         | What it needs                                                       |
 | -------------- | ------------------------------------------------------------------- |
-| `cpu`          | Nothing else. Too slow for `rollout`                                |
 | `openvino`     | Runs on an Intel GPU and the processor together. Best for `rollout` |
 | `openvino-gpu` | An Intel GPU. Leaves the processor free for other work              |
-| `openvino-cpu` | Any x86-64 processor                                                |
-| `tt`           | A Tenstorrent Wormhole card on Linux                                |
+| `openvino-cpu` | Any x86-64 processor. The default                                   |
+| `tt`           | A Tenstorrent Wormhole card on Linux. Only runs `rollout`           |
 
-[Pixi](https://pixi.sh) installs OpenVINO and runs a command with it.
+[Pixi](https://pixi.sh) installs OpenVINO in the project, where Shuai finds it.
 
 ```sh
-pixi run cargo shuai play rollout:L20000 --device openvino
+pixi install
+cargo shuai play rollout:L20000 --device openvino
 ```
 
 Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone looks at the board from eight sides, plays 64 short games per move and starts no new batch after 150 ms.
 
 ```sh
-pixi run cargo shuai play "rollout[games=32]:L20000" --device openvino --cpu-threads 4
+cargo shuai play "rollout[games=32]:L20000" --device openvino --cpu-threads 4
 ```
-
-To build without either kind of hardware, pass `--no-default-features` to Cargo. `-F openvino` and `-F tt` add them back.
 
 ## Play at generals.io
 
@@ -72,7 +70,7 @@ The bot needs its own account. A username is permanent.
 cargo shuai account add "My Bot"
 cargo shuai account register "My Bot"
 cargo shuai config account "My Bot"
-pixi run cargo shuai join rollout:L20000 --at generals --room my-room --device openvino
+cargo shuai join rollout:L20000 --at generals --room my-room --device openvino
 ```
 
 Open the room URL from the log with your player account and press Force Start. Without `--room`, each match gets a new room. `--matches <n>` stops after that many. After a match, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
@@ -108,11 +106,11 @@ cargo add --git https://github.com/Stanley5249/shuai shuai-client
 
 ## Train a network
 
-Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment with `pixi install -e tt` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
+Start [training](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment with `pixi install -e tt` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 300 rounds and compares two policies using the resulting weights.
 
 ```sh
 cargo build --release -p shuai-train
-tt-pilot run target/release/shuai-train start self-play 731 12
+tt-pilot run target/release/shuai-train start 731 300
 # Set id to the run ID printed by the trainer.
 out="$(cargo shuai directory)/training/$id"
 cargo shuai arena "planned:$out/model.safetensors" "$out/model.safetensors" --games 20

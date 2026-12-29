@@ -6,21 +6,19 @@ zero weights or gradients across PCIe.
 """
 
 from collections.abc import Callable
-import dataclasses
 import json
 import os
 from pathlib import Path
 import queue
 import sys
 import threading
-import time
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 import ttnn
 
-from tt_shuai.mesh import BF16, DRAM, MeshContext, allocate, first, flight_span, mapper
+from tt_shuai.mesh import MeshContext, flight_span
 from tt_shuai.model import ShuaiModel
 from tt_shuai.shape import INPUTS, OUTPUTS, TOKENS, Shape
 from tt_shuai.stream import MOVE_WORDS, RIVAL_STRIDE, DreamMemory, Stream
@@ -38,231 +36,6 @@ def _reply(message: str) -> None:
         sys.stdout.flush()
 
 
-class _WorkerProfile:
-    """Opt-in per-command timing breakdown printed to stderr when SHUAI_PROFILE=1."""
-
-    def __init__(self, enabled: bool) -> None:
-        self.enabled = enabled
-        self.samples: dict[str, list[int]] = {}
-
-    def add(self, key: str, ns: int) -> None:
-        self.samples.setdefault(key, []).append(ns)
-
-    def print_summary(self) -> None:
-        if not self.enabled or not self.samples:
-            return
-        sys.stderr.write("[profile worker] per-command breakdown:\n")
-        for key, values in self.samples.items():
-            ordered = sorted(values)
-            n = len(ordered)
-            total = sum(ordered) / 1e6
-            mean = total / n
-            p50 = ordered[n // 2] / 1e6
-            p95 = ordered[(n - 1) * 95 // 100] / 1e6
-            hi = ordered[-1] / 1e6
-            sys.stderr.write(
-                f"  {key:<24} n={n:4d}  sum={total:7.1f}ms  mean={mean:6.2f}ms  "
-                f"p50={p50:6.2f}ms  p95={p95:6.2f}ms  max={hi:6.2f}ms\n"
-            )
-        sys.stderr.flush()
-
-
-def _send_rows(
-    mesh: ttnn.MeshDevice,
-    chips: int,
-    rows: int,
-    tensor: torch.Tensor,
-    target: ttnn.Tensor,
-    *,
-    profile: _WorkerProfile | None = None,
-    prefix: str = "",
-) -> None:
-    if profile is None or not profile.enabled:
-        host = ttnn.from_torch(
-            tensor.view(chips, 1, rows // chips, -1),
-            layout=ttnn.ROW_MAJOR_LAYOUT,
-            mesh_mapper=mapper(mesh, shard=0),
-        )
-        ttnn.copy_host_to_device_tensor(host, target)
-        return
-    t0 = time.perf_counter_ns()
-    host = ttnn.from_torch(
-        tensor.view(chips, 1, rows // chips, -1),
-        layout=ttnn.ROW_MAJOR_LAYOUT,
-        mesh_mapper=mapper(mesh, shard=0),
-    )
-    t1 = time.perf_counter_ns()
-    ttnn.copy_host_to_device_tensor(host, target)
-    t2 = time.perf_counter_ns()
-    profile.add(f"{prefix}.from_torch", t1 - t0)
-    profile.add(f"{prefix}.h2d", t2 - t1)
-
-
-def _receive_rows(
-    chips: int,
-    tensor: ttnn.Tensor,
-    target: torch.Tensor,
-    *,
-    profile: _WorkerProfile | None = None,
-    prefix: str = "",
-) -> None:
-    if profile is None or not profile.enabled:
-        if chips <= 1:
-            target.copy_(ttnn.to_torch(tensor).view_as(target))
-            return
-        parts = ttnn.get_device_tensors(tensor.cpu())
-        for half, chip in zip(target.chunk(chips), parts, strict=True):
-            half.copy_(ttnn.to_torch(chip).view_as(half))
-        return
-    t0 = time.perf_counter_ns()
-    if chips <= 1:
-        host = ttnn.to_torch(tensor)
-        t1 = time.perf_counter_ns()
-        target.copy_(host.view_as(target))
-        t2 = time.perf_counter_ns()
-        profile.add(f"{prefix}.exec_and_d2h", t1 - t0)
-        profile.add(f"{prefix}.to_torch_copy", t2 - t1)
-        return
-    host_mesh = tensor.cpu()
-    t1 = time.perf_counter_ns()
-    parts = ttnn.get_device_tensors(host_mesh)
-    for half, chip in zip(target.chunk(chips), parts, strict=True):
-        half.copy_(ttnn.to_torch(chip).view_as(half))
-    t2 = time.perf_counter_ns()
-    profile.add(f"{prefix}.exec_and_d2h", t1 - t0)
-    profile.add(f"{prefix}.to_torch_copy", t2 - t1)
-
-
-def _unpack_stacked_grads(
-    model: ShuaiModel,
-    stacked: list[ttnn.Tensor],
-    target: torch.Tensor,
-) -> None:
-    spans = model.shape.spans()
-    for group, tensor in zip(model.layout.groups, stacked, strict=True):
-        data = first(tensor).float()[0, 0]
-        row_cursor = 0
-        for name in group.names:
-            entry = model.layout.by_name[name]
-            chunk = data[row_cursor : row_cursor + entry.rows]
-            row_cursor += entry.rows
-            start, end = spans[name]
-            target[start:end].copy_(chunk.reshape(-1))
-
-
-@dataclasses.dataclass
-class _WorkerState:
-    mesh: ttnn.MeshDevice
-    model: ShuaiModel
-    chips: int
-    rows: int
-    weights: torch.Tensor
-    gradient: torch.Tensor
-    inputs: torch.Tensor
-    outputs: torch.Tensor
-    slopes: torch.Tensor
-    device_inputs: ttnn.Tensor
-    device_slopes: ttnn.Tensor
-    answer_trace: Any
-    learn_trace: Any
-    backward_trace: Any
-    answers: ttnn.Tensor
-    learned: ttnn.Tensor
-    stacked_grads: list[ttnn.Tensor]
-    norm_sq: ttnn.Tensor
-    profile: _WorkerProfile
-
-    def _run_forward(self, prefix: str, trace: Any, out: ttnn.Tensor) -> None:
-        t0 = time.perf_counter_ns() if self.profile.enabled else 0
-        _send_rows(
-            self.mesh,
-            self.chips,
-            self.rows,
-            self.inputs,
-            self.device_inputs,
-            profile=self.profile,
-            prefix=prefix,
-        )
-        te = time.perf_counter_ns() if self.profile.enabled else 0
-        ttnn.execute_trace(self.mesh, trace, cq_id=0, blocking=False)
-        if self.profile.enabled:
-            self.profile.add(f"{prefix}.enqueue", time.perf_counter_ns() - te)
-        _receive_rows(
-            self.chips, out, self.outputs, profile=self.profile, prefix=prefix
-        )
-        if self.profile.enabled:
-            self.profile.add(f"{prefix}.total", time.perf_counter_ns() - t0)
-
-    def _run_step(self, parts: list[str]) -> str:
-        t0 = time.perf_counter_ns() if self.profile.enabled else 0
-        rate = float(parts[1])
-        max_norm = float(parts[2])
-        keep = float(parts[3]) if len(parts) > 3 else self.model.keep
-        _send_rows(
-            self.mesh,
-            self.chips,
-            self.rows,
-            self.slopes,
-            self.device_slopes,
-            profile=self.profile,
-            prefix="step",
-        )
-        te = time.perf_counter_ns() if self.profile.enabled else 0
-        ttnn.execute_trace(self.mesh, self.backward_trace, cq_id=0, blocking=False)
-        to = time.perf_counter_ns() if self.profile.enabled else 0
-        samples: list[Sample] | None = [] if parts[4:] == ["stats"] else None
-        norm = self.model.optimizer_step(
-            self.stacked_grads,
-            self.norm_sq,
-            rate=rate,
-            max_norm=max_norm,
-            keep=keep,
-            samples=samples,
-        )
-        if self.profile.enabled:
-            t_end = time.perf_counter_ns()
-            self.profile.add("step.enqueue", to - te)
-            self.profile.add("step.exec_and_opt", t_end - to)
-            self.profile.add("step.total", t_end - t0)
-        reply = f"done {norm:.8g}"
-        if samples is not None:
-            reply += " " + json.dumps(samples, allow_nan=False, separators=(",", ":"))
-        return reply
-
-    def dispatch(self, parts: list[str]) -> str:
-        cmd = parts[0]
-        if cmd in {"answer", "learn", "step"} and len(parts) >= 6 and parts[-5] == "@":
-            run_id, attempt, training_round, step = parts[-4:]
-            with flight_span(
-                f"shuai.{cmd}",
-                int(training_round),
-                int(step),
-                int(attempt),
-                text=run_id,
-            ):
-                return self._execute(parts[:-5])
-        return self._execute(parts)
-
-    def _execute(self, parts: list[str]) -> str:
-        cmd = parts[0]
-        reply = "done"
-        if cmd == "answer":
-            self._run_forward("answer", self.answer_trace, self.answers)
-        elif cmd == "learn":
-            self._run_forward("learn", self.learn_trace, self.learned)
-        elif cmd == "step":
-            reply = self._run_step(parts)
-        elif cmd == "backward":
-            _send_rows(
-                self.mesh, self.chips, self.rows, self.slopes, self.device_slopes
-            )
-            ttnn.execute_trace(self.mesh, self.backward_trace, cq_id=0, blocking=True)
-            _unpack_stacked_grads(self.model, self.stacked_grads, self.gradient)
-        else:
-            reply = _state(self.model, self.weights, parts)
-        return reply
-
-
 def _state(model: ShuaiModel, weights: torch.Tensor, parts: list[str]) -> str:
     """Runs the commands that move weights and optimizer state."""
     cmd = parts[0]
@@ -278,8 +51,6 @@ def _state(model: ShuaiModel, weights: torch.Tensor, parts: list[str]) -> str:
         model.use_weights()
     elif cmd == "export_average":
         weights.copy_(model.read_average())
-    elif cmd == "export_weights":
-        weights.copy_(model.read_weights())
     elif cmd == "save_checkpoint":
         model.save_checkpoint(Path(parts[1]))
     elif cmd == "load_checkpoint":
@@ -452,9 +223,8 @@ def _serve_stream(
 def main() -> None:
     path_str, boards_str, *sizes = sys.argv[1:]
     boards = int(boards_str)
-    # A sixth size asks for a PPO stream with rounds of that many ticks. Three more give the ticks
-    # to imagine, the boards of each batch that do and the weight of their latent positions, and
-    # the last one asks for a rival.
+    # The sixth size is the ticks of a round. Three more give the ticks to imagine, the boards of
+    # each batch that do and the weight of their latent positions, and the last one asks for a rival.
     shape = Shape(
         *map(int, sizes[:5]),
         spatial=os.environ.get("SHUAI_SPATIAL") == "1",
@@ -499,159 +269,25 @@ def main() -> None:
     assert offset == mem.size
 
     chips = 2 if boards >= 2 and boards % 2 == 0 else 1
-    with MeshContext(
-        chips=chips, trace_region_size=256_000_000, queues=2 if ticks else 1
-    ) as mesh:
+    with MeshContext(chips=chips, trace_region_size=256_000_000, queues=2) as mesh:
         model = ShuaiModel(mesh, shape, keep=0.995, with_optimizer=True)
         model.load_weights(weights, reset_optimizer=True)
-        if ticks:
-            rival = None
-            if rival_outputs is not None:
-                rival = ShuaiModel(mesh, shape, with_optimizer=False), rival_outputs
-                rival[0].load_weights(weights)
-            _serve_stream(
-                mesh,
-                model,
-                ticks,
-                weights,
-                gradient,
-                dream=dream,
-                rival=rival,
-                inputs=inputs,
-                outputs=outputs,
-                slopes=slopes,
-            )
-            return
-
-        device_inputs = allocate(
-            (1, 1, rows // chips, INPUTS), BF16, mesh, layout=ttnn.ROW_MAJOR_LAYOUT
-        )
-        device_slopes = allocate(
-            (1, 1, rows // chips, OUTPUTS), BF16, mesh, layout=ttnn.ROW_MAJOR_LAYOUT
-        )
-        _send_rows(
+        rival = None
+        if rival_outputs is not None:
+            rival = ShuaiModel(mesh, shape, with_optimizer=False), rival_outputs
+            rival[0].load_weights(weights)
+        _serve_stream(
             mesh,
-            chips,
-            rows,
-            torch.zeros(rows, INPUTS, dtype=torch.bfloat16),
-            device_inputs,
-        )
-        _send_rows(
-            mesh,
-            chips,
-            rows,
-            torch.zeros(rows, OUTPUTS, dtype=torch.bfloat16),
-            device_slopes,
-        )
-
-        tape_holder: list[Any] = []
-
-        def run_answer() -> ttnn.Tensor:
-            x = model.tiles(device_inputs)
-            return ttnn.untilize(
-                model.answer(x), use_multicore=True, memory_config=DRAM
-            )
-
-        def run_learn() -> tuple[ttnn.Tensor, list[Any]]:
-            tape: list[Any] = []
-            x = model.tiles(device_inputs)
-            out = ttnn.untilize(
-                model.forward(x, tape), use_multicore=True, memory_config=DRAM
-            )
-            return out, tape
-
-        def run_backward_reduce() -> tuple[list[ttnn.Tensor], ttnn.Tensor]:
-            g = model.tiles(device_slopes)
-            grads = model.backward(
-                list(tape_holder), g, lambda: model.tiles(device_inputs)
-            )
-            return model.reduce_and_norm(grads)
-
-        # Warm up and compile EVERY program BEFORE capturing traces.
-        _a0 = run_answer()
-        _l0, _t0 = run_learn()
-        tape_holder.clear()
-        tape_holder.extend(_t0)
-        _s0, _n0 = run_backward_reduce()
-        model.optimizer_step(
-            _s0,
-            _n0,
-            rate=1e-4,
-            max_norm=0.5,
-            keep=0.995,
-            samples=[]
-            if "SHUAI_RECORD" in os.environ
-            and os.getenv("SHUAI_GRADIENT_INTERVAL") != "0"
-            else None,
-        )
-        model.use_average()
-        model.use_weights()
-        ttnn.synchronize_device(mesh)
-        del _a0, _l0, _t0, _s0, _n0
-        tape_holder.clear()
-        model.load_weights(weights, reset_optimizer=True)
-        ttnn.synchronize_device(mesh)
-
-        def capture(fn: Any) -> tuple[Any, Any]:
-            trace = ttnn.begin_trace_capture(mesh, cq_id=0)
-            result = fn()
-            ttnn.end_trace_capture(mesh, trace, cq_id=0)
-            return trace, result
-
-        answer_trace, answers = capture(run_answer)
-        learn_trace, (learned, captured_tape) = capture(run_learn)
-        tape_holder.clear()
-        tape_holder.extend(captured_tape)
-        backward_trace, (stacked_grads, norm_sq) = capture(run_backward_reduce)
-
-        profile = _WorkerProfile(
-            os.environ.get("SHUAI_PROFILE", "").lower() in {"1", "true"}
-        )
-        state = _WorkerState(
-            mesh=mesh,
-            model=model,
-            chips=chips,
-            rows=rows,
-            weights=weights,
-            gradient=gradient,
+            model,
+            ticks,
+            weights,
+            gradient,
+            dream=dream,
+            rival=rival,
             inputs=inputs,
             outputs=outputs,
             slopes=slopes,
-            device_inputs=device_inputs,
-            device_slopes=device_slopes,
-            answer_trace=answer_trace,
-            learn_trace=learn_trace,
-            backward_trace=backward_trace,
-            answers=answers,
-            learned=learned,
-            stacked_grads=stacked_grads,
-            norm_sq=norm_sq,
-            profile=profile,
         )
-
-        _reply("ready")
-        for raw_line in sys.stdin:
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            cmd_head = stripped.split(maxsplit=1)
-            if (
-                cmd_head[0] in {"save_checkpoint", "load_checkpoint"}
-                and len(cmd_head) == 2
-            ):
-                _reply(state.dispatch(cmd_head))
-                continue
-            parts = stripped.split()
-            if parts:
-                _reply(state.dispatch(parts))
-        profile.print_summary()
-
-        del state, answers, learned, captured_tape, stacked_grads, norm_sq
-        tape_holder.clear()
-        ttnn.release_trace(mesh, answer_trace)
-        ttnn.release_trace(mesh, learn_trace)
-        ttnn.release_trace(mesh, backward_trace)
-        model.release()
 
 
 if __name__ == "__main__":

@@ -189,7 +189,7 @@ async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
         if setting == Setting::Bot {
             let bot: Spec = value.parse().map_err(|error| miette!("{error}"))?;
             bot.validate_options()?;
-            runs::inputs(&[bot], Device::Cpu)?;
+            runs::inputs(&[bot], Device::DEFAULT)?;
         }
         if setting == Setting::Device {
             device(&value)?;
@@ -220,7 +220,7 @@ async fn compute(args: ComputeArgs) -> Result<Compute> {
     let default = match args.device {
         Some(device) => device,
         None => (Store::open().await?.setting(Setting::Device).await?)
-            .map_or(Ok(Device::Cpu), |name| device(&name))?,
+            .map_or(Ok(Device::DEFAULT), |name| device(&name))?,
     };
     Ok(args.or(default))
 }

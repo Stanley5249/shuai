@@ -62,7 +62,9 @@ impl Thoughts {
         let answer = Answer::new(outputs);
 
         let pass_action = frame.pass_action();
-        let actions: Vec<usize> = observer.actions().chain([pass_action]).collect();
+        let actions: Vec<usize> = (observer.actions().into_iter().map(usize::from))
+            .chain([pass_action])
+            .collect();
         let chances = softmax(
             actions
                 .iter()
@@ -217,7 +219,9 @@ impl Shuai {
         let inv_k = 1.0 / count as f32;
         let size = view.grid.size();
         let canonical_pass = canonical.pass_action();
-        let canonical_actions: Vec<usize> = observer.actions().chain([canonical_pass]).collect();
+        let canonical_actions: Vec<usize> = (observer.actions().into_iter().map(usize::from))
+            .chain([canonical_pass])
+            .collect();
         let attacks: Vec<Option<Attack>> = canonical_actions
             .iter()
             .map(|&code| canonical.attack(code))

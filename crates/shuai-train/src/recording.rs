@@ -11,13 +11,10 @@ use parquet::file::writer::SerializedFileWriter;
 use parquet::record::RecordWriter;
 use parquet_derive::ParquetRecordWriter;
 use serde_json::{Value, json};
-use shuai_net::Shape;
 use shuai_sim::prelude::{Attack, Game, Setup};
 
 use crate::curriculum::Tier;
 use crate::seat::Seat;
-
-use super::{BatchMetrics, Budget, Finished, TABLES, TURNS, Table};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -29,65 +26,10 @@ struct RoundSummary {
     environment_steps: usize,
     played_s: f32,
     learned_s: f32,
-    buffer_games: usize,
     value_explained: Option<f32>,
     advantage_deviation: Option<f32>,
     games: usize,
     updates: usize,
-}
-
-#[derive(ParquetRecordWriter)]
-pub(super) struct Update {
-    run_id: String,
-    attempt_id: usize,
-    round_id: usize,
-    optimizer_step: usize,
-    learning_rate: f32,
-    gradient_norm: f32,
-    samples: f32,
-    policy_loss: f32,
-    top1: f32,
-    entropy: f32,
-    win_mse: f32,
-    general_probability: f32,
-    grad_clip: f32,
-    hidden_samples: usize,
-    hidden_nll_sum: f32,
-    policy_logit_span: f32,
-    policy_grad_rms: f32,
-}
-
-impl Update {
-    pub(super) fn new(
-        recorder: &Recorder,
-        round_id: usize,
-        optimizer_step: usize,
-        learning_rate: f32,
-        gradient_norm: f32,
-        grad_clip: f32,
-        m: BatchMetrics,
-    ) -> Self {
-        let n = m.boards.max(1.0);
-        Self {
-            run_id: recorder.run_id.clone(),
-            attempt_id: recorder.attempt_id,
-            round_id,
-            optimizer_step,
-            learning_rate,
-            gradient_norm,
-            samples: m.boards,
-            policy_loss: m.policy_loss / n,
-            top1: m.top1 / n,
-            entropy: m.entropy / n,
-            win_mse: m.win_error / n,
-            general_probability: m.general / n,
-            grad_clip,
-            hidden_samples: m.hidden_samples,
-            hidden_nll_sum: m.hidden_nll,
-            policy_logit_span: m.logit_span / n,
-            policy_grad_rms: (m.policy_gradient_sq / n).sqrt(),
-        }
-    }
 }
 
 #[derive(ParquetRecordWriter)]
@@ -125,8 +67,6 @@ struct Decision {
     target_tile: Option<usize>,
     half: bool,
     candidates: usize,
-    chosen_advantage: Option<i32>,
-    best_advantage: Option<i32>,
 }
 
 #[derive(ParquetRecordWriter)]
@@ -161,36 +101,6 @@ pub(crate) struct GameRecord {
     setup: Setup,
     moves: Vec<MoveRow>,
     exits: Vec<ExitRow>,
-}
-
-impl GameRecord {
-    pub(super) fn capture(table: &Table) -> Self {
-        let mut log = GameLog::new(table.tier, table.seed, table.warmup);
-        if log.sampled {
-            for player in 0..2 {
-                for (tick, (action, policy)) in
-                    (table.warmup..).zip(table.moves[player].iter().zip(&table.policies[player]))
-                {
-                    log.decisions.push(Decision {
-                        game_id: log.id.clone(),
-                        player,
-                        tick,
-                        source_tile: action.map(|a| a.start),
-                        target_tile: action.map(|a| a.end),
-                        half: action.is_some_and(|a| a.half),
-                        candidates: policy.entries.len(),
-                        chosen_advantage: policy
-                            .entries
-                            .iter()
-                            .find(|(a, _)| a == action)
-                            .map(|(_, q)| i32::from(*q)),
-                        best_advantage: policy.entries.iter().map(|(_, q)| i32::from(*q)).max(),
-                    });
-                }
-            }
-        }
-        log.finish(&table.setup, &table.game, &table.seats)
-    }
 }
 
 pub(crate) struct GameLog {
@@ -228,8 +138,6 @@ impl GameLog {
                 target_tile: action.map(|a| a.end),
                 half: action.is_some_and(|a| a.half),
                 candidates,
-                chosen_advantage: None,
-                best_advantage: None,
             });
         }
     }
@@ -344,37 +252,11 @@ pub(crate) struct Round {
     pub played_s: f32,
     pub learned_s: f32,
     pub environment_steps: usize,
-    pub buffer_games: usize,
     pub value_explained: Option<f32>,
     pub advantage_deviation: Option<f32>,
 }
 
 impl Recorder {
-    pub(super) fn start(
-        budget: Budget,
-        start: usize,
-        rng: u64,
-        shape: Shape,
-        candidates: usize,
-        native: bool,
-    ) -> Option<Self> {
-        let root = PathBuf::from(std::env::var_os("SHUAI_RECORD")?);
-        let Budget::Rounds(total) = budget else {
-            eprintln!("SHUAI_RECORD needs a fixed round budget");
-            return None;
-        };
-        let config = json!({
-            "schema": 2, "seed": std::env::args().nth(2), "initial_rng": rng,
-            "rounds": total.get(), "tables": TABLES, "ticks_per_round": TURNS,
-            "width": shape.width, "layers": shape.layers, "heads": shape.heads, "hidden": shape.hidden,
-            "dynamics": shape.dynamics, "spatial": shape.spatial,
-            "candidates": candidates, "native_optimizer": native,
-        });
-        Self::open(root, start, &config)
-            .map_err(|e| eprintln!("recording disabled: {e}"))
-            .ok()
-    }
-
     pub(crate) fn open(root: PathBuf, start: usize, config: &Value) -> Result<Self> {
         let rounds = root.join("rounds");
         fs::create_dir_all(&rounds)?;
@@ -485,7 +367,7 @@ impl Recorder {
             if !view.exists() {
                 use std::io::Write;
                 let mut file = tempfile::NamedTempFile::new_in(&tables)?;
-                file.write_all(include_bytes!("../../../../scripts/training.sql"))?;
+                file.write_all(include_bytes!("../../../scripts/training.sql"))?;
                 if let Err(error) = file.persist_noclobber(view)
                     && error.error.kind() != std::io::ErrorKind::AlreadyExists
                 {
@@ -522,35 +404,6 @@ impl Recorder {
             row.optimizer_step = step;
             row
         }));
-    }
-
-    pub(super) fn publish(
-        &mut self,
-        round_id: usize,
-        played_s: f32,
-        learned_s: f32,
-        buffer_games: usize,
-        updates: &[Update],
-        finished: Vec<Finished>,
-    ) -> Result<()> {
-        let records = finished
-            .into_iter()
-            .map(|item| item.record.map(|r| *r).ok_or("missing game record"))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        self.publish_round(
-            &Round {
-                id: round_id,
-                played_s,
-                learned_s,
-                environment_steps: TABLES * TURNS,
-                buffer_games,
-                value_explained: None,
-                advantage_deviation: None,
-            },
-            updates,
-            records,
-            Vec::new(),
-        )
     }
 
     pub(crate) fn publish_round<T>(
@@ -591,7 +444,6 @@ impl Recorder {
             played_s,
             learned_s,
             environment_steps,
-            buffer_games,
             value_explained,
             advantage_deviation,
         } = *round;
@@ -629,7 +481,6 @@ impl Recorder {
                 environment_steps,
                 played_s,
                 learned_s,
-                buffer_games,
                 value_explained,
                 advantage_deviation,
                 games: games.len(),
@@ -643,10 +494,11 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fastrand::Rng;
+    use parquet::file::reader::{FileReader, SerializedFileReader};
     use shuai_search::push;
 
-    use crate::practice::PolicyTarget;
-    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use crate::curriculum::build_game;
 
     fn rows(path: &Path) -> i64 {
         SerializedFileReader::new(File::open(path).unwrap())
@@ -656,25 +508,43 @@ mod tests {
             .num_rows()
     }
 
+    fn publish(writer: &mut Recorder, id: usize, games: Vec<GameRecord>) {
+        let round = Round {
+            id,
+            played_s: 1.0,
+            learned_s: 0.0,
+            environment_steps: 1,
+            value_explained: None,
+            advantage_deviation: None,
+        };
+        writer
+            .publish_round::<PlayerSummary>(&round, &[], games, Vec::new())
+            .unwrap();
+    }
+
+    fn tactical_game() -> (Setup, Game, [Seat; 2], u32) {
+        let mut rng = Rng::with_seed(32);
+        let (setup, _, game, _, limit) = build_game(Tier::Tactical, &mut rng);
+        let seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
+        (setup, game, seats, limit)
+    }
+
     #[test]
-    fn sampled_ppo_choices_exclude_burn_in_but_replay_keeps_it() {
-        let mut table = Table::from_seed(
-            Tier::Tactical,
-            32,
-            shuai_net::ObservationSchema::SeatTiePriority,
-        );
-        let action = table.seats[0]
-            .observer
+    fn sampled_choices_exclude_burn_in_but_replay_keeps_it() {
+        let (setup, mut game, seats, _) = tactical_game();
+        let observer = &seats[0].observer;
+        let action = observer
             .actions()
-            .find_map(|a| table.seats[0].observer.frame().attack(a))
+            .into_iter()
+            .find_map(|a| observer.frame().attack(a.into()))
             .expect("a tactical start can move");
-        push(&mut table.game, 0, Some(action));
-        table.game.tick();
-        let start = table.game.turn();
-        let mut log = GameLog::new(table.tier, table.seed, start);
+        push(&mut game, 0, Some(action));
+        game.tick();
+        let start = game.turn();
+        let mut log = GameLog::new(Tier::Tactical, 32, start);
         log.choose(start, 0, None, 3);
-        table.game.tick();
-        let record = log.finish(&table.setup, &table.game, &table.seats);
+        game.tick();
+        let record = log.finish(&setup, &game, &seats);
         assert_eq!(record.game.warmup_ticks, start);
         assert_eq!(record.game.end_tick, start + 1);
         assert_eq!(record.moves.len(), 1);
@@ -682,7 +552,6 @@ mod tests {
         assert_eq!(record.decisions.len(), 1);
         assert_eq!(record.decisions[0].tick, start);
         assert_eq!(record.decisions[0].source_tile, None);
-        assert_eq!(record.decisions[0].chosen_advantage, None);
     }
 
     #[test]
@@ -692,9 +561,9 @@ mod tests {
         let config = json!({"seed": 731});
         let mut writer = Recorder::open(root.clone(), 1, &config).unwrap();
         assert!(Recorder::open(root.clone(), 2, &config).is_err());
-        writer.publish(1, 1., 0., 0, &[], vec![]).unwrap();
+        publish(&mut writer, 1, vec![]);
         assert_eq!(rows(&root.join("rounds/000001/games.parquet")), 0);
-        writer.publish(2, 1., 0., 0, &[], vec![]).unwrap();
+        publish(&mut writer, 2, vec![]);
         let run_id = writer.run_id.clone();
         assert_eq!(writer.attempt_id, 1);
         drop(writer);
@@ -706,91 +575,54 @@ mod tests {
         assert!(root.join("rounds/000001").exists());
         assert!(root.join("superseded/1/000002").exists());
         assert!(!root.join("rounds/000002").exists());
-        writer.publish(2, 1., 0., 0, &[], vec![]).unwrap();
+        publish(&mut writer, 2, vec![]);
         assert_eq!(fs::read_dir(root.join("rounds")).unwrap().count(), 2);
     }
 
     #[test]
-    fn records_truncated_games_without_consuming_randomness() {
+    fn records_games_that_nobody_wins() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_owned();
         let mut writer = Recorder::open(root.clone(), 1, &json!({})).unwrap();
-        let mut table = Table::from_seed(
-            Tier::Tactical,
-            32,
-            shuai_net::ObservationSchema::SeatTiePriority,
-        );
-        while table.game.turn() < table.turn_limit {
-            for player in 0..2 {
-                let seat = &mut table.seats[player];
+        let (setup, mut game, mut seats, limit) = tactical_game();
+        let mut log = GameLog::new(Tier::Tactical, 32, game.turn());
+        let ticks = limit - game.turn();
+        while game.turn() < limit {
+            for (player, seat) in seats.iter_mut().enumerate() {
                 let action = seat
                     .observer
                     .actions()
-                    .filter_map(|i| seat.observer.frame().attack(i))
-                    .find(|a| a.end != table.setup.generals[1 - player]);
-                table.moves[player].push(action);
-                table.policies[player].push(PolicyTarget {
-                    entries: vec![(action, 17)],
-                });
+                    .into_iter()
+                    .filter_map(|a| seat.observer.frame().attack(a.into()))
+                    .find(|a| a.end != setup.generals[1 - player]);
+                log.choose(game.turn(), player, action, 1);
                 seat.observer.moved(action);
-                push(&mut table.game, player, action);
+                push(&mut game, player, action);
             }
-            table.game.tick();
-            for seat in &mut table.seats {
-                seat.update(&table.game);
+            game.tick();
+            for seat in &mut seats {
+                seat.update(&game);
             }
         }
-        let seed = table.rng.get_seed();
-        let game = GameRecord::capture(&table);
-        assert_eq!(seed, table.rng.get_seed());
-        assert_eq!(game.game.winner, None);
-        assert_ne!(table.game.moves(), []);
-        let id = game.game.game_id.clone();
-        let finished = Finished {
-            record: Some(Box::new(game)),
-            tier: table.tier,
-            decisive: false,
-            turns: table.game.turn(),
-        };
-        let update = Update::new(
-            &writer,
-            1,
-            1,
-            0.001,
-            0.3,
-            0.5,
-            BatchMetrics {
-                hidden_samples: 1,
-                hidden_nll: 1.25,
-                policy_gradient_sq: 8.,
-                logit_span: 6.,
-                boards: 2.,
-                top1: 1.,
-                ..BatchMetrics::default()
-            },
-        );
-        assert_eq!(update.hidden_samples, 1);
-        assert_eq!(update.hidden_nll_sum.to_bits(), 1.25_f32.to_bits());
-        assert_eq!(update.policy_grad_rms.to_bits(), 2_f32.to_bits());
-        assert_eq!(update.policy_logit_span.to_bits(), 3_f32.to_bits());
+        let record = log.finish(&setup, &game, &seats);
+        assert_eq!(record.game.winner, None);
+        assert_ne!(game.moves(), []);
         let gradients = serde_json::from_value(json!([{
             "matrix":"embed","gradient_l2":0.125,"max_abs":0.01,"zero_ratio":0.5,"update_ratio":null
         }]))
         .unwrap();
         writer.record_gradients(1, 64, gradients);
-        writer
-            .publish(1, 0.5, 0.2, 0, &[update], vec![finished])
-            .unwrap();
+        publish(&mut writer, 1, vec![record]);
         let dir = root.join("rounds/000001");
         for (name, count) in [
             ("games", 1),
             ("maps", 1),
-            ("moves", i64::try_from(table.game.moves().len()).unwrap()),
+            ("moves", i64::try_from(game.moves().len()).unwrap()),
             ("exits", 0),
             ("players", 2),
-            ("updates", 1),
+            ("updates", 0),
             ("gradients", 1),
-            ("decisions", 400),
+            ("decisions", 2 * i64::from(ticks)),
         ] {
             assert_eq!(rows(&dir.join(format!("{name}.parquet"))), count);
         }
@@ -803,6 +635,5 @@ mod tests {
                 .iter()
                 .all(|col| matches!(col.compression(), Compression::ZSTD(_)))
         );
-        assert!(!dir.join(format!("{id}.gior")).exists());
     }
 }

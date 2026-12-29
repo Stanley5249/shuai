@@ -1,17 +1,11 @@
 //! Trains the Shuai network.
 //!
 //! ```text
-//! shuai-train start self-play <seed> <rounds>
-//! shuai-train start ppo <seed> <rounds> [first weights]
+//! shuai-train start <seed> <rounds> [first weights]
 //! shuai-train resume <run-id>
 //! shuai-train export-replay <game.json> <output.gior>
-//! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
-//! shuai-train self-play <seed> <output> <rounds>
 //! shuai-train ppo <seed> <output> <rounds> [first weights]
-//! shuai-train practice <weights> <output> [minutes]
-//! shuai-train compare <first weights> <second weights>
 //! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent] [its weights]
-//! shuai-train bank <weights> <seed> <games> <output folder> <settings>
 //! shuai-train trial <width | depth | games> <weights> <seed> <games> <positions of each player>
 //! shuai-train serve <weights> <address> [settings]
 //! ```
@@ -21,18 +15,13 @@
 #![expect(clippy::cast_precision_loss, reason = "the counts are small")]
 
 mod bf16;
-mod compare;
 mod curriculum;
 mod device;
 mod dream;
-mod imitation;
-mod library;
 mod loss;
 mod managed;
-mod optimizer;
 mod ppo;
-mod practice;
-mod profile;
+mod recording;
 mod rollout;
 mod seat;
 mod sparse;
@@ -40,7 +29,6 @@ mod sparse;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use fastrand::Rng;
 use serde_json::{Value, json};
@@ -130,7 +118,6 @@ fn configured_shape() -> Result<Shape, Box<dyn Error>> {
     Ok(shape)
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm for each command")]
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -154,13 +141,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             "python".to_owned()
         }
     });
-    let minutes = |text: Option<&&str>| -> Result<Duration, Box<dyn Error>> {
-        let minutes: f32 = text.map_or(Ok(60.0), |text| text.parse())?;
-        if !minutes.is_finite() || minutes <= 0.0 {
-            return Err("minutes must be a positive finite number".into());
-        }
-        Ok(Duration::from_secs_f32(60.0 * minutes))
-    };
     match arguments.as_slice() {
         ["export-replay", input, output] => {
             use std::io::Write;
@@ -171,23 +151,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             fs::File::create_new(output)?.write_all(&replay.encode())?;
             Ok(())
         }
-        ["imitate", folder, output, rest @ ..] => {
-            let (first, origin) = initial(rest.get(1).copied(), &mut Rng::with_seed(0))?;
-            let time = minutes(rest.first())?;
-            imitation::imitate(&python, &first, Path::new(folder), Path::new(output), time, &origin)
-        }
-        ["self-play", seed, output, rounds] => {
-            let mut rng = Rng::with_seed(seed.parse()?);
-            let (first, origin) = initial(None, &mut rng)?;
-            practice::practice(
-                &python,
-                &first,
-                Path::new(output),
-                practice::Budget::Rounds(rounds.parse()?),
-                rng,
-                &origin,
-            )
-        }
         ["ppo", seed, output, rounds, rest @ ..] => {
             let mut rng = Rng::with_seed(seed.parse()?);
             let (first, origin) = initial(rest.first().copied(), &mut rng)?;
@@ -197,21 +160,15 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 _ => first,
             };
-            ppo::train(&python, &first, Path::new(output), rounds.parse()?, rng, &origin)
-        }
-        ["practice", first, output, rest @ ..] => {
-            let mut rng = Rng::new();
-            let (network, origin) = initial(Some(first), &mut rng)?;
-            practice::practice(
+            ppo::train(
                 &python,
-                &network,
+                &first,
                 Path::new(output),
-                practice::Budget::Time(minutes(rest.first())?),
+                rounds.parse()?,
                 rng,
                 &origin,
             )
         }
-        ["compare", first, second] => compare::compare(&python, first, second),
         ["rollout", weights, seed, pairs, settings @ ..] => {
             let [first, second] =
                 [0, 1].map(|side| shuai_search::Settings::parse(settings.get(side).unwrap_or(&"")));
@@ -225,14 +182,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 rival.as_ref(),
             )
         }
-        ["bank", weights, seed, games, folder, settings] => rollout::fill_bank(
-            &python,
-            &load_answers(weights)?,
-            seed.parse()?,
-            games.parse()?,
-            Path::new(folder),
-            settings,
-        ),
         ["trial", question, weights, seed, games, positions] => rollout::try_selectors(
             &python,
             &load_answers(weights)?,
@@ -247,9 +196,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             address,
             shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
-        _ => Err(
-            "use start, resume, export-replay, imitate, self-play, ppo, practice, compare, rollout, bank, trial or serve".into(),
-        ),
+        _ => Err("use start, resume, export-replay, ppo, rollout, trial or serve".into()),
     }
 }
 
@@ -269,7 +216,6 @@ fn load(path: &str) -> Result<Network, Box<dyn Error>> {
 }
 
 fn initial(path: Option<&str>, rng: &mut Rng) -> Result<(Network, Value), Box<dyn Error>> {
-    device::native_optimizer()?;
     let seed = rng.get_seed();
     let (first, parent) = if let Some(path) = path {
         let data = fs::read(
@@ -287,20 +233,13 @@ fn initial(path: Option<&str>, rng: &mut Rng) -> Result<(Network, Value), Box<dy
         (Network::random(configured_shape()?, rng), None)
     };
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let resume = if matches!(
-        args.first().map(String::as_str),
-        Some("ppo" | "self-play" | "practice")
-    ) {
-        std::env::var_os("SHUAI_RESUME")
-            .map(|path| -> std::io::Result<String> {
-                let mut hash = Sha256::new();
-                std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
-                Ok(format!("{:x}", hash.finalize()))
-            })
-            .transpose()?
-    } else {
-        None
-    };
+    let resume = std::env::var_os("SHUAI_RESUME")
+        .map(|path| -> std::io::Result<String> {
+            let mut hash = Sha256::new();
+            std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+            Ok(format!("{:x}", hash.finalize()))
+        })
+        .transpose()?;
     let session = getrandom::u64().map_err(std::io::Error::other)?;
     let origin = json!({
         "kind": "training",

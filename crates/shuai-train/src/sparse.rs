@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::sync::Mutex;
 
-use shuai_net::{GLOBALS, Observer};
+use shuai_net::{CHANNELS, GLOBALS, Observer};
 
 use crate::bf16::Bf16;
 use crate::device::{BOARD_INPUTS, CHIPS, chip_of};
@@ -39,13 +39,20 @@ impl SparseBoard {
     /// Replaces the board with what `observer` sees.
     fn encode(&mut self, observer: &Observer) {
         // Every number fits, so that no write has to grow the list.
-        self.words.resize(HEADER + BOARD_INPUTS + ALIGN, 0);
+        self.words
+            .resize(HEADER + BOARD_INPUTS + CHANNELS + ALIGN, 0);
         let (header, list) = self.words.split_at_mut(HEADER);
         let mut length = 0;
-        let globals = observer.encode_each(observer.frame(), Bf16::from, |index, number| {
-            let bits = number.to_bits();
-            list[length] = narrow(2 * index) << 16 | u32::from(bits);
-            length += usize::from(bits != 0);
+        let globals = observer.encode_each(observer.frame(), Bf16::from, |start, cell| {
+            let free = &mut list[length..][..CHANNELS];
+            let mut listed = 0;
+            // Zeros are written too, and the next number replaces them.
+            for (number, index) in cell.iter().zip(narrow(start)..) {
+                let bits = number.to_bits();
+                free[listed] = index << 17 | u32::from(bits);
+                listed += usize::from(bits != 0);
+            }
+            length += listed;
         });
         for (pair, word) in globals.chunks(2).zip(header) {
             *word = pair.iter().rev().fold(0, |word, &number| {
@@ -142,7 +149,7 @@ mod tests {
 
     use super::*;
     use crate::device::HALF;
-    use crate::seat::{Seat, encode_observer};
+    use crate::seat::Seat;
     use shuai_search::Team;
 
     fn seat_after(ticks: usize, seed: u64) -> Seat {
@@ -190,8 +197,9 @@ mod tests {
             assert!((at[0] as usize) < used && (at[1] as usize).is_multiple_of(ALIGN));
             if index % 97 < 4 {
                 let chunk = at[0] as usize * CHIPS + index / (HALF / CHIPS);
-                let mut expected = vec![Bf16::default(); BOARD_INPUTS];
-                encode_observer(&seats[index % 4].observer, &mut expected);
+                let mut expected = vec![0.0; BOARD_INPUTS];
+                seats[index % 4].observer.encode(&mut expected);
+                let expected: Vec<Bf16> = expected.into_iter().map(Bf16::from).collect();
                 assert_eq!(dense(&words[chunk * CHUNK..][..CHUNK], at), expected);
             }
         }

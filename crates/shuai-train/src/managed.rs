@@ -11,23 +11,16 @@ use std::process::Command;
 
 const OPTIONS: &[&str] = &[
     "SHUAI_ARCH",
-    "SHUAI_BUFFER_CAPACITY",
     "SHUAI_DYNAMICS",
-    "SHUAI_GAMMA",
     "SHUAI_GRADIENT_INTERVAL",
-    "SHUAI_GRAD_CLIP",
-    "SHUAI_HUMANS",
     "SHUAI_LEAGUE",
     "SHUAI_PPO",
-    "SHUAI_PRIOR_SPAN",
     "SHUAI_SHAPE",
-    "SHUAI_SP_CANDIDATES",
     "SHUAI_TRAIN_MAPS",
 ];
 
 #[derive(Serialize, Deserialize)]
 struct Launch {
-    trainer: String,
     seed: u64,
     rounds: usize,
     initial: Option<String>,
@@ -35,7 +28,7 @@ struct Launch {
     inputs: BTreeMap<String, String>,
 }
 
-const FILE_OPTIONS: &[&str] = &["SHUAI_LEAGUE", "SHUAI_HUMANS", "SHUAI_TRAIN_MAPS"];
+const FILE_OPTIONS: &[&str] = &["SHUAI_LEAGUE", "SHUAI_TRAIN_MAPS"];
 
 fn fingerprints(options: &BTreeMap<String, String>) -> std::io::Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
@@ -69,13 +62,7 @@ fn fingerprints(options: &BTreeMap<String, String>) -> std::io::Result<BTreeMap<
     Ok(files)
 }
 
-fn start(
-    data: &Path,
-    trainer: &str,
-    seed: &str,
-    rounds: &str,
-    rest: &[String],
-) -> Result<Launch, Box<dyn Error>> {
+fn start(data: &Path, seed: &str, rounds: &str, rest: &[String]) -> Result<Launch, Box<dyn Error>> {
     let mut options = BTreeMap::new();
     for &name in OPTIONS {
         if let Ok(mut value) = std::env::var(name) {
@@ -98,7 +85,6 @@ fn start(
         .transpose()
         .map_err(|e| e.to_string())?;
     Ok(Launch {
-        trainer: trainer.into(),
         seed: seed.parse()?,
         rounds: rounds.parse()?,
         initial,
@@ -125,28 +111,15 @@ pub(super) fn launch(args: &[String]) -> Result<(), Box<dyn Error>> {
             }
             (id.clone(), config, true)
         }
-        [cmd, trainer, seed, rounds, rest @ ..]
-            if cmd == "start"
-                && (trainer == "ppo" && rest.len() <= 1
-                    || trainer == "self-play" && rest.is_empty()) =>
-        {
+        [cmd, seed, rounds, rest @ ..] if cmd == "start" && rest.len() <= 1 => {
             let id = format!("{:016x}", getrandom::u64().map_err(std::io::Error::other)?);
-            (id, start(&data, trainer, seed, rounds, rest)?, false)
+            (id, start(&data, seed, rounds, rest)?, false)
         }
         _ => {
-            return Err(concat!(
-                "use start ppo <seed> <rounds> [weights], ",
-                "start self-play <seed> <rounds> or resume <run-id>"
-            )
-            .into());
+            return Err("use start <seed> <rounds> [weights] or resume <run-id>".into());
         }
     };
-    if !matches!(config.trainer.as_str(), "ppo" | "self-play")
-        || config
-            .options
-            .keys()
-            .any(|key| !OPTIONS.contains(&key.as_str()))
-    {
+    if (config.options.keys()).any(|key| !OPTIONS.contains(&key.as_str())) {
         return Err("invalid training launch".into());
     }
     let paths = Training::new(&data, &id).map_err(|e| e.to_string())?;
@@ -166,7 +139,7 @@ pub(super) fn launch(args: &[String]) -> Result<(), Box<dyn Error>> {
         command.env("SHUAI_RESUME", &paths.state);
     }
     command
-        .arg(&config.trainer)
+        .arg("ppo")
         .arg(config.seed.to_string())
         .arg(&paths.output)
         .arg(config.rounds.to_string());

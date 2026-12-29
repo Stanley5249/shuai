@@ -286,13 +286,9 @@ fn learn_answer(
     score: &mut Score,
 ) {
     if decision.source != Source::Rival {
-        let wanted: Vec<(usize, f32)> = if decision.source == Source::Teacher {
-            vec![(decision.actions[decision.choice].into(), 1.0)]
-        } else {
-            (decision.actions.iter().zip(&decision.chances))
-                .map(|(&action, &chance)| (action.into(), chance))
-                .collect()
-        };
+        let wanted: Vec<(usize, f32)> = (decision.actions.iter().zip(&decision.chances))
+            .map(|(&action, &chance)| (action.into(), chance))
+            .collect();
         score.policy_boards = 1.0;
         score.policy = lesson.learn_every_action(&wanted, sharpness, weights.policy);
         score.entropy = -wanted

@@ -62,8 +62,8 @@ static SHM_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 
 /// The accelerator, behind a Python process that shares memory with this one.
 ///
-/// By default it runs `tt_shuai.worker`, keeping FP32 master weights, EMA average, and `AdamW`
-/// moments on device so training steps avoid weight and gradient `PCIe` round-trips.
+/// `tt_shuai.worker` keeps FP32 master weights, EMA average, and `AdamW` moments on the card, so
+/// training steps avoid weight and gradient `PCIe` round-trips.
 pub struct Device {
     child: Child,
     commands: Option<ChildStdin>,
@@ -71,7 +71,6 @@ pub struct Device {
     path: PathBuf,
     map: MmapMut,
     parts: Parts,
-    native_optimizer: bool,
     flight: Option<Flight>,
 }
 
@@ -117,26 +116,21 @@ struct Parts {
 
 impl Device {
     /// Starts the worker with `python`, a command line that has TTNN.
-    pub fn start(python: &str, shape: Shape, weights: &[f32]) -> Result<Self, Box<dyn Error>> {
-        Self::start_with(python, shape, weights, None, None, false)
-    }
-
     #[expect(
         clippy::too_many_lines,
         reason = "the layout of the shared memory stays together"
     )]
-    fn start_with(
+    fn start(
         python: &str,
         shape: Shape,
         weights: &[f32],
-        ticks: Option<usize>,
+        ticks: usize,
         dreams: Option<Dreams>,
         has_rival: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        if ticks.is_some() && (shape.dynamics > 0) != dreams.is_some() {
+        if (shape.dynamics > 0) != dreams.is_some() {
             return Err("a network with dynamics learns from dreams, and only that one".into());
         }
-        let native_optimizer = native_optimizer()?;
         let mut end = 0;
         let mut part = |bytes: usize| {
             let start = end;
@@ -148,7 +142,6 @@ impl Device {
             boards: 0,
             latent: 0.0,
         });
-        let dream_ticks = ticks.unwrap_or(0);
         let dream_numbers = dreams.map_or(0, Dreams::numbers);
         let parts = Parts {
             weights: part(4 * shape.size()),
@@ -156,8 +149,8 @@ impl Device {
             inputs: part(2 * BOARDS * BOARD_INPUTS),
             outputs: part(2 * BOARDS * BOARD_OUTPUTS),
             slopes: part(2 * BOARDS * BOARD_OUTPUTS),
-            dream_moves: part(4 * dream_ticks * steps * boards * MOVE_WORDS),
-            dream_order: part(4 * dream_ticks * (steps + 1) * boards),
+            dream_moves: part(4 * ticks * steps * boards * MOVE_WORDS),
+            dream_order: part(4 * ticks * (steps + 1) * boards),
             dream_outputs: part(2 * dream_numbers),
             dream_slopes: part(2 * dream_numbers),
             rival_outputs: part(if has_rival {
@@ -215,7 +208,7 @@ impl Device {
                     .map(|size| size.to_string()),
             )
             .arg(shape.dynamics.to_string())
-            .args(ticks.map(|ticks| ticks.to_string()))
+            .arg(ticks.to_string())
             .args(
                 dreams
                     .iter()
@@ -244,7 +237,6 @@ impl Device {
             path,
             map,
             parts,
-            native_optimizer,
             flight: None,
         };
         device.wait_for("ready")?;
@@ -253,9 +245,7 @@ impl Device {
 
     /// Tags work on the TT timeline without an extra IPC round trip.
     pub fn trace_round(&mut self, run_id: &str, attempt_id: usize, round_id: usize) {
-        self.flight = (self.native_optimizer
-            && std::env::var_os("TT_METAL_FLIGHT_RECORDER").is_some())
-        .then(|| Flight {
+        self.flight = std::env::var_os("TT_METAL_FLIGHT_RECORDER").map(|_| Flight {
             run_id: run_id.to_owned(),
             attempt_id,
             round_id,
@@ -273,12 +263,6 @@ impl Device {
         self.flight = None;
     }
 
-    /// Returns whether the worker owns the AdamW+EMA optimizer on device.
-    #[must_use]
-    pub fn uses_native_optimizer(&self) -> bool {
-        self.native_optimizer
-    }
-
     /// Replaces the working weights (leaving optimizer state untouched).
     pub fn load(&mut self, weights: &[f32]) -> Result<(), Box<dyn Error>> {
         write(&mut self.map[self.parts.weights.clone()], weights);
@@ -289,58 +273,6 @@ impl Device {
     pub fn init_optimizer(&mut self, weights: &[f32], keep: f32) -> Result<(), Box<dyn Error>> {
         write(&mut self.map[self.parts.weights.clone()], weights);
         self.run(&format!("init {keep}"))
-    }
-
-    /// Returns the memory for the inputs of [`BOARDS`] boards.
-    pub fn inputs(&mut self) -> &mut [Bf16] {
-        numbers_mut(&mut self.map[self.parts.inputs.clone()])
-    }
-
-    /// Answers the boards in [`Self::inputs`].
-    pub fn answer(&mut self) -> Result<&[Bf16], Box<dyn Error>> {
-        self.run("answer")?;
-        Ok(numbers(&self.map[self.parts.outputs.clone()]))
-    }
-
-    /// Answers like [`Self::answer`], and remembers what [`Self::backward`] or [`Self::step`] needs.
-    ///
-    /// The gradient of the loss for each answer goes into the slopes.
-    pub fn learn(&mut self) -> Result<Batch<'_>, Box<dyn Error>> {
-        self.run("learn")?;
-        let start = self.parts.outputs.start;
-        let middle = self.parts.outputs.end - start;
-        let (outputs, slopes) = self.map[start..self.parts.slopes.end].split_at_mut(middle);
-        Ok(Batch {
-            outputs: numbers(outputs),
-            slopes: numbers_mut(slopes),
-        })
-    }
-
-    /// Returns the gradient of the weights after [`Self::learn`].
-    pub fn backward(&mut self) -> Result<&[f32], Box<dyn Error>> {
-        self.run("backward")?;
-        Ok(numbers(&self.map[self.parts.gradient.clone()]))
-    }
-
-    /// Runs backward, multi-chip reduction, clipping, and fused AdamW+EMA on device.
-    ///
-    /// Returns the pre-clip gradient L2 norm without transferring gradients or weights over `PCIe`.
-    pub fn step(&mut self, rate: f32, max_norm: f32, keep: f32) -> Result<f32, Box<dyn Error>> {
-        Ok(self.train_step(rate, max_norm, keep, false)?.0)
-    }
-
-    pub fn train_step(
-        &mut self,
-        rate: f32,
-        max_norm: f32,
-        keep: f32,
-        sample: bool,
-    ) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
-        let suffix = if sample { " stats" } else { "" };
-        self.send(&format!(
-            "step {rate:.8e} {max_norm:.8e} {keep:.8e}{suffix}"
-        ))?;
-        self.norm_reply(sample)
     }
 
     fn norm_reply(&mut self, sample: bool) -> Result<(f32, Vec<MatrixGradient>), Box<dyn Error>> {
@@ -401,10 +333,8 @@ impl Device {
     fn send(&mut self, command: &str) -> Result<(), Box<dyn Error>> {
         let commands = self.commands.as_mut().ok_or("the worker has stopped")?;
         if let Some(f) = &self.flight
-            && [
-                "answer", "learn", "step", "play", "backward", "wait", "update",
-            ]
-            .contains(&command.split(' ').next().unwrap_or_default())
+            && ["play", "learn", "backward", "update"]
+                .contains(&command.split(' ').next().unwrap_or_default())
         {
             writeln!(
                 commands,
@@ -479,14 +409,11 @@ impl Stream {
         dreams: Option<Dreams>,
         has_rival: bool,
     ) -> Result<Self, Box<dyn Error>> {
-        if std::env::var_os("SHUAI_CPU_OPTIMIZER").is_some() {
-            return Err("PPO needs the TT optimizer".into());
-        }
         // The order of a round uses the space of the gradient.
         if ticks * BOARDS > shape.size() {
             return Err("the network is too small for the order of a round".into());
         }
-        let device = Device::start_with(python, shape, weights, Some(ticks), dreams, has_rival)?;
+        let device = Device::start(python, shape, weights, ticks, dreams, has_rival)?;
         never_block(device.replies.get_ref())?;
         Ok(Self(device, dreams))
     }
@@ -707,22 +634,6 @@ fn numbers_mut<T: Plain>(bytes: &mut [u8]) -> &mut [T] {
 
 fn write(bytes: &mut [u8], weights: &[f32]) {
     numbers_mut(bytes).copy_from_slice(weights);
-}
-
-pub(crate) fn native_optimizer() -> Result<bool, Box<dyn Error>> {
-    let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
-    let native_optimizer = !cpu_optimizer;
-
-    if !native_optimizer {
-        for key in ["SHUAI_CHECKPOINT", "SHUAI_RESUME"] {
-            if std::env::var_os(key).is_some() {
-                return Err(
-                    format!("{key} requires the TT optimizer. Unset SHUAI_CPU_OPTIMIZER.").into(),
-                );
-            }
-        }
-    }
-    Ok(native_optimizer)
 }
 
 #[cfg(test)]

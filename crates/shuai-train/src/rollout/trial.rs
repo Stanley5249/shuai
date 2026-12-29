@@ -10,7 +10,7 @@ use shuai_net::Network;
 use shuai_search::{Backend, Branch, SHARPNESS, World};
 
 use super::Card;
-use super::bank::{Sample, Sizes, collect};
+use super::sample::{Sample, Sizes, collect, describe};
 
 /// One way to choose a move.
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -151,12 +151,11 @@ pub fn run(
         positions,
         worlds,
         judged: 256,
+        patience: 240,
         depth: most(|one| one.depth),
         candidates: most(|one| one.candidates),
         least,
         second: least,
-        shares_luck: true,
-        ..Sizes::default()
     };
     let mut card = Card::start(python, network)?;
     let mut out = std::io::stdout().lock();
@@ -239,7 +238,7 @@ pub fn run(
             writeln!(
                 out,
                 "{}",
-                json!({"picks": taken, "judge": worth, "position": super::bank::describe(sample)})
+                json!({"picks": taken, "judge": worth, "position": describe(sample)})
             )?;
         }
         out.flush()?;
