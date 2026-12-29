@@ -55,6 +55,12 @@ A path after the round count continues from those weights. `SHUAI_PPO="rate=1e-4
 - `entropy` close to `uniform_entropy` means random play.
 - `kl` compares the rollout distribution with the policy just before each update over all legal moves. The round log averages those batches. `ratio_outside_clip` counts the fraction of chosen action ratios outside the PPO interval, even when the loss still has a gradient.
 
+Judge a run by the average of its last snapshots. A single snapshot carries the noise of the last updates while the learning rate is high. In a [run of 20,000 rounds](experiments/2026-12-29-strategy.md) round 3,000 won 41% against the first weights, but the average of rounds 2,500 to 3,450 won 53%.
+
+```sh
+uv run scripts/average.py "$out/average.safetensors" "$out"/snaps/round-0{25,26,27,28,29,30,31,32,33,34}*.safetensors
+```
+
 Set `keep_percent` in `SHUAI_PPO` to 25, 50 or 100 (default). PPO normalizes advantages across the full rollout and keeps the largest absolute values before shuffling. Ties favor earlier decisions. With 64 ticks and one epoch this gives 16, 32 or 64 optimizer updates. Choose a tick count that keeps whole batches. Repeat the setting on resume.
 
 `SHUAI_CHECKPOINT` stores the optimizer, the running games, the random streams and the league. A run that continues with `SHUAI_RESUME` repeats the uninterrupted run bit for bit. It needs the original seed, total rounds, settings, map pool and shape, and refuses others. A run that was killed loses at most the ten rounds since the last checkpoint.
@@ -63,7 +69,8 @@ These settings matter for a run from random weights.
 
 - `SHUAI_TRAIN_MAPS` names a pool of replay maps for the starts. Without it the generator makes them.
 - `SHUAI_ARCH=geovit` picks the spatial network and `SHUAI_SHAPE` its size.
-- `skip_opening=true` starts at turn zero. The default plays the proved opening first.
+- `skip_opening=true` starts at turn zero. The default plays the proved opening first. With a map pool the trainer plans every opening at startup, which takes about 25 seconds for 5,308 maps. Without a pool each game plans its own while the card waits, so use a pool for long runs.
+- `late_start=0.3` lets one player of 30% of the full games start its opening 2 to 20 ticks late, so it begins behind in land and army. `cheap_cities=0.3` lowers the price of all neutral cities by one random factor in 30% of them.
 - `distance_curriculum=true` moves both generals on a full-size map, first 2 to 6 steps apart and at last 17 to 28. Each distance gets a fifth of the run.
 - `gated_curriculum=true` replaces that schedule. The distance grows when 75% of recent games have a winner, and shrinks at 35%. `stage` in the log is the current distance.
 - `entropy` falls to `entropy_end` over the run.
@@ -238,7 +245,7 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 
 - An unprefixed path, or `raw:`, picks the highest policy probability. It is the default because the other policies hold back a strong network. On 2026-12-27, V4800 alone beat itself with `standard:` by 187-13 and with `planned:` by 111-89, on 100 map pairs each.
 - `raw[sharpness=4]:` draws moves from the policy, with its logits times four. Use the `sharpness` of the training run for a network that has trained for less than a few hours, because its favorite move can loop until the turn limit.
-- `planned:` adds the opening planner and tactical checks to `raw:`.
+- `planned:` adds the opening planner and tactical checks to `raw:`. Before 2026-12-29 its home defense [overrode the network too often](experiments/2026-12-29-strategy.md#which-hand-written-rules-cost-games). Compare `planned:` scores only within one version of the check.
 - `planned[views=24]:<weights>` averages the policy over turned and shifted views of the map.
 - `standard:` uses the planned opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
 - `standard[growth=1.6,watch=14]:<weights>` plays the strategy in another `Style`.

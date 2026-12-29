@@ -4,6 +4,10 @@
 
 A replay can suggest a failure. To test it, find other games with the same opportunity, including the games Shuai won. Count chances to act as well as actions taken.
 
+## When should a rule override the network?
+
+**Answered for home defense.** A check replaced the network's move whenever an enemy within eight steps could take the general if nobody reacted. The same network [won 33% against itself without the check](../experiments/2026-12-29-strategy.md#which-hand-written-rules-cost-games). It now acts only on an army next to home. A search for a certain kill cost nothing. Before adding another rule, play the network with it against the same network without it.
+
 ## When should Shuai trade generals?
 
 In the [swap puzzles](../experiments/2026-12-28-general-swap.md), V4800 attacked even when defending secured a win next tick against a fixed raid. Vary the first enemy order and test larger maps before changing the tactical checks.
@@ -34,6 +38,8 @@ Compare short and long gathers before a strike. Include a passive opponent that 
 
 **Open.** In observed games V4800 often wins close fights but appears to keep attacking when it needs more income. The [checkpoint comparison](../experiments/2026-12-29-v4800.md) leaves that question open. A late game can start with a winning attack. Training on endings alone may give the policy few chances to practice recovery.
 
+A [longer run](../experiments/2026-12-29-strategy.md#did-a-longer-run-help) from V4800 won more often from the same losing positions as it grew stronger overall. Starting some games late did not show a separate effect with one seed per arm. Repeat that arm and a control with at least four seeds, and compare recovery at equal overall strength.
+
 For [#26](https://github.com/Stanley5249/shuai/issues/26), freeze one position per held-out replay before comparing V4800 and V2000. Reconstruct both players' observations and memory. Define bands for visible army and land gaps before scoring. Keep mixed leads separate. Match game phase and immediate threats. Give each checkpoint the same seat, opponents and seeds.
 
 Compare pressure, [taking a city](#when-is-a-city-worth-taking), expansion and defense. Count reachable, affordable cities and check whether the policy considered each one. Record army and land gaps after 50 and 200 ticks. Report earlier finishes separately so a fast win never counts as a failure to recover. Report wins, losses, draws and uncertainty by map for each band.
@@ -42,7 +48,7 @@ If pressure repeatedly costs wins, compare ordinary self-play with training on v
 
 ## When is a city worth taking?
 
-**Open.** A neutral city may be excluded from paths through the map and still be a valid destination. Check its reachable neighbors before blaming a policy that never takes cities. Measure time to recoup the spent army, the chance of losing the city and the exposure of the route home.
+**Answered against V4800 and one successor, for a simple plan.** Gathering and taking an affordable city [cost 13 and 9 points of win rate](../experiments/2026-12-29-strategy.md#did-the-bot-decline-useful-cities). Ask again against an opponent that defends for longer. A neutral city may be excluded from paths through the map and still be a valid destination. Check its reachable neighbors before blaming a policy that never takes cities. Measure time to recoup the spent army, the chance of losing the city and the exposure of the route home.
 
 At the same position compare the city, free land, a general strike and a defensive transfer. Capture before a reinforcement tick can pay earlier. Record when the policy changes its mind after seeing a new defender. [Economic forecasts](training.md#can-the-bot-learn-the-value-of-a-city) can help evaluate the trade without fixing a price per city.
 

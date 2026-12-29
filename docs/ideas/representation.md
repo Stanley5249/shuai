@@ -14,6 +14,8 @@ Give each source four directed edges. Encode what sending all or half would leav
 
 **Open.** A bridge one tile wide can decide a race. Two adjacent tiles can fall inside one patch or across a patch boundary. [GeoViT](../experiments/2026-12-29-geovit.md) shifts channels between 3x3 patches. Its results leave open whether the policy needs to exchange information directly between tiles.
 
+A [route test](../experiments/2026-12-29-strategy.md#do-patches-hide-routes) without play found that the ViT misses routes that GeoViT finds. One state per tile only matched GeoViT, which gives no reason to write tile kernels yet. Train GeoViT and the ViT from the same teacher for equal time before changing the encoder.
+
 Start [#17](https://github.com/Stanley5249/shuai/issues/17) with frozen weights. Shift the same board and history by 1, 2 and 3 tiles on each axis within padding. Use only boards that fit all offsets. Undo each transform before comparing legal action probabilities, top moves and values. A smaller change at 3 tiles would implicate patch alignment. Repeat with rotations and reflections. Keep real boundaries fixed relative to the pieces. Cropping can remove a route and scaling changes travel time.
 
 Try a 24x24 grid with 64 channels per tile. Concatenate each tile with its four neighbors, apply a shared linear layer and nonlinearity, then add a residual. Repeat twice, run row attention followed by column attention, then repeat the local update twice more. Share the local weights across steps. Mask padding at every step. Keep all tiles through the action head. A fixed grid needs no edge list.

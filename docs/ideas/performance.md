@@ -18,7 +18,7 @@ Give each shared buffer a clear owner until the device signals completion. Avoid
 
 ## Which host work can disappear?
 
-**Open.** Split the tick into observing, encoding, ranking, simulation and new games. Look at the slowest worker too. A rare opening can hold up a whole batch. Compare a pool of prepared openings with planning on demand. Check map diversity and random streams when reusing work.
+**Open.** Split the tick into observing, encoding, ranking, simulation and new games. Look at the slowest worker too. A rare opening can hold up a whole batch. Planning the openings of a map pool at startup [cut a round from 3.6 to 0.74 seconds](../experiments/2026-12-29-strategy.md#why-was-training-slow) with the same games. The card still waits for the host during about 45% of play. Try letting one half of the tables use the card while the host advances the other half.
 
 - Reuse flat scratch arrays for candidate ranking and pruning. Skip a defensive distance map when no threat can enter its range.
 - For narrow boards, pack each row into bits and advance a BFS frontier with shifts and masks. Check edges and obstacles against scalar BFS. Keep a wide-board path.
