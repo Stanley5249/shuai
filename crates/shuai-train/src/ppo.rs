@@ -21,7 +21,7 @@ use safetensors::tensor::{Dtype, SafeTensors, TensorView, serialize_to_file};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
-    Answer, HORIZONS, Moves, Network, ObservationSchema, OpeningPlan, OpeningStep, PASS, RESOURCES,
+    Answer, Frame, HORIZONS, Moves, Network, ObservationSchema, OpeningPlan, OpeningStep, PASS, RESOURCES,
     resources,
 };
 use shuai_sim::prelude::*;
@@ -33,12 +33,13 @@ use crate::device::{
 };
 use crate::dream;
 use crate::loss::{Economy, Lesson, Truth};
+use crate::positions::{Holdings, Position, STATES};
 use crate::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::save;
 use crate::seat::{Labels, Seat};
 use crate::sparse::{Place, Sheet};
 use shuai_search::tick_with_moves;
-use shuai_search::{Cores, Team};
+use shuai_search::{Cores, Team, World};
 use shuai_search::{mean_output, sigmoid};
 
 const TABLES: usize = BOARDS / 2;
@@ -50,6 +51,8 @@ const SAVE: usize = 10;
 const LATEST: usize = 20;
 /// The ticks of a planned opening.
 const OPENING: usize = 50;
+/// The most ticks that a game plays after it restarts from a position.
+const RESTART_TICKS: u32 = 1000;
 /// Turns at which a round reports the policy's land.
 const GROWTH: [u32; 3] = [100, 150, 200];
 /// Cores that the team leaves to the threads of TTNN, which wait for the card.
@@ -143,6 +146,9 @@ struct Settings {
     /// The share of full games whose neutral cities cost only a part of their army.
     #[serde(default)]
     cheap_cities: f32,
+    /// The share of full games that restart from a position of `SHUAI_POSITIONS`.
+    #[serde(default)]
+    positions: f32,
     /// Optional final entropy bonus for smooth cosine decay across training progress.
     #[serde(default)]
     entropy_end: Option<f32>,
@@ -191,6 +197,7 @@ impl Default for Settings {
             skip_opening: false,
             late_start: 0.0,
             cheap_cities: 0.0,
+            positions: 0.0,
             entropy_end: None,
             last_round: usize::MAX,
         }
@@ -259,6 +266,9 @@ impl Settings {
         }
         if !(0.0..=1.0).contains(&self.late_start) || !(0.0..=1.0).contains(&self.cheap_cities) {
             return Err("late_start and cheap_cities must be in [0, 1]".into());
+        }
+        if !(0.0..=1.0).contains(&self.positions) {
+            return Err("positions must be in [0, 1]".into());
         }
         if self.late_start > 0.0 && (self.skip_opening || self.distance_curriculum) {
             return Err("late_start needs the planned opening".into());
@@ -334,6 +344,8 @@ pub struct Start {
     tier: Tier,
     pub game: Game,
     homes: [usize; 2],
+    /// The place in the pool of the position that the game restarted from.
+    position: Option<usize>,
 
     pub seats: [Seat; 2],
     pub limit: u32,
@@ -353,6 +365,11 @@ impl Start {
     ) -> Self {
         let mut rng = Rng::with_seed(seed);
         let maps = rules.pool.as_ref().map(|pool| pool.maps.as_slice());
+        if let Some(pool) = &rules.positions
+            && rng.f32() < rules.position_share
+        {
+            return Self::from_position(seed, pool, &mut rng);
+        }
         let mut planned = None;
         let (tier, mut setup, mut game, homes, limit, min_dist) = if rules.distance_curriculum {
             let (setup, _, game, homes, limit, min_dist) =
@@ -416,8 +433,30 @@ impl Start {
             log: None,
             game,
             homes,
+            position: None,
             seats,
             limit,
+        }
+    }
+
+    /// Continues a recorded game with fresh moves. Both players keep the memory they had.
+    fn from_position(seed: u64, pool: &PositionPool, rng: &mut Rng) -> Self {
+        let index = rng.usize(..pool.positions.len());
+        let World { game, seats } = pool.worlds[index].clone();
+        let setup = pool.positions[index].setup.clone();
+        let frames = [0, 1].map(|_| Frame::random(setup.grid, rng));
+        let [first, second] = &seats;
+        let seats = [first.reframed(frames[0].clone()), second.reframed(frames[1].clone())];
+        Self {
+            tier: Tier::Full,
+            seed,
+            log: None,
+            homes: [setup.generals[0], setup.generals[1]],
+            limit: game.turn() + RESTART_TICKS,
+            setup,
+            game,
+            position: Some(index),
+            seats,
         }
     }
 
@@ -548,10 +587,34 @@ impl MapPool {
     }
 }
 
+/// Recorded positions and the memory of both players, ready to copy. Playing the moves again for
+/// every game would keep the card waiting.
+struct PositionPool {
+    positions: Vec<Position>,
+    worlds: Vec<World>,
+}
+
+impl PositionPool {
+    /// Returns `None` without positions.
+    fn new(
+        positions: Vec<Position>,
+        schema: ObservationSchema,
+    ) -> Result<Option<Self>, Box<dyn Error>> {
+        let worlds = (positions.par_iter())
+            .map(|position| {
+                (position.restore(schema, &mut Rng::with_seed(0))).map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((!positions.is_empty()).then_some(Self { positions, worlds }))
+    }
+}
+
 /// How the games of a run start.
 #[derive(Default)]
 struct StartRules {
     pool: Option<MapPool>,
+    positions: Option<PositionPool>,
+    position_share: f32,
     distance_curriculum: bool,
     skip_opening: bool,
     late_start: f32,
@@ -623,6 +686,7 @@ struct StartSource {
 impl StartSource {
     fn new(
         train_maps: Vec<Setup>,
+        positions: Option<PositionPool>,
         progress: f32,
         settings: Settings,
         schema: ObservationSchema,
@@ -631,6 +695,8 @@ impl StartSource {
             small_maps: settings.small_maps,
             rules: StartRules {
                 pool: MapPool::new(train_maps),
+                positions,
+                position_share: settings.positions,
                 distance_curriculum: settings.distance_curriculum,
                 skip_opening: settings.skip_opening,
                 late_start: settings.late_start,
@@ -712,6 +778,8 @@ pub struct Decision {
     /// True when the game hit its turn limit without a winner on this tick.
     pub is_truncated: bool,
     pub source: Source,
+    /// The code of [`Coverage`] for the true position.
+    situation: usize,
     advantage: f32,
     pub value_target: f32,
     pub win_target: f32,
@@ -1095,6 +1163,7 @@ enum RecordJob {
     Publish {
         round: Round,
         batches: Vec<PpoUpdate>,
+        coverage: Vec<Coverage>,
         games: Vec<GameRecord>,
         line: serde_json::Value,
     },
@@ -1151,6 +1220,7 @@ impl BackgroundRecorder {
                     RecordJob::Publish {
                         round,
                         batches,
+                        coverage,
                         games,
                         line,
                     } => {
@@ -1159,6 +1229,7 @@ impl BackgroundRecorder {
                             if let Err(error) = recorder.publish_round(
                                 &round,
                                 &batches,
+                                &coverage,
                                 games,
                                 std::mem::take(&mut events),
                             ) {
@@ -1289,7 +1360,14 @@ pub fn train(
         None
     };
 
-    let starts = StartSource::new(train_maps, 0.0, settings, schema);
+    let positions = match path("SHUAI_POSITIONS") {
+        Some(path) => PositionPool::new(crate::positions::load(&path)?, schema)?,
+        None => None,
+    };
+    if positions.is_some() != (settings.positions > 0.0) {
+        return Err("use SHUAI_POSITIONS and the positions setting together".into());
+    }
+    let starts = StartSource::new(train_maps, positions, 0.0, settings, schema);
     starts.plan_openings();
     let cores = Cores::split(SPARE_CORES);
     cores.leave_team();
@@ -1437,6 +1515,7 @@ pub fn train(
         };
         let mut pools =
             training_pools(&decisions, mean, deviation, settings.keep_percent, settings);
+        let coverage = Coverage::count(state.round, &decisions, &pools, mean, settings);
         let mut total = Score::default();
         let mut dreamt = vec![dream::Score::default(); settings.dream_steps + 1];
         let mut norms = 0.0;
@@ -1622,6 +1701,7 @@ pub fn train(
             writer.send(RecordJob::Publish {
                 round,
                 batches,
+                coverage,
                 games: rollout.games,
                 line,
             });
@@ -1941,10 +2021,16 @@ fn play_table(
 ) -> ([Decision; 2], Option<Finish>) {
     let now = &mut table.now;
     if recording && now.log.is_none() {
-        now.log = Some(GameLog::new(now.tier, now.seed, now.game.turn()));
+        now.log = Some(GameLog::new(
+            now.tier,
+            now.seed,
+            now.position,
+            now.game.turn(),
+        ));
     }
     let mut chosen = [None; 2];
     let (lands, armies) = count_resources(&now.game);
+    let holdings = Holdings::of(&now.game);
     let mut decisions = [0, 1].map(|player| {
         let seat = &now.seats[player];
         let outputs = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
@@ -1994,6 +2080,7 @@ fn play_table(
             is_terminated: false,
             is_truncated: false,
             source,
+            situation: Coverage::code(now.position.is_some(), holdings.state(player)),
             advantage: 0.0,
             value_target: 0.0,
             win_target: 0.0,
@@ -2206,6 +2293,74 @@ fn training_pools(
         }
     }
     pools
+}
+
+/// Decisions of one kind of position in a round, before and after [`training_pools`].
+#[derive(Debug, Default, Clone, ParquetRecordWriter)]
+pub(crate) struct Coverage {
+    round_id: usize,
+    /// Whether the game restarted from a recorded position.
+    restarted: bool,
+    /// The codes of [`Holdings::state`].
+    army: usize,
+    income: usize,
+    cities: usize,
+    /// Moves of a frozen opponent, which teach nothing.
+    rival: usize,
+    /// Moves of the policy.
+    policy: usize,
+    /// Moves of the policy that the round learned from, on both sides of the mean advantage.
+    kept_above: usize,
+    kept_below: usize,
+}
+
+impl Coverage {
+    const CODES: usize = 2 * STATES;
+
+    fn code(restarted: bool, [army, income, cities]: [usize; 3]) -> usize {
+        usize::from(restarted) * STATES + (army * 3 + income) * 4 + cities
+    }
+
+    /// Counts every kind that the round met.
+    fn count(
+        round_id: usize,
+        decisions: &[Decision],
+        pools: &[Vec<u32>; CHIPS],
+        mean: f32,
+        settings: Settings,
+    ) -> Vec<Self> {
+        let mut rows: Vec<Self> = (0..Self::CODES)
+            .map(|code| Self {
+                round_id,
+                restarted: code >= STATES,
+                army: code % STATES / 12,
+                income: code % 12 / 4,
+                cities: code % 4,
+                ..Self::default()
+            })
+            .collect();
+        for one in decisions {
+            let row = &mut rows[one.situation];
+            if one.source == Source::Rival {
+                row.rival += 1;
+            } else if is_active_policy(one, settings) {
+                row.policy += 1;
+            }
+        }
+        for &index in pools.iter().flatten() {
+            let one = &decisions[index as usize];
+            if is_active_policy(one, settings) {
+                let row = &mut rows[one.situation];
+                if one.advantage >= mean {
+                    row.kept_above += 1;
+                } else {
+                    row.kept_below += 1;
+                }
+            }
+        }
+        rows.retain(|row| row.rival + row.policy > 0);
+        rows
+    }
 }
 
 /// Shuffles the decisions of each chip and deals them out in equal runs.
@@ -2433,6 +2588,7 @@ mod tests {
             is_terminated: is_last,
             is_truncated: false,
             source: Source::Policy,
+            situation: 0,
             advantage: 0.0,
             value_target: 0.0,
             win_target: 0.0,
@@ -2971,6 +3127,7 @@ mod tests {
     fn ppo_checkpoint_round_trips_active_tables_bit_for_bit() {
         let starts = StartSource::new(
             Vec::new(),
+            None,
             0.25,
             Settings::default(),
             ObservationSchema::SeatTiePriority,
@@ -3029,6 +3186,63 @@ mod tests {
 
     fn first_maps(count: u64) -> Vec<Setup> {
         (0..count).map(|seed| random_map(&[1, 2], seed)).collect()
+    }
+
+    #[test]
+    fn a_restart_repeats_the_position_and_both_memories() {
+        let setup = random_map(&[1, 2], 5);
+        let mut rng = Rng::with_seed(8);
+        let mut game = Game::new(&setup).unwrap();
+        let schema = ObservationSchema::default();
+        let mut seats = [0, 1].map(|player| Seat::new(&game, player, &mut rng));
+        for _ in 0..90 {
+            let chosen = [0, 1].map(|player: usize| {
+                let actions = seats[player].actions();
+                let action = actions[rng.usize(..actions.len())];
+                seats[player].observer.frame().attack(action.into())
+            });
+            let executed = tick_with_moves(&mut game, chosen);
+            for (seat, attack) in seats.iter_mut().zip(executed) {
+                seat.observer.moved(attack);
+                seat.update(&game);
+            }
+        }
+        let position = Position {
+            replay: "test".into(),
+            setup,
+            turn: game.turn(),
+            moves: game.moves().to_vec(),
+            holdings: Holdings::of(&game),
+            odds: 0.5,
+        };
+        let rules = StartRules {
+            positions: PositionPool::new(vec![position], schema).unwrap(),
+            position_share: 1.0,
+            ..StartRules::default()
+        };
+        let start = Start::with_rules(3, 1.0, 0.0, schema, &rules);
+        assert_eq!(start.game.turn(), 90);
+        assert_eq!(start.position, Some(0));
+        for player in 0..2 {
+            assert_eq!(start.game.view(player, false), game.view(player, false));
+            let encode = |observer: &shuai_net::Observer| {
+                let mut inputs = vec![0.0; crate::device::BOARD_INPUTS];
+                observer.encode_for(seats[player].observer.frame(), &mut inputs);
+                inputs
+            };
+            assert!(
+                encode(&start.seats[player].observer) == encode(&seats[player].observer),
+                "player {player} remembers something else"
+            );
+        }
+        // The production clock goes on, so the next army still grows on the same tick.
+        let mut later = [start.game, game];
+        for _ in 0..12 {
+            for game in &mut later {
+                game.tick();
+            }
+            assert_eq!(later[0].scores(), later[1].scores());
+        }
     }
 
     #[test]

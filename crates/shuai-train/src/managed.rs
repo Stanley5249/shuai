@@ -14,6 +14,7 @@ const OPTIONS: &[&str] = &[
     "SHUAI_DYNAMICS",
     "SHUAI_GRADIENT_INTERVAL",
     "SHUAI_LEAGUE",
+    "SHUAI_POSITIONS",
     "SHUAI_PPO",
     "SHUAI_SHAPE",
     "SHUAI_TRAIN_MAPS",
@@ -28,7 +29,7 @@ struct Launch {
     inputs: BTreeMap<String, String>,
 }
 
-const FILE_OPTIONS: &[&str] = &["SHUAI_LEAGUE", "SHUAI_TRAIN_MAPS"];
+const FILE_OPTIONS: &[&str] = &["SHUAI_LEAGUE", "SHUAI_POSITIONS", "SHUAI_TRAIN_MAPS"];
 
 fn fingerprints(options: &BTreeMap<String, String>) -> std::io::Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();

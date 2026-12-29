@@ -8,6 +8,9 @@
 //! shuai-train rollout <model> <seed> <pairs> [settings] [settings of the opponent] [its model]
 //! shuai-train trial <width | depth | games> <model> <seed> <games> <positions of each player>
 //! shuai-train serve <model> <address> [settings]
+//! shuai-train positions scan <replay folder> <output.csv> <ticks between rows>
+//! shuai-train positions pool <maps.json> <replay folder> <model> <output.json> <seed> <positions per replay> <games per position> [maps to avoid...]
+//! shuai-train positions score <positions.json> <model> <baseline> <repeats> <seed>
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
@@ -20,6 +23,7 @@ mod device;
 mod dream;
 mod loss;
 mod managed;
+mod positions;
 mod ppo;
 mod recording;
 mod rollout;
@@ -196,7 +200,34 @@ fn main() -> Result<(), Box<dyn Error>> {
             address,
             shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
-        _ => Err("use start, resume, export-replay, ppo, rollout, trial or serve".into()),
+        ["positions", "scan", folder, output, every] => {
+            positions::scan(Path::new(folder), Path::new(output), every.parse()?)
+        }
+        ["positions", "pool", maps, folder, weights, output, seed, each, games, avoided @ ..] => {
+            positions::collect(
+                Path::new(maps),
+                avoided,
+                Path::new(folder),
+                &python,
+                &load_answers(weights)?,
+                Path::new(output),
+                &positions::Wanted {
+                    seed: seed.parse()?,
+                    each: each.parse()?,
+                    games: games.parse()?,
+                },
+            )
+        }
+        ["positions", "score", pool, weights, baseline, repeats, seed] => positions::score(
+            &python,
+            &positions::load(Path::new(pool))?,
+            [&load_answers(weights)?, &load_answers(baseline)?],
+            repeats.parse()?,
+            seed.parse()?,
+        ),
+        _ => Err(
+            "use start, resume, export-replay, ppo, rollout, trial, serve or positions".into(),
+        ),
     }
 }
 

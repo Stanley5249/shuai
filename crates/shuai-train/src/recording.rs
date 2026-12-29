@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use shuai_sim::prelude::{Attack, Game, Setup};
 
 use crate::curriculum::Tier;
+use crate::ppo::Coverage;
 use crate::seat::Seat;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -41,6 +42,8 @@ struct GameSummary {
     height: usize,
     general_distance: usize,
     warmup_ticks: u32,
+    /// The place in the pool of the position that the game restarted from.
+    position: Option<usize>,
     end_tick: u32,
     winner: Option<i32>,
     sampled: bool,
@@ -108,16 +111,18 @@ pub(crate) struct GameLog {
     tier: Tier,
     sampled: bool,
     warmup: u32,
+    position: Option<usize>,
     decisions: Vec<Decision>,
 }
 
 impl GameLog {
-    pub(crate) fn new(tier: Tier, seed: u64, warmup: u32) -> Self {
+    pub(crate) fn new(tier: Tier, seed: u64, position: Option<usize>, warmup: u32) -> Self {
         Self {
             id: format!("{}-{seed:016x}", tier.name()),
             tier,
             sampled: seed.is_multiple_of(32),
             warmup,
+            position,
             decisions: Vec::new(),
         }
     }
@@ -201,6 +206,7 @@ impl GameLog {
                 height: grid.height,
                 general_distance: grid.distance(homes[0], homes[1]),
                 warmup_ticks: self.warmup,
+                position: self.position,
                 end_tick: game.turn(),
                 winner: game.winning_team().map(|team| i32::from(team) - 1),
                 sampled: self.sampled,
@@ -410,6 +416,7 @@ impl Recorder {
         &mut self,
         round: &Round,
         updates: &[T],
+        coverage: &[Coverage],
         finished: Vec<GameRecord>,
         events: Vec<String>,
     ) -> Result<()>
@@ -422,7 +429,7 @@ impl Recorder {
             shuai_store::metrics::publish(&stage.path().join("metrics.parquet"), events)
                 .map_err(|e| e.to_string())?;
         }
-        self.write_round(stage.path(), round, updates.len(), finished)?;
+        self.write_round(stage.path(), round, updates.len(), coverage, finished)?;
         let dir = self.root.join("rounds").join(format!("{:06}", round.id));
         fs::rename(stage.path(), &dir)?;
         if let Err(error) = self.share_round(&dir) {
@@ -437,8 +444,10 @@ impl Recorder {
         dir: &Path,
         round: &Round,
         updates: usize,
+        coverage: &[Coverage],
         finished: Vec<GameRecord>,
     ) -> Result<()> {
+        write(&dir.join("coverage.parquet"), coverage)?;
         let Round {
             id: round_id,
             played_s,
@@ -518,7 +527,7 @@ mod tests {
             advantage_deviation: None,
         };
         writer
-            .publish_round::<PlayerSummary>(&round, &[], games, Vec::new())
+            .publish_round::<PlayerSummary>(&round, &[], &[], games, Vec::new())
             .unwrap();
     }
 
@@ -541,7 +550,7 @@ mod tests {
         push(&mut game, 0, Some(action));
         game.tick();
         let start = game.turn();
-        let mut log = GameLog::new(Tier::Tactical, 32, start);
+        let mut log = GameLog::new(Tier::Tactical, 32, None, start);
         log.choose(start, 0, None, 3);
         game.tick();
         let record = log.finish(&setup, &game, &seats);
@@ -585,7 +594,7 @@ mod tests {
         let root = temp.path().to_owned();
         let mut writer = Recorder::open(root.clone(), 1, &json!({})).unwrap();
         let (setup, mut game, mut seats, limit) = tactical_game();
-        let mut log = GameLog::new(Tier::Tactical, 32, game.turn());
+        let mut log = GameLog::new(Tier::Tactical, 32, None, game.turn());
         let ticks = limit - game.turn();
         while game.turn() < limit {
             for (player, seat) in seats.iter_mut().enumerate() {

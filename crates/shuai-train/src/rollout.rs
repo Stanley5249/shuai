@@ -7,19 +7,22 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use serde_json::json;
 use shuai_net::Network;
 use shuai_search::{
-    Backend, Branch, Client, Cores, Rollout, Searcher, Settings, Side, Team, Turn, World, requests,
-    tick_with_moves,
+    Backend, Branch, Client, Cores, Rollout, SHARPNESS, Searcher, Settings, Side, Team, Turn, World, requests,
+    move_chances, tick_with_moves,
 };
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
 use crate::device::{BOARD_OUTPUTS, HALF, HALVES, Stream};
+use crate::positions::{Ending, game_seed};
 use crate::ppo::{SPARE_CORES, Start};
 use crate::seat::Seat;
 use crate::sparse::Place;
@@ -393,6 +396,137 @@ pub fn measure(
         json!({"settings": settings, "score": score, "seconds": clock.elapsed().as_secs_f32()})
     );
     Ok(())
+}
+
+/// Finishes `games` games from each world on the card, with moves that the network samples for
+/// both sides. Returns them world by world.
+pub fn finish(
+    python: &str,
+    network: &Network,
+    worlds: &[World],
+    games: usize,
+    seed: u64,
+) -> Result<Vec<Ending>, Box<dyn Error>> {
+    /// Ticks between two looks for games that are left.
+    const STRETCH: usize = 100;
+    let count = worlds.len() * games;
+    let next = AtomicUsize::new(0);
+    let start = || {
+        let number = next.fetch_add(1, Ordering::Relaxed);
+        (number < count).then(|| {
+            let world = worlds[number / games].clone();
+            let mut rng = Rng::with_seed(game_seed(seed, number));
+            let branch = Branch {
+                game: world.game,
+                seats: world.seats,
+                forced: None,
+                luck: [rng.fork(), rng.fork()],
+                growth: (0.0, 0.0),
+                value: 0.0,
+                trail: Vec::new(),
+            };
+            (number, branch)
+        })
+    };
+    let mut card = Card::start(python, network)?;
+    let (mut numbers, mut branches): (Vec<Mutex<Option<usize>>>, Vec<Branch>) =
+        std::iter::from_fn(start)
+            .take(HALVES * HALF_TABLES)
+            .map(|(number, branch)| (Mutex::new(Some(number)), branch))
+            .unzip();
+    let endings = Mutex::new(vec![Ending::default(); count]);
+    while numbers.iter_mut().any(|one| one.get_mut().is_ok_and(|one| one.is_some())) {
+        // The branches stay in place, so the address tells which game one of them plays.
+        let first = branches.as_ptr().addr();
+        card.play(&mut branches, STRETCH, None, |branch, outputs, tick| {
+            let index = (std::ptr::from_ref(branch).addr() - first) / size_of::<Branch>();
+            let mut number = numbers[index].lock().expect("no game panics");
+            let Some(playing) = *number else { return };
+            if tick < STRETCH {
+                branch.advance(outputs, SHARPNESS);
+            }
+            let ending = Ending::of(&branch.game);
+            if ending.is_over() {
+                endings.lock().expect("no game panics")[playing] = ending;
+                *number = start().map(|(number, fresh)| {
+                    *branch = fresh;
+                    number
+                });
+            }
+        })?;
+    }
+    Ok(endings.into_inner().expect("no game panics"))
+}
+
+/// Finishes games between two networks on the card, with moves that they sample.
+///
+/// Each world gives `repeats` pairs of games. The first network plays for player 0 in the first
+/// game of a pair and for player 1 in the second, with the same luck for each player.
+pub fn compete(
+    python: &str,
+    [own, rival]: [&Network; 2],
+    worlds: &[World],
+    repeats: usize,
+    seed: u64,
+) -> Result<Vec<Ending>, Box<dyn Error>> {
+    let count = 2 * worlds.len() * repeats;
+    let mut card = Card::start(python, own)?;
+    check_rival(&mut card, own, rival, seed)?;
+    let mut waiting = 0..count;
+    let mut running: Vec<(usize, World, [Rng; 2])> = Vec::new();
+    let mut endings = vec![Ending::default(); count];
+    loop {
+        while running.len() < HALF
+            && let Some(number) = waiting.next()
+        {
+            let mut rng = Rng::with_seed(game_seed(seed, number / 2));
+            let world = worlds[number / (2 * repeats)].clone();
+            running.push((number, world, [rng.fork(), rng.fork()]));
+        }
+        if running.is_empty() {
+            return Ok(endings);
+        }
+        let mut answers = Vec::new();
+        for side in 0..2 {
+            card.use_rival(side == 1)?;
+            let seats: Vec<&Seat> = (running.iter())
+                .map(|(number, world, _)| &world.seats[(number + side) % 2])
+                .collect();
+            answers.push(card.answer(&seats)?);
+        }
+        let boards = answers[0].iter().zip(&answers[1]);
+        card.team.map(
+            running.iter_mut().zip(boards),
+            |((number, world, luck), (first, second))| {
+                let mut outputs = [first, second];
+                outputs.rotate_left(*number % 2);
+                let moves = [0, 1].map(|player| {
+                    let seat = &world.seats[player];
+                    let actions = seat.actions();
+                    let chances = move_chances(outputs[player], &actions, SHARPNESS);
+                    let mut rest = luck[player].f32();
+                    let choice = chances.iter().position(|&chance| {
+                        rest -= chance;
+                        rest < 0.0
+                    });
+                    let action = actions[choice.unwrap_or(actions.len() - 1)];
+                    seat.observer.frame().attack(action.into())
+                });
+                let executed = tick_with_moves(&mut world.game, moves);
+                for (seat, attack) in world.seats.iter_mut().zip(executed) {
+                    seat.observer.moved(attack);
+                    seat.update(&world.game);
+                }
+            },
+        );
+        running.retain(|(number, world, _)| {
+            let ending = Ending::of(&world.game);
+            if ending.is_over() {
+                endings[*number] = ending;
+            }
+            !ending.is_over()
+        });
+    }
 }
 
 pub use trial::run as try_selectors;
