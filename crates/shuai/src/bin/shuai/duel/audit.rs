@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
-use shuai_sim::ladder;
+use shuai_sim::pool;
 use shuai_sim::prelude::{Replay, random_map};
 
 use super::{FIRST_SEED, MAX_TURNS};
@@ -14,7 +14,7 @@ use crate::runs::{self, Outcome, print_paired_summary};
 pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
     let (info, mut games, finish) = runs::read(folder)?;
     if finish.inputs_changed {
-        return Err("a program or its weights changed during the run".into());
+        return Err("a program or its model changed during the run".into());
     }
     let schedule = info.schedule;
     let first_seed = u32::try_from(schedule.seed.ok_or("missing seed")?)?;
@@ -35,13 +35,12 @@ pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
         return Err("incomplete run".into());
     }
     let sample = if let Some(hash) = &schedule.pool {
-        let expected = ladder::sample(&fs::read(folder.join("pool.json"))?, first_seed, pairs)?;
-        let actual: ladder::Sample =
-            serde_json::from_slice(&fs::read(folder.join("sample.json"))?)?;
+        let expected = pool::sample(&fs::read(folder.join("pool.json"))?, first_seed, pairs)?;
+        let actual: pool::Sample = serde_json::from_slice(&fs::read(folder.join("sample.json"))?)?;
         if actual != expected || hash != &expected.sha256 {
-            return Err("ladder pool or sample differs from schedule".into());
+            return Err("the pool or sample differs from schedule".into());
         }
-        println!("Ladder pool SHA-256: {hash}");
+        println!("Pool SHA-256: {hash}");
         Some(expected)
     } else {
         println!("Generated maps (development only)");

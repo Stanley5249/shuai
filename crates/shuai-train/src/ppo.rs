@@ -1257,7 +1257,7 @@ pub fn train(
     };
     let train_maps: Vec<Setup> = match path("SHUAI_TRAIN_MAPS") {
         Some(pool_path) => {
-            let entries: Vec<shuai_sim::ladder::Map> =
+            let entries: Vec<shuai_sim::pool::Map> =
                 serde_json::from_slice(&fs::read(&pool_path)?)?;
             entries
                 .iter()

@@ -116,7 +116,7 @@ pub(super) fn launch(args: &[String]) -> Result<(), Box<dyn Error>> {
             (id, start(&data, seed, rounds, rest)?, false)
         }
         _ => {
-            return Err("use start <seed> <rounds> [weights] or resume <run-id>".into());
+            return Err("use start <seed> <rounds> [first model] or resume <run-id>".into());
         }
     };
     if (config.options.keys()).any(|key| !OPTIONS.contains(&key.as_str())) {

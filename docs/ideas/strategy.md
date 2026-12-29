@@ -18,6 +18,8 @@ In the [swap puzzles](../experiments/2026-12-28-general-swap.md), V4800 attacked
 
 Later, waiting can reserve a defender or waste a clear attack. Record whether the player had a legal move, whether an order was pending and what changed while it waited. A delayed acknowledgement and a policy choosing pass require different fixes.
 
+Compare one pass among all moves with a separate choice to wait or move. From losing positions, test whether a pause leads to a stronger counterattack. Compare with gathering while moving and with attacking immediately. Count consecutive passes separately from repeated moves.
+
 ## Why do armies walk in circles?
 
 **Open.** Separate an immediate reversal from repeated visits to the same few tiles. Track the source, destination, army size, nearby opponent and target. Reversing to intercept a new threat is useful. Repeatedly moving a small army around a mountain without gaining land is a candidate failure.
@@ -51,6 +53,12 @@ If pressure repeatedly costs wins, compare ordinary self-play with training on v
 **Answered against V4800 and one successor, for a simple plan.** Gathering and taking an affordable city [cost 13 and 9 points of win rate](../experiments/2026-12-29-strategy.md#did-the-bot-decline-useful-cities). Ask again against an opponent that defends for longer. A neutral city may be excluded from paths through the map and still be a valid destination. Check its reachable neighbors before blaming a policy that never takes cities. Measure time to recoup the spent army, the chance of losing the city and the exposure of the route home.
 
 At the same position compare the city, free land, a general strike and a defensive transfer. Capture before a reinforcement tick can pay earlier. Record when the policy changes its mind after seeing a new defender. [Economic forecasts](training.md#can-the-bot-learn-the-value-of-a-city) can help evaluate the trade without fixing a price per city.
+
+Test a stack of 40 to 50 troops beside an affordable city. Estimate how soon it could affect a fight along known routes. Compare distant reserves with stacks that can answer an immediate threat. Follow both choices past the expected payback time and include early losses. [Rare captures](../experiments/2026-12-30-play.md) alone cannot tell us which opportunities were missed.
+
+## Does Shuai choose different effective plans?
+
+**Open.** For [#27](https://github.com/Stanley5249/shuai/issues/27), replay the same start and seat against a fixed opponent across seeds. Compare ordinary move sampling with a plan that persists across decisions. Classify the first sustained commitment, such as gathering for a strike, investing or falling back to defend. Keep ambiguous cases separate. Check whether plans change with threats and income, and whether several plans win. Measure player enjoyment separately.
 
 ## Should a bot commit to a plan?
 

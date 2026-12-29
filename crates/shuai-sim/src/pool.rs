@@ -1,4 +1,4 @@
-//! Samples of real ladder maps for formal games.
+//! Pools of maps from real games, and the samples that a run plays.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -87,7 +87,7 @@ pub fn canonical_board_key(setup: &Setup) -> String {
 pub fn sample(bytes: &[u8], seed: u32, pairs: usize) -> Result<Sample, Box<dyn Error>> {
     let mut pool: Vec<Map> = serde_json::from_slice(bytes)?;
     if pairs == 0 || pairs > pool.len() {
-        return Err("insufficient ladder maps".into());
+        return Err("the pool has too few maps".into());
     }
     let mut ids = HashSet::new();
     let mut boards = HashSet::new();
@@ -98,7 +98,7 @@ pub fn sample(bytes: &[u8], seed: u32, pairs: usize) -> Result<Sample, Box<dyn E
             || !ids.insert(&map.id)
             || !boards.insert(canonical_board_key(&setup))
         {
-            return Err("invalid or duplicate ladder map".into());
+            return Err("the pool has an invalid or duplicate map".into());
         }
     }
     pool.sort_by_cached_key(|map| {

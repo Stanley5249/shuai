@@ -197,7 +197,7 @@ async fn random_room_id_changes_for_every_match() {
 
 #[tokio::test]
 async fn one_vs_one_rejoins_its_queue() {
-    let mut h = Harness::start(QueueMode::OneVsOne).await;
+    let mut h = Harness::start(QueueMode::Ladder).await;
     let join = h.server.expect("join_1v1").await;
     assert_eq!((&join[0], &join[4]), (&json!("user"), &json!(true)));
     h.start_match("game0").await;
@@ -212,7 +212,7 @@ async fn one_vs_one_rejoins_its_queue() {
 
 #[tokio::test]
 async fn a_failed_1v1_is_left_without_a_rematch() {
-    let mut h = Harness::start(QueueMode::OneVsOne).await;
+    let mut h = Harness::start(QueueMode::Ladder).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.fail_match(MatchError::Abandon(miette!("no plan")));
@@ -230,7 +230,7 @@ async fn a_failed_1v1_is_left_without_a_rematch() {
 
 #[tokio::test]
 async fn rematch_timeout_requeues() {
-    let mut h = Harness::start_with_timeouts(QueueMode::OneVsOne, SHORT, LONG).await;
+    let mut h = Harness::start_with_timeouts(QueueMode::Ladder, SHORT, LONG).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.server.send(&game_over());
@@ -243,7 +243,7 @@ async fn rematch_timeout_requeues() {
 
 #[tokio::test]
 async fn game_start_during_rematch_reaches_the_next_match() {
-    let mut h = Harness::start(QueueMode::OneVsOne).await;
+    let mut h = Harness::start(QueueMode::Ladder).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.server.send(&game_over());
@@ -278,7 +278,7 @@ async fn shutdown_in_game_surrenders_then_disconnects() {
 
 #[tokio::test]
 async fn shutdown_in_rematch_only_disconnects() {
-    let mut h = Harness::start(QueueMode::OneVsOne).await;
+    let mut h = Harness::start(QueueMode::Ladder).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.server.send(&game_over());
@@ -476,7 +476,7 @@ async fn late_game_start_from_a_left_match_is_discarded() {
 
 #[tokio::test]
 async fn game_start_after_requeue_is_played_without_a_queue_update() {
-    for mode in [fixed(), QueueMode::OneVsOne] {
+    for mode in [fixed(), QueueMode::Ladder] {
         let join = if mode == fixed() {
             "join_private"
         } else {
@@ -560,7 +560,7 @@ async fn private_room_votes_again_when_a_join_clears_the_force_start() {
 
 #[tokio::test]
 async fn one_vs_one_never_votes_for_force_start() {
-    let mut h = Harness::start(QueueMode::OneVsOne).await;
+    let mut h = Harness::start(QueueMode::Ladder).await;
     h.server.expect("join_1v1").await;
     h.server
         .send(&json!(["queue_update", {"numPlayers": 1, "isForcing": false}]));

@@ -12,11 +12,17 @@ After confirming the 1v1 rule, expose whether the viewer wins an otherwise tied 
 
 Use replay starts as the reference for training and development once the [current protocol](../evaluation.md#train) and loaders support them. Fail on a missing pool. Keep formal evaluation on unseen ladder boards.
 
-Test whether generated starts improve transfer. Compare replay starts alone with a fixed mixture at equal training time. Separate the [ladder-style generator](../../crates/shuai-sim/src/generate/ladder.rs) from the [spanning-tree terrain generator](../../crates/shuai-sim/src/generate/connected.rs). The latter supplies terrain for tests. It removes leaves and retains all surviving grid edges. Measure detours and bottlenecks before assuming it produces mazes. Add legal spawns and cities, check that the belief mask admits the true home, and judge each mixture on fresh replay maps. Keep generated scores separate.
+Test whether generated starts improve transfer. Compare replay starts alone with a fixed mixture at equal training time. Separate the [ladder-style generator](../../crates/shuai-sim/src/generate/random.rs) from the [spanning-tree terrain generator](../../crates/shuai-sim/src/generate/connected.rs). The latter supplies terrain for tests. It removes leaves and retains all surviving grid edges. Measure detours and bottlenecks before assuming it produces mazes. Add legal spawns and cities, check that the belief mask admits the true home, and judge each mixture on fresh replay maps. Keep generated scores separate.
 
 - Start with the historical training archive for training only. Extract supported boards separately from move histories. Start fresh games with random weights. Keep human imitation separate. Admit a midgame only after replay validation and reconstruction of both players' legal memories. Score new on-policy decisions only.
 - Collect later, disjoint development boards and reserve a still later formal pool. Exclude previous evaluation samples, smoke games, failed runs and known diagnostics. Group by replay ID and canonical board across seat swaps, rotations and reflections before splitting. Keep all branches of one board together. Save source, time, rules, hash, rejection reason and split. Check zero overlap. Keep the existing ladder pool isolated.
 - Give the trainer, arena, search tools, duel runner and audit the same board reader. Record the manifest hash, sampler state, map ID, seat and any starting tick in checkpoints and logs. Prove that resuming selects the same next games and produces the same updates. Update the protocol with the implementation.
+
+Compare restarts from human games with restarts from self-play at the same training cost. Match the starting tick, income gap and immediate threats. Replay the prefix once to rebuild each player's memory. Check that the next input matches uninterrupted play. Discard the recorded continuation and outcome. Both policies must play fresh moves from the snapshot.
+
+Count the PPO samples the learner actually receives from the weaker seat. A delayed start alone does not establish a deficit. Separate similar armies with unequal income, an army lead with lower income, and deficits in both. Include recoverable positions and report forced losses separately. Compare wins from the same weak seat on unseen boards, then check whether the gain exceeds the change from even starts.
+
+Within each source compare random starts with positions before a reversal, a stall or a disagreement between search and policy. Keep full games in each arm. A policy that converts a supplied lead may still struggle to create one.
 
 ## 3. Locate the first failure on frozen weights
 

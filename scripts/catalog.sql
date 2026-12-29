@@ -9,7 +9,7 @@ CREATE TEMP VIEW model_names AS
     SELECT name, sha FROM records WHERE "table"='name';
 CREATE TEMP VIEW sources AS
     SELECT sha,path,details::JSON AS details FROM records WHERE "table"='source';
-CREATE TEMP VIEW checkpoints AS
+CREATE TEMP VIEW snapshots AS
     SELECT DISTINCT sha, coalesce(details->>'$.origin.run_id',details->>'$.origin.export_session') AS run_id,
            coalesce(details->>'$.origin.round',details->>'$.origin.step')::BIGINT AS round
     FROM sources WHERE run_id IS NOT NULL AND round IS NOT NULL;

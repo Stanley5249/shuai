@@ -14,6 +14,10 @@ Reopen this with a critic that ranks moves better or with better guesses of the 
 
 Log how often search changes the first choice. At those positions, replay both moves with fresh continuations. Keep the samples used to choose a move separate from the samples used to judge it. Otherwise a lucky rollout can win both comparisons.
 
+## Did search ever consider the detour?
+
+**Open.** Fix a goal and trace the first step of a shortest path on known passable tiles through the legal moves, policy ranking, pruning and final order. If pruning drops every useful turn, offer one route from BFS as an extra candidate. If the route survives but loses, compare deeper rollouts and tree search at equal latency. Changing the [encoder](representation.md) is a separate test. Measure arrival, excess steps, reversals without progress and wins on unseen maps.
+
 ## Which positions deserve more time?
 
 **Open.** Compare a fixed budget with spending more on close choices, conflicting samples or an imminent attack. Use the gap between the top moves and the spread across possible boards. A high-confidence policy can still miss a threat, so audit some skipped searches. Compare equal total inference time over a game and enforce the same per-tick ceiling.

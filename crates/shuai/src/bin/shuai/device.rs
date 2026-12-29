@@ -10,7 +10,7 @@ use shuai_openvino::OpenVinoEvaluator;
 /// The hardware for the forward pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Device {
-    /// An Intel GPU and the processor. They share the games of a search.
+    /// An Intel GPU and the processor. They share the games of a rollout.
     Openvino,
     /// The processor. This is the reference.
     OpenvinoCpu,
@@ -33,8 +33,8 @@ impl Device {
         }
     }
 
-    /// Tells whether `shuai-train` searches on this device, because it owns the card.
-    pub fn searches_elsewhere(self) -> bool {
+    /// Tells whether `shuai-train` runs the network, because it owns the card.
+    pub fn needs_trainer(self) -> bool {
         self == Self::Tt
     }
 
@@ -66,7 +66,7 @@ impl ComputeArgs {
     }
 }
 
-/// The threads that more helpers no longer speed up, for either half of the work of a search.
+/// The threads that more helpers no longer speed up, for either half of the work of a rollout.
 const MOST_THREADS: usize = 8;
 
 /// The hardware that one command uses.
@@ -77,7 +77,7 @@ pub struct Compute {
 }
 
 impl Compute {
-    /// Returns the threads that simulate the short games of a search.
+    /// Returns the threads that simulate the short games of a rollout.
     pub fn simulators(self) -> usize {
         let free = if self.device.is_processor() {
             self.threads - self.threads.div_ceil(2)
@@ -88,16 +88,16 @@ impl Compute {
     }
 
     /// Loads networks for `games` at the same time, and returns the evaluators of each.
-    /// The first one is the fastest for a single board. A bot that `searches` leaves half of the
+    /// The first one is the fastest for a single board. A bot that `rolls_out` leaves half of the
     /// processor to its short games.
     pub fn open(
         self,
         models: &[(PathBuf, Arc<Network>)],
         games: usize,
-        searches: bool,
+        rolls_out: bool,
     ) -> Result<Vec<Vec<Arc<dyn Evaluator>>>> {
-        let (threads, games) = if searches {
-            // One thread sends the batches of all searches, so each batch gets all cores.
+        let (threads, games) = if rolls_out {
+            // One thread sends the batches of all rollouts, so each batch gets all cores.
             (self.threads.div_ceil(2).min(MOST_THREADS), 1)
         } else {
             (self.threads, games)

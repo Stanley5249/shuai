@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::Deserialize;
-use shuai_sim::ladder::{Map, Sample, canonical_board_key};
+use shuai_sim::pool::{Map, Sample, canonical_board_key};
 use shuai_sim::prelude::{Replay, ReplayError};
 
 #[derive(Deserialize)]
@@ -92,7 +92,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     match args.as_slice() {
         [cmd, cache, training, prior @ ..] if cmd == "pool" => {
             let maps = pool(Path::new(cache), Path::new(training), prior)?;
-            eprintln!("{} unique ladder maps", maps.len());
+            eprintln!("{} unique maps", maps.len());
             serde_json::to_writer(std::io::stdout().lock(), &maps)?;
         }
         _ => return Err("use pool <cache> <training folder> [prior runs...]".into()),

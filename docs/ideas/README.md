@@ -51,6 +51,7 @@ The repository issues describe the original experiments. Each topic above also g
 - Training includes [search as a teacher](https://github.com/Stanley5249/shuai/issues/11), [full maps](https://github.com/Stanley5249/shuai/issues/12), [opponent pools](https://github.com/Stanley5249/shuai/issues/14), [shared gradients](https://github.com/Stanley5249/shuai/issues/16), [long runs](https://github.com/Stanley5249/shuai/issues/19) and [rewards](https://github.com/Stanley5249/shuai/issues/20).
 - For decisions, see [training versus search](https://github.com/Stanley5249/shuai/issues/13), [hidden boards](https://github.com/Stanley5249/shuai/issues/15), [replay analysis](https://github.com/Stanley5249/shuai/issues/21) and [adaptive budgets](https://github.com/Stanley5249/shuai/issues/23).
 - For implementation, see [spatial features](https://github.com/Stanley5249/shuai/issues/17), [army counts](https://github.com/Stanley5249/shuai/issues/22) and [simulation on TT](https://github.com/Stanley5249/shuai/issues/18).
+- Strategy covers [economic recovery](https://github.com/Stanley5249/shuai/issues/26) and [whether different plans work](https://github.com/Stanley5249/shuai/issues/27).
 
 ## How to maintain the index
 

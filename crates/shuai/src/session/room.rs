@@ -7,8 +7,8 @@ pub enum QueueMode {
     FixedPrivate(String),
     /// A new private room with a random ID for every match.
     RandomPrivate,
-    /// The public 1v1 matchmaking queue, the one mode that votes for rematches.
-    OneVsOne,
+    /// The public 1v1 ladder of generals.io, the one mode that votes for rematches.
+    Ladder,
 }
 
 pub(super) fn random_room_id() -> String {

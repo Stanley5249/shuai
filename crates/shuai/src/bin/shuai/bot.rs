@@ -19,7 +19,7 @@ use crate::spec::{Policy, Spec};
 /// How many moves the page shows.
 const LISTED_MOVES: usize = 5;
 
-/// A bot whose weights are loaded, which can play many games.
+/// A bot whose model is loaded, which can play many games.
 pub struct Player {
     pub spec: Spec,
     source: Source,
@@ -27,12 +27,12 @@ pub struct Player {
 
 enum Source {
     Network {
-        model: Model,
+        loaded: Loaded,
         views: usize,
         sharpness: Option<f32>,
     },
-    Search {
-        model: Model,
+    Rollout {
+        loaded: Loaded,
         client: Client,
         settings: Settings,
     },
@@ -44,15 +44,15 @@ enum Source {
 }
 
 #[derive(Clone)]
-struct Model {
+struct Loaded {
     network: Arc<Network>,
     /// The first one answers for single boards.
     evaluators: Vec<Arc<dyn Evaluator>>,
 }
 
 impl Player {
-    /// Loads bots that share the hardware, and prints what will play. A search only watches the
-    /// time if the game `has_clock`.
+    /// Loads bots that share the hardware, and prints what will play. A rollout only watches
+    /// the time if the game `has_clock`.
     pub fn load(
         specs: &[Spec],
         compute: Compute,
@@ -62,22 +62,22 @@ impl Player {
         let device = compute.device;
         let is_remote = |spec: &Spec| match spec.policy {
             Policy::Served => true,
-            Policy::Rollout => device.searches_elsewhere(),
+            Policy::Rollout => device.needs_trainer(),
             _ => false,
         };
         let mut networks: Vec<(PathBuf, Arc<Network>)> = Vec::new();
         for spec in specs {
-            let Some(path) = spec.weights()? else {
+            let Some(path) = spec.model()? else {
                 println!("{spec}");
                 continue;
             };
             let file = std::fs::read(&path)
                 .into_diagnostic()
-                .wrap_err_with(|| format!("cannot read the weights in {}", path.display()))?;
+                .wrap_err_with(|| format!("cannot read the model in {}", path.display()))?;
             let hash = format!("{:x}", Sha256::digest(&file));
             println!("{spec} (sha256 {}, on {})", &hash[..12], device.name());
             if spec.policy == Policy::Rollout {
-                println!("It searches with {}", spec.search(has_clock)?);
+                println!("It rolls out with {}", spec.rollout(has_clock)?);
             }
             if !is_remote(spec) && networks.iter().all(|(known, _)| *known != path) {
                 let network = Network::decode(&file)
@@ -86,18 +86,18 @@ impl Player {
                 networks.push((path, Arc::new(network)));
             }
         }
-        let card_searches = specs
+        let card_rollouts = specs
             .iter()
-            .filter(|spec| spec.policy == Policy::Rollout && device.searches_elsewhere());
-        let card_searches = card_searches.count();
-        if card_searches > 0 && card_searches + networks.len() > 1 {
+            .filter(|spec| spec.policy == Policy::Rollout && device.needs_trainer());
+        let card_rollouts = card_rollouts.count();
+        if card_rollouts > 0 && card_rollouts + networks.len() > 1 {
             return Err(miette!(
-                "a search on {} needs the whole card, so no other bot can use it. Start the bots in two commands with `shuai join`, each with its own `--device`",
+                "`rollout` on {} needs the whole card, so no other bot can use it. Start the bots in two commands with `shuai join`, each with its own `--device`",
                 device.name()
             ));
         }
-        let searches = specs.iter().any(|spec| spec.policy == Policy::Rollout);
-        let evaluators = compute.open(&networks, games, searches)?;
+        let rolls_out = specs.iter().any(|spec| spec.policy == Policy::Rollout);
+        let evaluators = compute.open(&networks, games, rolls_out)?;
         (specs.iter())
             .map(|spec| {
                 let source = if spec.policy == Policy::Served {
@@ -112,24 +112,24 @@ impl Player {
                         _process: Some(process),
                     }
                 } else {
-                    let weights = spec.weights()?;
+                    let model = spec.model()?;
                     let place = (networks.iter())
-                        .position(|(path, _)| Some(path) == weights.as_ref())
+                        .position(|(path, _)| Some(path) == model.as_ref())
                         .expect("every network was loaded");
-                    let model = Model {
+                    let loaded = Loaded {
                         network: Arc::clone(&networks[place].1),
                         evaluators: evaluators[place].clone(),
                     };
                     if spec.policy == Policy::Rollout {
-                        Source::Search {
-                            client: search(&model, compute.simulators()),
-                            settings: spec.search(has_clock)?,
-                            model,
+                        Source::Rollout {
+                            client: rollouts(&loaded, compute.simulators()),
+                            settings: spec.rollout(has_clock)?,
+                            loaded,
                         }
                     } else {
                         let (views, sharpness) = spec.play()?;
                         Source::Network {
-                            model,
+                            loaded,
                             views,
                             sharpness,
                         }
@@ -148,7 +148,7 @@ impl Player {
     pub fn start(&self, report: impl FnMut(u32, Value) + Send + 'static) -> Result<Box<dyn Bot>> {
         Ok(match &self.source {
             Source::Network {
-                model,
+                loaded,
                 views,
                 sharpness,
             } => {
@@ -157,25 +157,25 @@ impl Player {
                     _ => Shuai::planned,
                 };
                 Box::new(Reporting {
-                    bot: build(Arc::clone(&model.network))
-                        .with_evaluator(Arc::clone(&model.evaluators[0]))
+                    bot: build(Arc::clone(&loaded.network))
+                        .with_evaluator(Arc::clone(&loaded.evaluators[0]))
                         .with_views(*views)
                         .with_sharpness(*sharpness),
                     report,
                 })
             }
-            Source::Search {
-                model,
+            Source::Rollout {
+                loaded,
                 client,
                 settings,
-            } => Box::new(Searching {
+            } => Box::new(RollingOut {
                 client: client.clone(),
                 settings: *settings,
-                schema: model.network.schema(),
+                schema: loaded.network.schema(),
                 game: Game::New,
                 planned: Reporting {
-                    bot: Shuai::planned(Arc::clone(&model.network))
-                        .with_evaluator(Arc::clone(&model.evaluators[0])),
+                    bot: Shuai::planned(Arc::clone(&loaded.network))
+                        .with_evaluator(Arc::clone(&loaded.evaluators[0])),
                     report,
                 },
             }),
@@ -184,14 +184,14 @@ impl Player {
     }
 }
 
-/// Starts the thread that searches for every game of a player.
-fn search(model: &Model, threads: usize) -> Client {
+/// Starts the thread that plays the short games for every game of a player.
+fn rollouts(loaded: &Loaded, threads: usize) -> Client {
     let (client, waiting) = requests();
-    let evaluators = model.evaluators.clone();
+    let evaluators = loaded.evaluators.clone();
     std::thread::spawn(move || {
         let backend = Local::new(&evaluators, threads);
         if let Err(error) = (Searcher { backend }).serve(&waiting) {
-            tracing::error!(%error, "the search stopped");
+            tracing::error!(%error, "the rollouts stopped");
         }
     });
     client
@@ -225,13 +225,13 @@ impl<F: FnMut(u32, Value) + Send> Bot for Reporting<F> {
 
 enum Game {
     New,
-    Searched(Box<Rollout>),
-    /// The map is too large to search.
+    Rollout(Box<Rollout>),
+    /// The map is too large.
     TooLarge,
 }
 
-/// Searches with short games, or plays the network's own moves on maps that are too large.
-struct Searching<F> {
+/// Decides with short games, or plays the network's own moves on maps that are too large.
+struct RollingOut<F> {
     client: Client,
     settings: Settings,
     schema: shuai_net::ObservationSchema,
@@ -239,25 +239,25 @@ struct Searching<F> {
     planned: Reporting<F>,
 }
 
-impl<F> Searching<F> {
+impl<F> RollingOut<F> {
     fn rollout(&mut self, view: &View) -> Option<&mut Rollout> {
         if matches!(self.game, Game::New) {
             self.game = match Rollout::new(self.client.clone(), view, self.settings, self.schema) {
-                Some(rollout) => Game::Searched(Box::new(rollout)),
+                Some(rollout) => Game::Rollout(Box::new(rollout)),
                 None => Game::TooLarge,
             };
             if matches!(self.game, Game::TooLarge) {
-                tracing::warn!("the map is too large to search, so the network plays alone");
+                tracing::warn!("the map is too large for `rollout`, so the network plays alone");
             }
         }
         match &mut self.game {
-            Game::Searched(rollout) => Some(rollout),
+            Game::Rollout(rollout) => Some(rollout),
             _ => None,
         }
     }
 }
 
-impl<F: FnMut(u32, Value) + Send> Bot for Searching<F> {
+impl<F: FnMut(u32, Value) + Send> Bot for RollingOut<F> {
     fn decide(&mut self, view: &View) -> Option<Attack> {
         let Some(rollout) = self.rollout(view) else {
             return self.planned.decide(view);

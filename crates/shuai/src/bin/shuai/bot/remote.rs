@@ -75,12 +75,12 @@ pub struct Process(Child);
 impl Process {
     /// Starts the server, and returns its address once it is ready.
     pub fn start(spec: &Spec, has_clock: bool) -> Result<(Self, String)> {
-        let settings = spec.search(has_clock)?.to_string();
+        let settings = spec.rollout(has_clock)?.to_string();
         let program = trainer()?;
-        let weights = spec.weights()?.expect("the served policy starts nothing");
+        let model = spec.model()?.expect("the served policy starts nothing");
         let mut child = Command::new(&program)
             .arg("serve")
-            .arg(weights)
+            .arg(model)
             .args(["127.0.0.1:0", &settings])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

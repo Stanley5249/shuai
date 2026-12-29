@@ -33,12 +33,6 @@ CREATE TABLE IF NOT EXISTS games (
     details TEXT NOT NULL,
     PRIMARY KEY(folder,number)
 ) STRICT;
-CREATE TABLE IF NOT EXISTS checkpoints (
-    sha TEXT NOT NULL REFERENCES models(sha),
-    run_id TEXT NOT NULL,
-    round INTEGER NOT NULL,
-    PRIMARY KEY(sha,run_id,round)
-) STRICT;
 CREATE TABLE IF NOT EXISTS parents (
     sha TEXT NOT NULL REFERENCES models(sha),
     position INTEGER NOT NULL,

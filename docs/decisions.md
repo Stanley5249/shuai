@@ -94,7 +94,7 @@ The trainer publishes completed rounds as Parquet. Large weights, optimizer stat
 
 The `standard:` policy let hand-written rules decide with the predictions of the network. The network alone beat it by 187-13 with V4800, and the strategy won 6 of 128 games with a later one. As a training opponent it lost 97% of its games by the end of [the long run](experiments/2026-12-29-strategy.md). It is gone from play, search and training. Use older models as opponents through `league`. Checkpoints that saved the strategy cannot resume.
 
-## Train only with PPO against its own checkpoints
+## Train only with PPO against its own models
 
 Search targets with a replay buffer and imitation of human games were two other ways to train. PPO produced every strong network since V4800, so both are gone. Opponents come from `league` and are older weights of Shuai. Training on Human.exe or on people would fit their style and spoil them as a test.
 
@@ -110,4 +110,4 @@ One input of the network once held a turn feature and now says which seat wins a
 
 ## Promote only with a paired match
 
-A new checkpoint replaces the reference after `scripts/promote.py` accepts it on unseen maps, with and without the planned opening. Training metrics cannot decide this. GeoViT r400 finished 99% of its training games with a winner and still lost all 128 games against V4800 without the planned opening.
+A new model replaces the reference after `scripts/promote.py` accepts it on unseen maps, with and without the planned opening. Training metrics cannot decide this. GeoViT r400 finished 99% of its training games with a winner and still lost all 128 games against V4800 without the planned opening.

@@ -1,13 +1,13 @@
 //! Trains the Shuai network.
 //!
 //! ```text
-//! shuai-train start <seed> <rounds> [first weights]
+//! shuai-train start <seed> <rounds> [first model]
 //! shuai-train resume <run-id>
 //! shuai-train export-replay <game.json> <output.gior>
-//! shuai-train ppo <seed> <output> <rounds> [first weights]
-//! shuai-train rollout <weights> <seed> <pairs> [settings] [settings of the opponent] [its weights]
-//! shuai-train trial <width | depth | games> <weights> <seed> <games> <positions of each player>
-//! shuai-train serve <weights> <address> [settings]
+//! shuai-train ppo <seed> <output> <rounds> [first model]
+//! shuai-train rollout <model> <seed> <pairs> [settings] [settings of the opponent] [its model]
+//! shuai-train trial <width | depth | games> <model> <seed> <games> <positions of each player>
+//! shuai-train serve <model> <address> [settings]
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.

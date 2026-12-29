@@ -256,7 +256,7 @@ impl Session {
             tracing::info!("match limit reached");
             return Ok(Handoff::Stop);
         }
-        if game_over && matches!(self.queue_mode, QueueMode::OneVsOne) {
+        if game_over && matches!(self.queue_mode, QueueMode::Ladder) {
             // Only the matchmaking queue offers rematches. A custom game's end screen
             // offers Play Again instead, which leaves and rejoins, and a private room
             // ignores votes.
@@ -374,8 +374,8 @@ impl Session {
         let room_id = match &self.queue_mode {
             QueueMode::FixedPrivate(room_id) => room_id.clone(),
             QueueMode::RandomPrivate => random_room_id(),
-            QueueMode::OneVsOne => {
-                tracing::info!("joining 1v1");
+            QueueMode::Ladder => {
+                tracing::info!("joining the ladder");
                 self.tx
                     .join_1v1(self.user_id.clone(), None, true)
                     .await

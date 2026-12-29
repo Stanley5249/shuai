@@ -190,7 +190,7 @@ pub fn check_links(root: &Path) -> Result<()> {
             ),
             (
                 "missing model",
-                "SELECT sha FROM sources UNION SELECT sha FROM names UNION SELECT sha FROM checkpoints UNION SELECT sha FROM parents UNION SELECT source FROM parents EXCEPT SELECT sha FROM models",
+                "SELECT sha FROM sources UNION SELECT sha FROM names UNION SELECT sha FROM parents UNION SELECT source FROM parents EXCEPT SELECT sha FROM models",
             ),
             (
                 "missing run",
@@ -373,19 +373,6 @@ async fn insert_source(c: &Connection, sha: &str, path: &str, details: &str) -> 
     )
     .await
     .into_diagnostic()?;
-    if let (Some(id), Some(round)) = (
-        origin["run_id"]
-            .as_str()
-            .or(origin["export_session"].as_str()),
-        origin["round"].as_i64().or(origin["step"].as_i64()),
-    ) {
-        c.execute(
-            "INSERT INTO checkpoints VALUES (?1,?2,?3) ON CONFLICT DO NOTHING",
-            params![sha.to_owned(), id.to_string(), round],
-        )
-        .await
-        .into_diagnostic()?;
-    }
     let parents = origin["parents"]
         .as_array()
         .into_iter()

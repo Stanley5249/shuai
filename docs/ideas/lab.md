@@ -12,7 +12,7 @@ Use the [existing parts](../ui.md#parts) for new controls. The [design choices](
 
 ## Can another player reproduce a bad move?
 
-**Open.** A shared position needs the map or seed, rules, seats, starting turn, checkpoint identity and relevant history. `shuai play <weights> --seed <seed>` starts the same map against a particular checkpoint, but only from its first turn.
+**Open.** A shared position needs the map or seed, rules, seats, starting turn, model identity and relevant history. `shuai play <model> --seed <seed>` starts the same map against a particular model, but only from its first turn.
 
 A server could start a game from a turn of a replay. It would first show each bot every view up to that turn. Keep player identity separate from the controller that takes over.
 

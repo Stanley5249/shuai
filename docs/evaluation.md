@@ -1,6 +1,6 @@
 # Evaluate Shuai
 
-Run [the rules checks](game.md#evidence) before measuring strength. A game recorded on a public server can test the simulator. Keep those games out of training and checkpoint selection.
+Run [the rules checks](game.md#evidence) before measuring strength. A game recorded on a public server can test the simulator. Keep those games out of training and model selection.
 
 ## Before training
 
@@ -218,7 +218,7 @@ tt-pilot run cargo test --release -p shuai-train --test checkpoint resumed_ppo -
 
 ## Select on development games
 
-Choose the baseline and the change you want to test before running games. Compare the same map pairs. A search experiment keeps the weights fixed and changes only the move selector. A training experiment changes only the checkpoint.
+Choose the baseline and the change you want to test before running games. Compare the same map pairs. A search experiment keeps the weights fixed and changes only the move selector. A training experiment changes only the model.
 
 ```sh
 cargo shuai arena raw:L20000 raw:V4800 --pool "$data/pools/dev_maps.json" --games 256
@@ -233,12 +233,12 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - An unprefixed path, or `raw:`, picks the highest policy probability. It is the default because the other policies hold back a strong network. On 2026-12-27, V4800 alone beat itself with `planned:` by 111-89 on 100 map pairs.
 - `raw[sharpness=4]:` draws moves from the policy, with its logits times four. Use the `sharpness` of the training run for a network that has trained for less than a few hours, because its favorite move can loop until the turn limit.
 - `planned:` adds the opening planner and tactical checks to `raw:`. Before 2026-12-29 its home defense [overrode the network too often](experiments/2026-12-29-strategy.md#which-hand-written-rules-cost-games). Compare `planned:` scores only within one version of the check.
-- `planned[views=24]:<weights>` averages the policy over turned and shifted views of the map.
-- `rollout[games=64,depth=16]:<weights>` searches with these settings on `--device`. On `tt` it starts `shuai-train serve` and asks it for each move, and no other bot can share the card. `served:<address>` asks one that already runs.
-- `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms.
-- `cargo run --release -p shuai-train -- trial <width | depth | games> <weights> <seed> <games> <positions>` judges fixed searches on the same positions, without matches. Use it to [reject a search idea](experiments/2026-12-27-search-budget.md#how-did-we-judge-a-move) before a match.
+- `planned[views=24]:<model>` averages the policy over turned and shifted views of the map.
+- `rollout[games=64,depth=16]:<model>` searches with these settings on `--device`. On `tt` it starts `shuai-train serve` and asks it for each move, and no other bot can share the card. `served:<address>` asks one that already runs.
+- `cargo run --release -p shuai-train -- rollout <model> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <model> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms.
+- `cargo run --release -p shuai-train -- trial <width | depth | games> <model> <seed> <games> <positions>` judges fixed searches on the same positions, without matches. Use it to [reject a search idea](experiments/2026-12-27-search-budget.md#how-did-we-judge-a-move) before a match.
 
-### Promote a checkpoint
+### Promote a model
 
 `scripts/promote.py` plays a challenger against the current reference and older anchors, once with `raw:` and once with `planned:`. It recommends promotion when the challenger beats the reference both ways with a 95% interval above half, loses to no anchor and stays under the latency limit. The exit code is 0 for promotion and 2 for rejection.
 
@@ -247,7 +247,7 @@ uv run scripts/promote.py "$challenger" "$reference" --anchors "$older" \
     --pool "$data/pools/dev_maps.json" --games 128 --seed 900 --out "$scratch/gate.parquet"
 ```
 
-## Freeze a ladder map pool
+## Freeze a map pool
 
 Use recent public 1v1 ladder starts for formal duels. Keep the cache outside the repository. The training folder contains the original `index.json` with replay IDs and start times in milliseconds, and the corresponding `gior/<id>.gior` files.
 
@@ -283,10 +283,10 @@ The duel prints the folder of the run and audits its results at the end. It refu
 
 A bot name runs `shuai join` in its own process, and `program:<path>` runs any other client. Both receive a loopback endpoint, room and temporary identity through `GENERALS_IO_ENDPOINT`, `GENERALS_IO_ROOM` and `GENERALS_IO_USER_ID`. Each joins the room and votes to start. Every game has its own server on a free port, so `--jobs 8` plays eight games side by side. The server assigns seats before arrival and serves no page. It waits 1,500 ms and ticks every 500 ms. Each game uses fresh processes. This tests real client latency on one machine. Processes share the host and filesystem.
 
-Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first seed, candidate, opponent revision and pair count before playing. Keep a fresh seed range per run. For a formal report use 100 complete ladder map pairs per opponent. The Human.exe target is at least 110 wins. Count wins over all 200 games, including draws in the denominator. Against a strong opponent, also report the non-loss rate (wins plus draws divided by valid games) to distinguish holding a draw from losing. Keep the win rate separate. The audit reports a percentile interval from 10,000 bootstrap samples of whole pairs. Report each opponent separately. Keep evaluation replays, moves and results out of training, reward design, search tuning and checkpoint selection. Changing seeds cannot undo tuning against an opponent.
+Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first seed, candidate, opponent revision and pair count before playing. Keep a fresh seed range per run. For a formal report use 100 complete ladder map pairs per opponent. The Human.exe target is at least 110 wins. Count wins over all 200 games, including draws in the denominator. Against a strong opponent, also report the non-loss rate (wins plus draws divided by valid games) to distinguish holding a draw from losing. Keep the win rate separate. The audit reports a percentile interval from 10,000 bootstrap samples of whole pairs. Report each opponent separately. Keep evaluation replays, moves and results out of training, reward design, search tuning and model selection. Changing seeds cannot undo tuning against an opponent.
 
-Record the code revision, checkpoint hash, training seed and budget, policy, opponent revision, seed range and audit result. Label short runs as smoke tests. If the audit fails, preserve the failed run and investigate it before reporting a score. A failed game cannot be replaced by dropping its map or keeping only the other seat.
+Record the code revision, model hash, training seed and budget, policy, opponent revision, seed range and audit result. Label short runs as smoke tests. If the audit fails, preserve the failed run and investigate it before reporting a score. A failed game cannot be replaced by dropping its map or keeping only the other seat.
 
 The runner stores the schedule, file hashes and results from the first bot's perspective in the database. It saves one replay file per game. Record dependencies behind wrappers separately. A game without a winner at turn 2,000 is a draw. A crash, disconnect or wall timeout invalidates the run. For ladder runs the audit checks the hash of `pool.json`, recomputes `sample.json` and checks each replay against its assigned board. Without a pool it labels the run as development only and regenerates maps from seeds. In both modes it checks both seats, requires executed moves from both players and replays each result. A replay omits idle turns after the final order, so only the server log establishes the draw deadline.
 
-[Average Joe](https://github.com/strakam/AverageJoe) and [Zerov3](https://github.com/strakam/Zerov3) remain unverified until each has an authenticated checkpoint and a tested client. A retrained or distilled model gets its own name and belongs in development.
+[Average Joe](https://github.com/strakam/AverageJoe) and [Zerov3](https://github.com/strakam/Zerov3) remain unverified until each has an authenticated model and a tested client. A retrained or distilled model gets its own name and belongs in development.

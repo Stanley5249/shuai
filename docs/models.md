@@ -22,7 +22,7 @@ cargo shuai model show L20000
 cargo shuai model path L20000
 cargo shuai model import "$file"
 cargo shuai model pin "$name" "$sha"
-uv run scripts/sql.py "FROM checkpoints LIMIT 10"
+uv run scripts/sql.py "FROM snapshots LIMIT 10"
 ```
 
 Use a pinned name or a unique digest prefix of at least 12 characters. A name stays with its first digest. Training names include the run or export session, round and digest prefix. The database keeps historical paths and evidence. An inferred source can identify a likely training run without proving the launch hash. Averages record their input digests in order.

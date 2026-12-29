@@ -18,6 +18,8 @@ A separate starting point is behavior cloning, which learns the moves in indepen
 
 A reward for changes in land and army prevented that without a gate, and gave the stronger network after 600 rounds. Test whether it still helps after a day. Fade it out in one arm and keep it in the other, from the same checkpoint. A lead on land or army is never a win.
 
+A bonus for an early win changes which wins the learner prefers. Test it separately from a capped bonus for future production. Keep the evaluation clock and draw rule fixed. Check whether shorter games come from earlier wins or reckless losses, and whether the economic bonus makes the bot delay a winning attack. Compare with [potential shaping](https://github.com/Stanley5249/shuai/issues/20) at the same training cost.
+
 ## What does a timeout teach?
 
 **Answered for short runs.** Leaving the last step of a timed-out game out of the loss [beat scoring the timeout as zero](../experiments/2026-12-29-from-scratch.md#should-a-timeout-count-as-a-zero) with both seeds. Close starts matter more, because they cut timeouts from nearly all games to about 6%.
@@ -40,7 +42,9 @@ The [economy-only comparison](../experiments/2026-12-27-search-controls.md#did-p
 
 **Open.** Save the move distribution from a larger development search and the difference in estimated value between candidates. Compare learning its visits, learning its favorite move and using only self-play outcomes. Include uncertain roots where the teacher changed its mind. A cheap student must beat its original policy with search off. Charge the teacher's time to training.
 
-Human games are not a teacher, because Shuai [trains only against itself](../decisions.md#train-only-with-ppo-against-its-own-checkpoints). [Imitation trials](../experiments/2026-12-27-imitation.md) show why imitation accuracy alone can mislead.
+With [L20000 on both sides](../experiments/2026-12-29-strategy.md), rollout won 138, lost 61 and drew once against planned play. To test whether PPO can learn those choices, compare an auxiliary loss on fresh search scores with PPO alone. Compare labeling disagreements with labeling random decisions. Keep the spread of scores when candidates are close.
+
+Human games are not a teacher, because Shuai [trains only against itself](../decisions.md#train-only-with-ppo-against-its-own-models). [Imitation trials](../experiments/2026-12-27-imitation.md) show why imitation accuracy alone can mislead.
 
 ## Can the policy improve while the critic learns?
 
@@ -56,8 +60,12 @@ Measure whether policy, value and belief gradients point in opposing directions 
 
 The [early PPO study](../experiments/2026-12-26-ppo.md) found a weak critic at one loss weight and policy damage at another. Check gradients from two independent halves of a batch. If they point in unrelated directions, test more data per update before changing the architecture.
 
+## Can different opponents teach different plans?
+
+**Open.** Compare a league drawn from one run with an equally large league of Shuai models trained to finish early, invest or recover. Check [which plans they play](strategy.md#does-shuai-choose-different-effective-plans) before training a common policy against them. Keep a separate panel of fixed opponents and report each matchup. An average can hide a cycle where each style beats one other style and loses to another.
+
 ## Can the bot beat several generations of itself?
 
 **Open.** A new network can beat its parent and lose to its grandparent. Keep a [fixed panel](../experiments/2026-12-26-league.md) outside training. In a separate opponent pool, mix recent snapshots, older policies and styles that gather, defend, rush or delay. Check for forgetting and cycles with a cross-play table. Keep the same policy on both seats of a comparison when testing search.
 
-When a panel saturates, retain it as a regression check and compare newer checkpoints head to head. Compare a longer run, a wider model and a smaller model with more search at equal compute. Measure improvement per hour and p99 live latency. Save resumable state before scaling. Verify [continuation](../evaluation.md#continuing-training) against an uninterrupted run.
+When a panel saturates, retain it as a regression check and compare newer models head to head. Compare a longer run, a wider model and a smaller model with more search at equal compute. Measure improvement per hour and p99 live latency. Save resumable state before scaling. Verify [continuation](../evaluation.md#continuing-training) against an uninterrupted run.

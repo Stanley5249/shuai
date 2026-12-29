@@ -16,7 +16,7 @@ use miette::{Result, miette};
 pub use contents::{Account, Contents, Setting};
 pub use store::Store;
 
-/// Returns the folder that holds the database, weights, runs and replays. Every checkout of
+/// Returns the folder that holds the database, models, runs and replays. Every checkout of
 /// the repository shares it.
 ///
 /// # Errors

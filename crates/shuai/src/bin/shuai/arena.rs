@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use clap::ValueEnum;
 use miette::{IntoDiagnostic, Result, miette};
-use shuai_sim::ladder::{self, Sample};
+use shuai_sim::pool::{self, Sample};
 use shuai_sim::prelude::{
     Attack, Bot, Game, Replay, Setup, Terrain, View, random_map, spanning_tree_map,
 };
@@ -24,14 +24,14 @@ const LISTED: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TerrainKind {
-    Ladder,
+    Random,
     SpanningTree,
 }
 
 impl TerrainKind {
     const fn name(self) -> &'static str {
         match self {
-            Self::Ladder => "ladder",
+            Self::Random => "random",
             Self::SpanningTree => "spanning-tree",
         }
     }
@@ -52,8 +52,8 @@ pub struct Args {
     /// Optional JSON pool of real replay maps (e.g. `dev_maps.json`). Fails if fewer pairs than requested.
     #[arg(long)]
     pool: Option<PathBuf>,
-    /// Map generator when `--pool` is omitted (`ladder` or `spanning-tree`).
-    #[arg(long, value_enum, default_value_t = TerrainKind::Ladder)]
+    /// Map generator when `--pool` is omitted (`random` or `spanning-tree`).
+    #[arg(long, value_enum, default_value_t = TerrainKind::Random)]
     terrain: TerrainKind,
     #[command(flatten)]
     compute: ComputeArgs,
@@ -95,7 +95,7 @@ impl MapSource {
     fn setup(&self, first_seed: u64, pair: u64) -> Setup {
         match self {
             Self::Pool(maps) => maps[usize::try_from(pair).expect("pair index fits usize")].clone(),
-            Self::Generated(TerrainKind::Ladder) => random_map(&[1, 2], first_seed + pair),
+            Self::Generated(TerrainKind::Random) => random_map(&[1, 2], first_seed + pair),
             Self::Generated(TerrainKind::SpanningTree) => {
                 spanning_tree_map(&[1, 2], first_seed + pair)
             }
@@ -117,7 +117,7 @@ pub fn run(args: &Args) -> Result<()> {
         let seed =
             u32::try_from(args.seed).map_err(|_| miette!("--seed must fit u32 with --pool"))?;
         let bytes = fs::read(pool_path).into_diagnostic()?;
-        let sample: Sample = ladder::sample(&bytes, seed, pairs)
+        let sample: Sample = pool::sample(&bytes, seed, pairs)
             .map_err(|error| miette!("cannot sample pool {}: {error}", pool_path.display()))?;
         let setups: Vec<Setup> = sample
             .maps
@@ -133,9 +133,9 @@ pub fn run(args: &Args) -> Result<()> {
     for spec in &mut specs {
         spec.freeze()?;
     }
-    let searches = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
+    let rolls_out = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
     let compute = args.compute.or(Device::DEFAULT);
-    let threads = args.threads.unwrap_or(if specs.iter().any(searches) {
+    let threads = args.threads.unwrap_or(if specs.iter().any(rolls_out) {
         // Each decision fills a batch by itself.
         8
     } else if compute.device.is_processor() {

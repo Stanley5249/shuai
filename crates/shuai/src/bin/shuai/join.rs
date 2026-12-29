@@ -79,6 +79,19 @@ impl Entry {
         }
     }
 
+    /// Queues for the public 1v1 ladder instead of joining rooms.
+    pub fn on_ladder(self) -> Result<Self> {
+        if self.at != At::Generals {
+            return Err(miette!(
+                "only generals.io has a ladder, so add `--at generals`"
+            ));
+        }
+        Ok(Self {
+            mode: QueueMode::Ladder,
+            ..self
+        })
+    }
+
     fn endpoint(&self) -> Url {
         match &self.at {
             At::Local(url) | At::Other(url) => url.clone(),
@@ -281,5 +294,12 @@ mod tests {
         assert_eq!(mode("generals", Some("a")), fixed("a"));
         assert_eq!(mode("generals", None), QueueMode::RandomPrivate);
         "production".parse::<At>().unwrap_err();
+    }
+
+    #[test]
+    fn only_generals_has_a_ladder() {
+        let ladder = |at: &str| Entry::new(at.parse().unwrap(), None, None, None).on_ladder();
+        assert_eq!(ladder("generals").unwrap().mode, QueueMode::Ladder);
+        assert!(ladder("local").is_err());
     }
 }

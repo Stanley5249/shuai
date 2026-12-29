@@ -46,6 +46,8 @@ For longer histories, feed the land and army time series as separate tokens to a
 
 Pad only to a batch's largest board or group similar shapes. Mask padding in attention, pooling and move selection. Compare native shapes with a few fixed device shapes on ordinary boards, 32 by 32 and 50 by 50 stress cases. Check translation before attributing a loss to board size.
 
+At a saved position, compare the current view alone, map recall, last sightings with ages, score trends and the full Observer. Add learned memory only as a separate comparison. Measure both recall and decisions after a long gap. Never give a player the other side's memory.
+
 ## Where does the difference between actions disappear?
 
 **Open.** Freeze a checkpoint. Train small readouts called probes on its features. Test on separate games. Compare an encoded real observation with imagined features at depths 1, 2, 4, 8 and 16. Repeat once with recorded opponent actions and once with the replies the bot predicts.

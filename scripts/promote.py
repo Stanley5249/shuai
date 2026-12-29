@@ -2,9 +2,9 @@
 # requires-python = ">=3.12"
 # dependencies = ["duckdb"]
 # ///
-"""Champion-Challenger promotion gate for Shuai checkpoints.
+"""Promotion gate for Shuai models.
 
-Evaluates a challenger checkpoint against a frozen champion and anchor pool on paired unseen
+Evaluates a challenger model against a frozen reference and anchor pool on paired unseen
 maps, separating pure network strength (`raw:`) from opening/tactical assistance (`planned:`),
 enforcing schema metadata verification, paired bootstrap CIs, exact sign-test significance,
 and decision-latency bounds before recommending promotion.
@@ -30,7 +30,7 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def inspect_checkpoint(path: Path) -> dict[str, Any]:
+def inspect_model(path: Path) -> dict[str, Any]:
     raw = path.read_bytes()
     sha256 = hashlib.sha256(raw).hexdigest()
     header_len = struct.unpack("<Q", raw[:8])[0]
@@ -82,18 +82,16 @@ def parse_arena_output(output: str) -> dict[str, Any]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("challenger", type=Path, help="Candidate model (.safetensors)")
     parser.add_argument(
-        "challenger", type=Path, help="Candidate checkpoint (.safetensors)"
-    )
-    parser.add_argument(
-        "champion", type=Path, help="Current champion checkpoint (.safetensors)"
+        "reference", type=Path, help="Current reference model (.safetensors)"
     )
     parser.add_argument(
         "--anchors",
         type=Path,
         nargs="*",
         default=[],
-        help="Additional anchor checkpoints",
+        help="Additional anchor models",
     )
     parser.add_argument(
         "--pool", type=Path, required=True, help="Unseen paired map pool JSON"
@@ -103,7 +101,7 @@ def main() -> int:
     )
     parser.add_argument("--seed", type=int, default=100, help="Pool sampling seed")
     parser.add_argument(
-        "--device", default="cpu", help="Inference device for shuai arena"
+        "--device", default="openvino-cpu", help="Inference device for shuai arena"
     )
     parser.add_argument(
         "--max-p95-ms", type=float, default=150.0, help="Max p95 decision latency (ms)"
@@ -135,18 +133,18 @@ def main() -> int:
 
     labels = [f"anchor:{p.stem}" for p in args.anchors]
     args.challenger = freeze(args.challenger)
-    args.champion = freeze(args.champion)
+    args.reference = freeze(args.reference)
     anchors = [freeze(p) for p in args.anchors]
-    if len({args.challenger, args.champion, *anchors}) != 2 + len(anchors):
+    if len({args.challenger, args.reference, *anchors}) != 2 + len(anchors):
         parser.error("each role needs distinct weights")
     pool_sha = digest(args.pool)
     binary_sha = digest(args.bin)
-    challenger_meta = inspect_checkpoint(args.challenger)
-    champion_meta = inspect_checkpoint(args.champion)
+    challenger_meta = inspect_model(args.challenger)
+    reference_meta = inspect_model(args.reference)
     print(f"Challenger: {challenger_meta}")
-    print(f"Champion:   {champion_meta}")
+    print(f"Reference:  {reference_meta}")
 
-    opponents = [("champion", args.champion), *zip(labels, anchors, strict=True)]
+    opponents = [("reference", args.reference), *zip(labels, anchors, strict=True)]
     rows: list[dict[str, Any]] = []
     for policy in ("raw", "planned"):
         for label, opp_path in opponents:
@@ -197,7 +195,7 @@ def main() -> int:
                     "device": args.device,
                     "opponent": label,
                     "challenger_sha": challenger_meta["sha256"],
-                    "opponent_sha": inspect_checkpoint(opp_path)["sha256"],
+                    "opponent_sha": inspect_model(opp_path)["sha256"],
                     **parsed,
                 }
             )
@@ -207,18 +205,20 @@ def main() -> int:
     table.write_parquet(str(args.out))
     table.show(max_width=240)
 
-    # Promotion criteria: beat champion on BOTH raw and planned (CI low > 50%, p < 0.05),
+    # Promotion criteria: beat reference on BOTH raw and planned (CI low > 50%, p < 0.05),
     # no regression (< 50% CI high) against any anchor, and p95 latency within clock budget.
-    champ_rows = [r for r in rows if r["opponent"] == "champion"]
-    beats_champion = all(r["ci_low"] > 50.0 and r["sign_p"] < 0.05 for r in champ_rows)
+    reference_rows = [r for r in rows if r["opponent"] == "reference"]
+    beats_reference = all(
+        r["ci_low"] > 50.0 and r["sign_p"] < 0.05 for r in reference_rows
+    )
     no_anchor_regression = all(
-        r["ci_high"] >= 50.0 for r in rows if r["opponent"] != "champion"
+        r["ci_high"] >= 50.0 for r in rows if r["opponent"] != "reference"
     )
     within_latency = all(r["p95_ms"] <= args.max_p95_ms for r in rows)
-    promote = beats_champion and no_anchor_regression and within_latency
+    promote = beats_reference and no_anchor_regression and within_latency
     print(
         f"\nVERDICT: {'PROMOTE' if promote else 'REJECT'} "
-        f"(beats_champion={beats_champion}, no_anchor_regression={no_anchor_regression}, "
+        f"(beats_reference={beats_reference}, no_anchor_regression={no_anchor_regression}, "
         f"within_latency={within_latency})"
     )
     return 0 if promote else 2

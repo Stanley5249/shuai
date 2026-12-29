@@ -25,9 +25,9 @@ pub mod bot;
 mod game;
 mod generate;
 mod grid;
-pub mod ladder;
 pub mod opening;
 mod order;
+pub mod pool;
 pub mod replay;
 mod setup;
 #[cfg(test)]

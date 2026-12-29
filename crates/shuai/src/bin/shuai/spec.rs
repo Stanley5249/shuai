@@ -1,4 +1,4 @@
-//! What the command line says about a bot, as `policy[options]:weights`.
+//! What the command line says about a bot, as `policy[options]:model`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ pub struct Spec {
     pub policy: Policy,
     /// `key=value`, separated by commas.
     options: String,
-    /// The file or the name of the weights, or the address of a server.
+    /// The file or the name of the model, or the address of a server.
     source: String,
 }
 
@@ -51,7 +51,7 @@ impl FromStr for Spec {
     fn from_str(text: &str) -> Result<Self, String> {
         let spec = |policy, options: &str, source: &str| {
             if source.is_empty() {
-                return Err("name the weights after the colon".to_owned());
+                return Err("name the model after the colon".to_owned());
             }
             Ok(Self {
                 policy,
@@ -95,13 +95,13 @@ impl fmt::Display for Spec {
 }
 
 impl Spec {
-    /// Returns the name of the weights, or the address of a server.
+    /// Returns the name of the model, or the address of a server.
     pub fn source(&self) -> &str {
         &self.source
     }
 
     pub fn freeze(&mut self) -> Result<()> {
-        if let Some(path) = self.weights()? {
+        if let Some(path) = self.model()? {
             self.source = shuai_store::models::freeze(&shuai_store::directory()?, &path)?
                 .display()
                 .to_string();
@@ -109,7 +109,7 @@ impl Spec {
         Ok(())
     }
 
-    pub fn weights(&self) -> Result<Option<PathBuf>> {
+    pub fn model(&self) -> Result<Option<PathBuf>> {
         if self.policy == Policy::Served {
             return Ok(None);
         }
@@ -122,9 +122,9 @@ impl Spec {
 
     /// Returns every file that decides how this bot plays, besides this program.
     pub fn files(&self, device: Device) -> Result<Vec<PathBuf>> {
-        let uses_trainer = self.policy == Policy::Rollout && device.searches_elsewhere();
+        let uses_trainer = self.policy == Policy::Rollout && device.needs_trainer();
         let trainer = uses_trainer.then(trainer).transpose()?;
-        Ok(self.weights()?.into_iter().chain(trainer).collect())
+        Ok(self.model()?.into_iter().chain(trainer).collect())
     }
 
     /// Returns a short name for the other players.
@@ -144,8 +144,8 @@ impl Spec {
         }
     }
 
-    /// Returns how a rollout bot searches. Live games have a clock.
-    pub fn search(&self, has_clock: bool) -> Result<Settings> {
+    /// Returns the settings of a rollout. Live games have a clock.
+    pub fn rollout(&self, has_clock: bool) -> Result<Settings> {
         let base = if has_clock {
             Settings::live()
         } else {
@@ -158,7 +158,7 @@ impl Spec {
     pub fn validate_options(&self) -> Result<()> {
         match self.policy {
             Policy::Rollout => {
-                self.search(true)?;
+                self.rollout(true)?;
                 Ok(())
             }
             Policy::Served => {
@@ -216,7 +216,7 @@ impl Spec {
     }
 }
 
-/// Returns the program that searches on the card, which is beside this one.
+/// Returns the program that owns the card, which is beside this one.
 pub fn trainer() -> Result<PathBuf> {
     let name = format!("shuai-train{}", std::env::consts::EXE_SUFFIX);
     let program = std::env::current_exe().into_diagnostic()?;
@@ -228,7 +228,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_spec_names_the_policy_its_options_and_the_weights() {
+    fn a_spec_names_the_policy_its_options_and_the_model() {
         for (text, policy, options, source, username) in [
             (
                 "a/v1.safetensors",
@@ -286,7 +286,7 @@ mod tests {
         let unknown: Spec = "planned[sims=1]:v1".parse().unwrap();
         unknown.play().unwrap_err();
         let unknown: Spec = "rollout[watching=1]:v1".parse().unwrap();
-        unknown.search(true).unwrap_err();
+        unknown.rollout(true).unwrap_err();
         for bad in [
             "raw[views=0]:v1",
             "raw[patience=1]:v1",

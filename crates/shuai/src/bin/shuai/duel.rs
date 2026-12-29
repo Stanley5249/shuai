@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai_server::{Config, Duel, Server, Timing};
-use shuai_sim::ladder::{self, Sample};
+use shuai_sim::pool::{self, Sample};
 use shuai_sim::prelude::{Setup, random_map};
 use tokio::process::{Child, Command};
 use tokio::sync::{Semaphore, oneshot};
@@ -39,7 +39,7 @@ pub struct Args {
     /// How many maps to play. Both sides play each map from both seats.
     #[arg(long, default_value_t = 1)]
     pairs: u32,
-    /// The frozen pool of ladder maps. Generated maps are for development only.
+    /// The frozen pool of maps from the ladder. Generated maps are for development only.
     #[arg(long)]
     pool: Option<PathBuf>,
     /// How many games to play at the same time.
@@ -85,7 +85,7 @@ impl Contender {
         }
     }
 
-    /// Tells whether another process decides the moves, with weights that nobody recorded.
+    /// Tells whether another process decides the moves, with a model that nobody recorded.
     fn is_unknown(&self) -> bool {
         matches!(self, Self::Bot(spec) if spec.policy == Policy::Served)
     }
@@ -154,7 +154,7 @@ pub async fn run(args: Args) -> Result<()> {
         .map(|path| fs::read(path).into_diagnostic())
         .transpose()?;
     let sample = (pool.as_ref())
-        .map(|pool| ladder::sample(pool, args.seed, args.pairs as usize))
+        .map(|pool| pool::sample(pool, args.seed, args.pairs as usize))
         .transpose()
         .map_err(|error| miette!("the pool cannot be used: {error}"))?;
     if sample.is_none() {
@@ -177,7 +177,7 @@ pub async fn run(args: Args) -> Result<()> {
             seed: Some(args.seed.into()),
             games: Some(2 * u64::from(args.pairs)),
             pool: sample.as_ref().map(|sample: &Sample| sample.sha256.clone()),
-            terrain: sample.is_none().then(|| "ladder".to_owned()),
+            terrain: sample.is_none().then(|| "random".to_owned()),
         },
     )?;
     if let (Some(pool), Some(sample)) = (pool, &sample) {

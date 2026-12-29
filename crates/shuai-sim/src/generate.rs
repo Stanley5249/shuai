@@ -1,7 +1,7 @@
 //! Generates playable maps and connected terrain for navigation tests.
 
 mod connected;
-mod ladder;
+mod random;
 
 pub use connected::{connected_mountains, spanning_tree_map};
-pub use ladder::random_map;
+pub use random::random_map;

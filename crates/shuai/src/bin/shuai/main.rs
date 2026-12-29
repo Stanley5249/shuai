@@ -32,9 +32,9 @@ const DEFAULT_PORT: u16 = 8080;
 
 /// Play, watch and compare generals.io bots.
 ///
-/// A <BOT> is `policy[key=value,...]:weights`, such as `V4800`, `planned:V4800` or
+/// A <BOT> is `policy[key=value,...]:model`, such as `V4800`, `planned:V4800` or
 /// `rollout[games=64,depth=16]:other/model.safetensors`. A bare name or SHA-256 prefix identifies
-/// archived weights. The policies are raw (the default), planned, rollout
+/// an archived model. The policies are raw (the default), planned, rollout
 /// and served.
 #[derive(Debug, Parser)]
 #[command(version)]
@@ -45,7 +45,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Manage immutable weights.
+    /// Manage the archived models.
     #[command(subcommand)]
     Model(storage::Model),
     /// Inspect and migrate research records.
@@ -72,7 +72,7 @@ enum Command {
         #[arg(requires = "setting")]
         value: Option<String>,
     },
-    /// Print the folder of the accounts, networks, runs and replays.
+    /// Print the folder of the accounts, models, runs and replays.
     Directory,
 }
 
@@ -111,6 +111,9 @@ struct JoinArgs {
     /// The room to stay in. Without it, each match at generals.io gets a new room.
     #[arg(long)]
     room: Option<String>,
+    /// Queue for the public 1v1 ladder of generals.io. Get permission for the bot first.
+    #[arg(long, conflicts_with = "room")]
+    ladder: bool,
     /// Stop after this many matches.
     #[arg(long)]
     matches: Option<std::num::NonZeroU32>,
@@ -164,7 +167,10 @@ async fn online(command: Command) -> Result<()> {
                 Some(bot) => bot,
                 None => default_bot().await?,
             };
-            let entry = Entry::new(args.at, args.room, args.matches, user_id);
+            let mut entry = Entry::new(args.at, args.room, args.matches, user_id);
+            if args.ladder {
+                entry = entry.on_ladder()?;
+            }
             join::run(&[bot], &entry, compute(args.compute).await?, &shutdown).await?;
         }
         Command::Play(args) => {

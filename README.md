@@ -73,7 +73,7 @@ cargo shuai config account "My Bot"
 cargo shuai join rollout:L20000 --at generals --room my-room --device openvino
 ```
 
-Open the room URL from the log with your player account and press Force Start. Without `--room`, each match gets a new room. `--matches <n>` stops after that many. After a match, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
+Open the room URL from the log with your player account and press Force Start. Without `--room`, each match gets a new room. `--ladder` queues for the public 1v1 ladder instead. The [official FAQ](https://dev.generals.io/faq) allows bots only on the bot server, so get permission first. `--matches <n>` stops after that many. After a match, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
 
 Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before it disconnects. A lost connection ends the session. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 

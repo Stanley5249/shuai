@@ -155,7 +155,7 @@ Run `cargo shuai storage paths` to find local data, disposable caches and tempor
 
 | Path | Holds |
 | --- | --- |
-| `shuai.db` | Accounts, settings, [models](models.md), names, sources, parents, checkpoints, runs, attempts and game results |
+| `shuai.db` | Accounts, settings, [models](models.md), names, sources, parents, runs, attempts and game results |
 | `backups/` | Private snapshots of accounts and settings only |
 | `models/` | One read-only inference file per SHA-256 |
 | `training/<id>/` | Resume state, current weights, snapshots and round tables |
@@ -190,7 +190,13 @@ shuai account export | ssh <host> shuai account import
 | match | One played game, from `game_start` to `game_over`. Session and gameplay use this |
 | game | The server's word for a match, kept in its events and in `GameState` |
 | room | A private game lobby, named by its `room_id`. It outlives a match |
-| matchmaking queue | Where a session waits for a match. `QueueMode` says which |
+| matchmaking queue | Where a session waits for a match. `QueueMode` says which: a room or the ladder |
+| ladder | The public 1v1 queue of generals.io, which counts stars. Nothing else has this name |
+| pool | A file of maps from real games, for `--pool`. Generated maps are `random` or `spanning-tree` |
+| model | An archived network, named by its digest or a pinned name |
+| snapshot | A model that a training run saves along the way |
+| checkpoint | What a training run needs to `resume`. It cannot play |
+| rollout | The policy that plays short games before it decides |
 | attack queue | The server's list of submitted moves for a player |
 | turn | The server's tick counter, the `turn` of an update, at every game speed |
 | tick | One step of that counter, used when counting a duration |

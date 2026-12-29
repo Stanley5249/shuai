@@ -60,7 +60,7 @@ pub struct Schedule {
     pub games: Option<u64>,
     /// The SHA-256 of the frozen pool of maps.
     pub pool: Option<String>,
-    /// Terrain generator name when generated maps are used (`ladder` or `spanning-tree`).
+    /// Terrain generator name when generated maps are used (`random` or `spanning-tree`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<String>,
 }

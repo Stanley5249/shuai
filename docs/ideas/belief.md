@@ -30,6 +30,10 @@ Compare the most likely board with several weighted samples. After each reveal r
 
 On 160 tuning positions, search from the true board gained about 15, against 0.5 to 2.2 from [sampled boards](../experiments/2026-12-27-search-budget.md#what-limits-the-search). Part of that gap is information that no player could infer. Following 64 to 512 guesses from tick to tick placed the general and the army no better than fresh samples. Before another match, show on fixed positions that a new sampler places the army better.
 
+## Can a probe draw defenders away?
+
+**Open.** Compare a visible probe with a direct attack and a quiet buildup from the same position. Predict the response only after the opponent could have seen the probe. Check whether a second force can exploit the opening. Test against defenders that ignore the probe as well as those that react. Score the reply prediction and the resulting wins separately. Rewarding surprise alone can teach random moves.
+
 ## Can we predict only the next enemy move?
 
 **Open.** A move distribution filters replies, but two enemies that both pass may have their largest army at opposite ends of the map. Keep location uncertainty. Start with the shared policy on the enemy's sampled view. Compare a separate head trained on enemy orders and a mixture of policies inferred from play so far.
