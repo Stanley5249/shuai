@@ -97,13 +97,14 @@ fn resumed_ppo_matches_an_uninterrupted_run_bit_for_bit() {
     for name in ["continuous", "resumed"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_shuai-train"));
         command
-            .current_dir(dir.path()).env("SHUAI_DATA",dir.path().join("data"))
+            .current_dir(dir.path())
+            .env("SHUAI_DATA", dir.path().join("data"))
             .env("TT_METAL_LOGS_PATH", dir.path().join("logs"))
             .env("SHUAI_SHAPE", "tiny")
             .env("SHUAI_ARCH", "geovit")
             .env(
                 "SHUAI_PPO",
-                "ticks=4,epochs=1,burn_in=2,critic_rounds=1,keep_percent=50,rival=0.2,lesson=0.1,imitate=0.5",
+                "ticks=4,epochs=1,burn_in=2,critic_rounds=1,keep_percent=50",
             )
             .env_remove("SHUAI_SNAPSHOTS")
             .env_remove("SHUAI_RECORD")

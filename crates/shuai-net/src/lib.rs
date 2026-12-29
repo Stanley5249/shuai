@@ -14,9 +14,7 @@ mod foresight;
 mod frame;
 mod network;
 mod observer;
-mod plan;
 mod search;
-mod strategy;
 mod tactics;
 
 pub use answer::{Answer, PASS};
@@ -27,10 +25,7 @@ pub use foresight::{Foresight, HORIZONS, Moves, RESOURCES, resources};
 pub use frame::Frame;
 pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::{ObservationSchema, Observer};
-pub use plan::{Plan, plans};
 pub use search::{SelfPlayCandidate, propose_selfplay_candidates};
-pub use strategy::{Strategy, StrategySnapshot, Style};
-use tactics::is_safe_move;
 pub use tactics::{OpeningPlan, OpeningStep, tactical_move};
 
 /// The default fast-path board side in tiles (24x24 -> 8x8 = 64 tokens).

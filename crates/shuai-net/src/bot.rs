@@ -5,7 +5,7 @@ use shuai_sim::prelude::{Attack, Bot, Terrain, View};
 
 use crate::{
     Answer, CELLS, Evaluator, Frame, INPUTS, Network, OUTPUTS, Observer, OpeningPlan, OpeningStep,
-    strategy, tactical_move,
+    tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by optional opening planning and exact
@@ -19,7 +19,6 @@ pub struct Shuai {
     observer: Option<Observer>,
     opening: Option<OpeningPlan>,
     planned_opening: bool,
-    strategy: strategy::Strategy,
     views: usize,
     /// Draws moves with the policy's logits times this, or plays the favorite without it.
     sharpness: Option<f32>,
@@ -39,15 +38,8 @@ impl std::fmt::Debug for Shuai {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Standard,
     Raw,
     Planned,
-}
-
-impl Mode {
-    fn plans_opening(self) -> bool {
-        matches!(self, Self::Standard | Self::Planned)
-    }
 }
 
 /// What a network thinks of a player's position.
@@ -98,21 +90,18 @@ impl Thoughts {
 }
 
 impl Shuai {
-    /// Starts Shuai for one game (proven optimal opening + exact tactics + legacy strategy).
-    #[must_use]
-    pub fn new(network: Arc<Network>) -> Self {
+    fn new(network: Arc<Network>, mode: Mode) -> Self {
         Self {
             network,
             evaluator: None,
             observer: None,
             opening: None,
             planned_opening: false,
-            strategy: strategy::Strategy::default(),
             views: 1,
             sharpness: None,
             rng: None,
             thoughts: None,
-            mode: Mode::Standard,
+            mode,
         }
     }
 
@@ -140,29 +129,16 @@ impl Shuai {
         self
     }
 
-    /// Plays the hand-written strategy in another style.
-    #[must_use]
-    pub fn with_style(mut self, style: strategy::Style) -> Self {
-        self.strategy = strategy::Strategy::new(style);
-        self
-    }
-
     /// Starts a pure-network instance without the opening planner or tactical overrides.
     #[must_use]
     pub fn raw(network: Arc<Network>) -> Self {
-        Self {
-            mode: Mode::Raw,
-            ..Self::new(network)
-        }
+        Self::new(network, Mode::Raw)
     }
 
     /// Plays the network's most likely move after the planned opening and exact tactical checks.
     #[must_use]
     pub fn planned(network: Arc<Network>) -> Self {
-        Self {
-            mode: Mode::Planned,
-            ..Self::new(network)
-        }
+        Self::new(network, Mode::Planned)
     }
 
     /// Returns what the network thought at the last decision, unless a planned opening or an
@@ -366,8 +342,7 @@ impl Shuai {
     fn choose(&mut self, view: &View) -> Option<Attack> {
         self.thoughts = None;
         self.observe(view);
-        let observer = self.observer.as_ref()?;
-        if self.mode.plans_opening() {
+        if self.mode == Mode::Planned {
             if let Some(attack) = tactical_move(view) {
                 self.opening = None;
                 return Some(attack);
@@ -391,9 +366,7 @@ impl Shuai {
             }
         }
         let (_, thoughts) = self.evaluate(view)?;
-        let attack = if self.mode == Mode::Standard {
-            self.strategy.choose(view, observer, &thoughts)
-        } else if let Some(sharpness) = self.sharpness {
+        let attack = if let Some(sharpness) = self.sharpness {
             let rng = self.rng.get_or_insert_with(|| Rng::with_seed(seed(view)));
             draw(&thoughts.moves, sharpness, rng)
         } else {
@@ -417,7 +390,6 @@ impl Bot for Shuai {
         if played.is_some() {
             self.opening = None;
             self.planned_opening = true;
-            self.strategy.reset();
         }
     }
 }
@@ -482,7 +454,7 @@ mod tests {
     use shuai_sim::prelude::{Game, Grid, Setup, random_map};
 
     #[test]
-    fn planned_play_follows_the_opening_before_the_network() {
+    fn planned_play_opens_without_the_network() {
         let shape = Shape {
             width: 16,
             layers: 1,
@@ -493,13 +465,12 @@ mod tests {
         };
         let network = Arc::new(Network::random(shape, &mut Rng::with_seed(0)));
         let mut game = Game::new(&random_map(&[1, 2], 7)).unwrap();
-        let mut standard = Shuai::new(Arc::clone(&network));
-        let mut planned = Shuai::planned(Arc::clone(&network));
+        let mut planned = Shuai::planned(network);
         let mut moves = 0;
         for _ in 0..40 {
             let view = game.view(0, false);
-            let attack = standard.decide(&view);
-            assert_eq!(planned.decide(&view), attack, "turn {}", view.turn);
+            let attack = planned.decide(&view);
+            assert_eq!(planned.thoughts(), None, "turn {}", view.turn);
             if let Some(attack) = attack {
                 moves += 1;
                 game.push_attack(0, attack, 0);
@@ -531,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn standard_and_raw_play_32x32_and_50x50_maps() {
+    fn planned_and_raw_play_32x32_and_50x50_maps() {
         let shape = Shape {
             width: 32,
             layers: 1,
@@ -559,7 +530,7 @@ mod tests {
             for _ in 0..10 {
                 game.tick();
             }
-            let mut bot = Shuai::new(Arc::clone(&network));
+            let mut bot = Shuai::planned(Arc::clone(&network));
             let mut raw = Shuai::raw(Arc::clone(&network));
             let view0 = game.view(0, false);
             let view1 = game.view(1, false);

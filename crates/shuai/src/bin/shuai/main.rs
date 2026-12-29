@@ -34,7 +34,7 @@ const DEFAULT_PORT: u16 = 8080;
 ///
 /// A <BOT> is `policy[key=value,...]:weights`, such as `V4800`, `planned:V4800` or
 /// `rollout[games=64,depth=16]:other/model.safetensors`. A bare name or SHA-256 prefix identifies
-/// archived weights. The policies are raw (the default), planned, standard, rollout
+/// archived weights. The policies are raw (the default), planned, rollout
 /// and served.
 #[derive(Debug, Parser)]
 #[command(version)]

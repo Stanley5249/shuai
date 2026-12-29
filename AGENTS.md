@@ -23,6 +23,8 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 
 `cargo shuai directory` prints the [data folder](docs/architecture.md#data), which holds the accounts, networks, runs and replays. `uv run scripts/sql.py "FROM runs"` queries every run in it with DuckDB. Never commit weights or replays.
 
+Only `shuai` and `shuai-train start` write to the data folder. Never create a folder or copy a file there by hand. Keep the scripts, logs, tables and binaries of an experiment in the scratch directory and delete them when it ends. [Name a model](docs/models.md#name-a-model) that is worth keeping, and record the conclusion in `docs/experiments`.
+
 The default level is `info`, which shows each phase, why a match ended and what follows. `shuai=debug` adds each attack, `shuai=trace` adds every event, and `sioc=trace` adds packet kinds and lengths, without contents. `cargo run --example attack_probe --` records the JSON of each event and command. Logs carry a `session` span with the account's username, and a `match` span with its number and replay ID, which also covers leaving the match. Log errors where they are handled, not where they are propagated.
 
 `--device` picks where networks run, and `cpu` is the reference. The OpenVINO devices need `pixi run`. `tt` runs inference on Wormhole through `tt-shuai`.

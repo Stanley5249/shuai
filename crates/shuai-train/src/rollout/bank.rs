@@ -92,7 +92,7 @@ pub fn collect(
     limits: Sizes,
 ) -> Result<Vec<Sample>, Box<dyn Error>> {
     let quiet = Settings::parse(&format!(
-        "games=0,takes_advice=false,follows_advice=false,plans=0,phases=1,candidates={},least={},shares_luck={},knows_all={}",
+        "games=0,phases=1,candidates={},least={},shares_luck={},knows_all={}",
         limits.candidates, limits.least, limits.shares_luck, limits.knows_all
     ))?;
     let mut rng = Rng::with_seed(seed ^ 0x5eed);
@@ -123,7 +123,7 @@ pub fn collect(
                     moves[player] = choice.attack;
                     continue;
                 }
-                let choices = side.choices(&view, outputs);
+                let choices = side.choices(outputs);
                 moves[player] = choices[0].attack;
                 if choices.len() < 2 || choices[1].chance < limits.second * choices[0].chance {
                     continue;

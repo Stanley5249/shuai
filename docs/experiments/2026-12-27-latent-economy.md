@@ -106,5 +106,3 @@ The original plan used these rules. The follow-up increased the sample sizes and
 | Three dynamics layers against one, 300 rounds each | Whether to reopen latent search | Imagined values correlate above 0.3 with the critic after 5 real ticks |
 
 V4800 started from imitation, so its 200 games confirm this result and are not a formal report. A formal candidate needs the same recipe from random weights.
-
-Weights, logs, scripts and `NOTES.md` are in the local archive under `experiments/2026-12-27-latent`, and the live games under `evaluation/2026-12-27-latent`. `long.sh` there holds the settings of the long run.

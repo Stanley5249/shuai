@@ -84,9 +84,13 @@ A rolling filename can refer to several models over time. A restart can repeat a
 
 The trainer publishes completed rounds as Parquet. Large weights, optimizer state and replays stay in files. DuckDB joins the measurements with a temporary export, so there is only one persistent catalog. A backup now needs both the database and the files. See [data](architecture.md#data).
 
+## Drop the hand-written strategy
+
+The `standard:` policy let hand-written rules decide with the predictions of the network. The network alone beat it by 187-13 with V4800, and the strategy won 6 of 128 games with a later one. As a training opponent it lost 97% of its games by the end of [the long run](experiments/2026-12-29-strategy.md). It is gone from play, search and training. Use older models as opponents through `league`. Checkpoints that saved the strategy cannot resume.
+
 ## Start close and reward land
 
-Training from random weights starts with the generals close together on full-size maps, moves them apart on a timed schedule and rewards changes in land and army. [Runs without close starts](experiments/2026-12-29-from-scratch.md) finished almost no games. The hand-written strategy, planned openings and human games are not needed to begin, so they stay off by default for new runs.
+Training from random weights starts with the generals close together on full-size maps, moves them apart on a timed schedule and rewards changes in land and army. [Runs without close starts](experiments/2026-12-29-from-scratch.md) finished almost no games. Human games are not needed to begin, so they stay off by default. The planned opening is on by default, and `skip_opening=true` turns it off.
 
 A run that rewards only the result needs `gated_curriculum`, because on a timed schedule both seats learned to pass.
 

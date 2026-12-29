@@ -2,14 +2,11 @@
 
 use fastrand::Rng;
 use serde::Serialize;
-use shuai_net::{
-    Belief, Frame, OpeningPlan, OpeningStep, PASS, Plan, Strategy, Style, Thoughts, plans,
-    tactical_move,
-};
+use shuai_net::{Belief, Frame, OpeningPlan, OpeningStep, PASS, Thoughts, tactical_move};
 use shuai_sim::prelude::*;
 
 use crate::SHARPNESS;
-use crate::branch::{Branch, Guide, World, floats, lead};
+use crate::branch::{Branch, World, floats, lead};
 use crate::odds::{move_chances, softmax_in_place};
 use crate::seat::Seat;
 use crate::settings::Settings;
@@ -18,7 +15,6 @@ use crate::settings::Settings;
 #[derive(Clone)]
 pub struct Choice {
     pub attack: Option<Attack>,
-    pub guide: Guide,
     pub chance: f32,
     /// The win estimates of its games: how many, their sum, and the sum of their squares.
     pub games: f32,
@@ -30,7 +26,6 @@ impl Choice {
     pub(crate) fn new(attack: Option<Attack>, chance: f32) -> Self {
         Self {
             attack,
-            guide: Guide::Policy,
             chance,
             games: 0.0,
             sum: 0.0,
@@ -56,10 +51,7 @@ impl Choice {
 pub struct Side {
     pub seat: Seat,
     pub(crate) settings: Settings,
-    pub(crate) strategy: Strategy,
     pub(crate) opening: Option<OpeningPlan>,
-    /// What is left of the plan that the last move belongs to.
-    pub(crate) plan: Option<Plan>,
     pub(crate) rng: Rng,
     pub report: Report,
     /// Whether to keep the insight of each decision, which takes time.
@@ -98,8 +90,6 @@ pub struct Report {
     pub changed: usize,
     /// Games played forward, over the candidates that stayed to the end.
     pub games: f32,
-    /// Decisions that follow a plan.
-    pub planned: usize,
     /// The sum of the win estimates gained over the first candidate.
     pub gain: f32,
     /// The sum of the standard errors of the first candidate.
@@ -129,14 +119,7 @@ impl Side {
         Self {
             seat,
             settings,
-            strategy: Strategy::new(Style {
-                patience: settings.patience,
-                strike: settings.strike,
-                watch: settings.watch,
-                ..Style::default()
-            }),
             opening,
-            plan: None,
             rng,
             report: Report::default(),
             explains: false,
@@ -161,9 +144,9 @@ impl Side {
     }
 
     /// Returns the moves to compare, best first.
-    pub fn choices<N: Copy + Into<f32>>(&mut self, view: &View, outputs: &[N]) -> Vec<Choice> {
+    pub fn choices<N: Copy + Into<f32>>(&self, outputs: &[N]) -> Vec<Choice> {
         let frame = self.seat.observer.frame().clone();
-        self.choices_multi(view, &[frame], &[outputs])
+        self.choices_multi(&[frame], &[outputs])
     }
 
     /// Returns the moves to compare, best first, averaging probabilities across multiple viewpoints.
@@ -171,8 +154,7 @@ impl Side {
     /// # Panics
     /// Panics if `view_outputs` is empty or an action code exceeds `u16::MAX`.
     pub fn choices_multi<N: Copy + Into<f32>>(
-        &mut self,
-        view: &View,
+        &self,
         frames: &[Frame],
         view_outputs: &[&[N]],
     ) -> Vec<Choice> {
@@ -214,33 +196,6 @@ impl Side {
         let is_decided = self.seat.observer.is_decided();
         choices.truncate(if is_decided { 1 } else { settings.candidates });
         choices.retain(|choice| choice.chance >= most * settings.least);
-        if !settings.takes_advice && settings.plans == 0.0 {
-            return choices;
-        }
-        let observer = &self.seat.observer;
-        let thoughts = Thoughts::read(observer, &floats(view_outputs[0]));
-        if settings.takes_advice {
-            let attack = self.strategy.choose(view, observer, &thoughts);
-            let mut advice = Choice::new(attack, 1.001 * most);
-            if settings.follows_advice {
-                advice.guide = Guide::Strategy(self.strategy.clone());
-            } else {
-                choices.retain(|choice| choice.attack != attack);
-            }
-            choices.insert(0, advice);
-        }
-        if settings.plans > 0.0 {
-            let current = (self.plan.take()).map(|plan| (plan, most));
-            let new = (plans(view, observer, &thoughts).into_iter())
-                .map(|plan| (plan, settings.plans * most));
-            for (mut plan, chance) in current.into_iter().chain(new) {
-                if let Some(attack) = plan.step(observer) {
-                    let mut choice = Choice::new(Some(attack), chance);
-                    choice.guide = Guide::Plan(plan);
-                    choices.push(choice);
-                }
-            }
-        }
         choices
     }
 
@@ -336,7 +291,6 @@ impl Side {
                     game: world.game.clone(),
                     seats: world.seats.clone(),
                     forced: Some((player, choice.attack)),
-                    guide: (player, choice.guide.clone()),
                     luck: seeds.map(Rng::with_seed),
                     growth: (self.settings.growth, lead(&world.game)),
                     value: 0.0,

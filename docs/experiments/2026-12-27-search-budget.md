@@ -104,4 +104,4 @@ The earlier [40-game samples](2026-12-27-latent-economy.md) found 25 wins with a
 cargo run --release -p shuai-train -- trial games "$weights" 8420000 70 6
 ```
 
-The confirmation used first seeds 8420000 to 8420500 in steps of 100. `trial width` used 8400000 to 8400200, and `trial depth` used 8410000 to 8410200. `bank` stores the value of every game at several depths, to try other selectors without the card. Forks and particles were removed after their tests. Check out `0862896` to repeat them. The local archive `2026-12-27-budget` holds the plan, binaries, logs and analysis scripts.
+The confirmation used first seeds 8420000 to 8420500 in steps of 100. `trial width` used 8400000 to 8400200, and `trial depth` used 8410000 to 8410200. `bank` stores the value of every game at several depths, to try other selectors without the card. Forks and particles were removed after their tests. Check out `0862896` to repeat them.

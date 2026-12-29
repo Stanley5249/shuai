@@ -32,7 +32,7 @@ Views within one game are correlated. This sample excludes short games and large
 
 ## Repeat the probe
 
-After [setup](README.md#reproduce-the-december-26-measurements), run this in the same shell. It builds the probe against the measured v2 source and writes the sampled positions and predictions outside Git. The [summary query](2026-12-26-spatial-symmetry/summary.sql) reports each model before the next one reuses the output files.
+These commands ran on [files that were deleted](README.md#what-remains-of-the-old-runs). They build the probe against the measured v2 source and write the sampled positions and predictions outside Git. The [summary query](2026-12-26-spatial-symmetry/summary.sql) reports each model before the next one reuses the output files.
 
 ```sh
 (

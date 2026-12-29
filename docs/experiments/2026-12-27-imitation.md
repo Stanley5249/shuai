@@ -71,5 +71,3 @@ PPO round 1,600 still beat every style that was tried. The closest was `watch=20
 ## Decision
 
 Start PPO from imitation, and train against random styles. Watch land at turns 100, 150 and 200 along with the score, because land at turn 200 fell from 70 to about 50 during PPO. Beating the strategy does not predict the result against Human.exe.
-
-The logs, settings and binaries are in the local archive under `2026-12-27-reward`, `2026-12-27-long`, `2026-12-27-teach` and `2026-12-27-distill`. The live games are under `evaluation/2026-12-27`.

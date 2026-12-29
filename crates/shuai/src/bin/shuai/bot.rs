@@ -8,7 +8,7 @@ use std::sync::Arc;
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use shuai_net::{Evaluator, Network, Shuai, Style};
+use shuai_net::{Evaluator, Network, Shuai};
 use shuai_search::{Client, Local, Rollout, Searcher, Settings, requests};
 use shuai_sim::prelude::{Attack, Bot, View};
 
@@ -28,7 +28,6 @@ pub struct Player {
 enum Source {
     Network {
         model: Model,
-        style: Style,
         views: usize,
         sharpness: Option<f32>,
     },
@@ -127,10 +126,9 @@ impl Player {
                             model,
                         }
                     } else {
-                        let (style, views, sharpness) = spec.style()?;
+                        let (views, sharpness) = spec.play()?;
                         Source::Network {
                             model,
-                            style,
                             views,
                             sharpness,
                         }
@@ -150,19 +148,16 @@ impl Player {
         Ok(match &self.source {
             Source::Network {
                 model,
-                style,
                 views,
                 sharpness,
             } => {
                 let build = match self.spec.policy {
                     Policy::Raw => Shuai::raw,
-                    Policy::Planned => Shuai::planned,
-                    _ => Shuai::new,
+                    _ => Shuai::planned,
                 };
                 Box::new(Reporting {
                     bot: build(Arc::clone(&model.network))
                         .with_evaluator(Arc::clone(&model.evaluators[0]))
-                        .with_style(*style)
                         .with_views(*views)
                         .with_sharpness(*sharpness),
                     report,

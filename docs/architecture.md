@@ -98,7 +98,7 @@ The proof does not cover three things. Verus and its standard library have to be
 
 ## Bots
 
-The [standard policy](../crates/shuai-net/src/bot.rs) checks for an immediate kill or defense before following its opening plan. A tactical move cancels the current plan. Once the opening ends, the strategy uses the network predictions. If it offers no move, Shuai prefers the highest-ranked safe move and falls back to the top prediction. The [hybrid policy](evaluation.md#select-on-development-games) keeps the tactical checks and opening, then uses beam search. Raw and search policies skip both checks and opening. The command line offers the standard, planned, raw and rollout policies. The others remain for the search experiments.
+The raw [policy](../crates/shuai-net/src/bot.rs) plays the most likely move of the network. The planned policy first checks for an immediate kill or defense, then follows its opening plan. A tactical move cancels the plan. Once the opening ends, the network decides. The rollout policy keeps the checks and the opening, then compares a few likely moves in short simulated games.
 
 A `Bot` chooses at most one attack from each `View`. The arena calls it directly. Socket.IO clients can miss turns while waiting for updates, and `Bot::watch` observes a skipped turn. In a [duel](evaluation.md#test-a-frozen-candidate), both players run in separate processes.
 
@@ -120,7 +120,7 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Observer` remembers a player's game: the last known terrain and armies, and how the scores changed. It only reads that player's own views, so it cannot see through the fog. `Frame` turns the map and places it on a board of 24x24 tiles. Shuai makes no move if either dimension exceeds 24 or the game has more than two players. Each token holds 3x3 tiles and the numbers that describe the whole game.
 
-`Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The standard policy can use the predicted general location. It never receives the hidden location as input.
+`Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The rollout policy samples hidden positions from these predictions. No policy receives the true location.
 
 The forward pass runs on the CPU, or on TT chips through `Evaluator`. One thread owns each chip and batches the positions of all games. Both implementations receive the same observations. See [training](evaluation.md#train) for the Tenstorrent path.
 
@@ -159,8 +159,18 @@ Run `cargo shuai storage paths` to find local data, disposable caches and tempor
 | `backups/` | Private snapshots of accounts and settings only |
 | `models/` | One read-only inference file per SHA-256 |
 | `training/<id>/` | Resume state, current weights, snapshots and round tables |
+| `pools/` | Map pools and human replays for training and evaluation |
 | `runs/<run>/` | Arena measurements, replays and map samples for auditing |
 | `replays/` | Games listed on the page |
+
+Runs from before 2026-12-30 keep only merged tables of rounds, updates, gradients, games, players and metrics. Their states, moves and sampled decisions are gone, so read these tables with `read_parquet` instead of `recording.sql`. `training/2026-12-26` holds early runs that had no ID.
+
+| Pool | Holds |
+| --- | --- |
+| `pools/dev_maps.json`, `pools/train_maps.json` | Replay maps for development games and for `SHUAI_TRAIN_MAPS` |
+| `pools/ladder/` | Ladder maps for formal duels, with their replays. Never train on them |
+| `pools/training/` | The replays for training and their index |
+| `pools/humans-train/`, `pools/humans-held/` | Human games for `SHUAI_HUMANS`, and those held back |
 
 [The analysis views](../scripts/catalog.sql) use a temporary, account-free export. Run `uv run scripts/sql.py "FROM scores"` to query them. See [the storage decision](decisions.md#share-one-database-for-identities-and-history).
 

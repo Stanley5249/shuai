@@ -34,7 +34,7 @@ The AVX2 arena changes in `9a3534d` and `10faa20` kept game outcomes and tick co
 | Standard                          |    20 | 9,322 |  21.22 s |  7.76 s |
 | Search with 64 simulations vs raw |     4 | 2,079 | 346.15 s | 78.34 s |
 
-The Rust audit, which was removed after revision `1f3af9a`, matched final armies and land in all 13,835 v24-base games. The earlier Python analysis computed different metrics, so its timing cannot establish an equal-work speedup. To repeat the audit after [setup](README.md#reproduce-the-december-26-measurements), run the following command.
+The Rust audit, which was removed after revision `1f3af9a`, matched final armies and land in all 13,835 v24-base games. The earlier Python analysis computed different metrics, so its timing cannot establish an equal-work speedup. This command ran the audit on [files that were deleted](README.md#what-remains-of-the-old-runs).
 
 ```sh
 (cd "$out" && cargo run --locked --release -p shuai-train --example replay_audit -- "$runs/v24-base/rec" --tier all --threads 8)

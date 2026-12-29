@@ -24,5 +24,3 @@ One batch of 512 games for 16 turns takes about 110 ms when the CPU is free. One
 ## Decision
 
 Keep the search as an option. Test it again with a stronger policy, and check it live early, because the arena score against the strategy did not predict the live result.
-
-The logs are in the local archive under `2026-12-27-rollout` and `evaluation/2026-12-27`.

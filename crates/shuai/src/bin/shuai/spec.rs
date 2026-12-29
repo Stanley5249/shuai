@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
-use shuai_net::Style;
 use shuai_search::Settings;
 
 use crate::device::Device;
@@ -13,8 +12,6 @@ use crate::device::Device;
 /// How a bot decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
-    /// The planned opening, exact tactics and the hand-written strategy with the network.
-    Standard,
     /// The network's favorite move after the planned opening and exact tactics.
     Planned,
     /// The network's favorite move.
@@ -26,17 +23,10 @@ pub enum Policy {
 }
 
 impl Policy {
-    const ALL: [Self; 5] = [
-        Self::Standard,
-        Self::Planned,
-        Self::Raw,
-        Self::Rollout,
-        Self::Served,
-    ];
+    const ALL: [Self; 4] = [Self::Planned, Self::Raw, Self::Rollout, Self::Served];
 
     fn name(self) -> &'static str {
         match self {
-            Self::Standard => "standard",
             Self::Planned => "planned",
             Self::Raw => "raw",
             Self::Rollout => "rollout",
@@ -177,17 +167,15 @@ impl Spec {
                 }
                 Ok(())
             }
-            Policy::Raw | Policy::Planned | Policy::Standard => {
-                self.style()?;
+            Policy::Raw | Policy::Planned => {
+                self.play()?;
                 Ok(())
             }
         }
     }
 
-    /// Returns the style of the strategy, how many views of the board to average, and how
-    /// sharply to draw moves, if at all.
-    pub fn style(&self) -> Result<(Style, usize, Option<f32>)> {
-        let mut style = Style::default();
+    /// Returns how many views of the board to average, and how sharply to draw moves, if at all.
+    pub fn play(&self) -> Result<(usize, Option<f32>)> {
         let mut views = 1;
         let mut sharpness = None;
         for option in self.options.split(',').filter(|option| !option.is_empty()) {
@@ -203,44 +191,7 @@ impl Spec {
                 }
                 Ok(number)
             };
-            let require_standard = || -> Result<()> {
-                if self.policy != Policy::Standard {
-                    return Err(miette!(
-                        "`{key}` only applies to the `standard` policy, not `{}`",
-                        self.policy.name()
-                    ));
-                }
-                Ok(())
-            };
             match key {
-                "patience" => {
-                    require_standard()?;
-                    style.patience = number()?;
-                }
-                "caution" => {
-                    require_standard()?;
-                    style.caution = number()?;
-                }
-                "growth" => {
-                    require_standard()?;
-                    style.growth = number()?;
-                }
-                "reach" => {
-                    require_standard()?;
-                    style.reach = number()?;
-                }
-                "cities" => {
-                    require_standard()?;
-                    style.cities = number()?;
-                }
-                "strike" => {
-                    require_standard()?;
-                    style.strike = number()?;
-                }
-                "watch" => {
-                    require_standard()?;
-                    style.watch = number()?;
-                }
                 "views" => {
                     let number: usize = value
                         .parse()
@@ -252,20 +203,16 @@ impl Spec {
                     views = number;
                 }
                 "sharpness" => {
-                    if self.policy == Policy::Standard {
-                        return Err(miette!("the `standard` policy does not draw its moves"));
-                    }
                     sharpness = Some(number()?);
                 }
                 _ => {
                     return Err(miette!(
-                        "`{key}` is not an option of this policy, which takes patience, caution, \
-                         growth, reach, cities, strike, watch, views and sharpness"
+                        "`{key}` is not an option of this policy, which takes views and sharpness"
                     ));
                 }
             }
         }
-        Ok((style, views, sharpness))
+        Ok((views, sharpness))
     }
 }
 
@@ -298,11 +245,11 @@ mod tests {
                 "",
             ),
             (
-                "standard:v1.safetensors",
-                Policy::Standard,
+                "planned:v1.safetensors",
+                Policy::Planned,
                 "",
                 "v1.safetensors",
-                "v1 standard",
+                "v1 planned",
             ),
             (
                 "rollout[games=64,depth=16]:v1",
@@ -330,23 +277,21 @@ mod tests {
             "raw:",
             "raw[watch=1",
             "hybrid[sims=1]:v1",
+            "standard:v1",
             "search:v1",
             "planed:v1",
         ] {
             text.parse::<Spec>().unwrap_err();
         }
-        let unknown: Spec = "standard[sims=1]:v1".parse().unwrap();
-        unknown.style().unwrap_err();
+        let unknown: Spec = "planned[sims=1]:v1".parse().unwrap();
+        unknown.play().unwrap_err();
         let unknown: Spec = "rollout[watching=1]:v1".parse().unwrap();
         unknown.search(true).unwrap_err();
-        // Reject out-of-range views, negative/NaN floats, and strategy options on raw/planned.
         for bad in [
             "raw[views=0]:v1",
             "raw[patience=1]:v1",
-            "standard[sharpness=4]:v1",
-            "planned[caution=1]:v1",
-            "standard[patience=-1]:v1",
-            "standard[growth=NaN]:v1",
+            "raw[sharpness=-1]:v1",
+            "raw[sharpness=NaN]:v1",
         ] {
             bad.parse::<Spec>().unwrap().validate_options().unwrap_err();
         }
@@ -356,11 +301,6 @@ mod tests {
             .validate_options()
             .unwrap();
         "raw[views=4]:v1"
-            .parse::<Spec>()
-            .unwrap()
-            .validate_options()
-            .unwrap();
-        "standard[patience=1.2,views=4]:v1"
             .parse::<Spec>()
             .unwrap()
             .validate_options()

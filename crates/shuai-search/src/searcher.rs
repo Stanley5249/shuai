@@ -8,7 +8,7 @@ use shuai_sim::prelude::*;
 
 use crate::SHARPNESS;
 use crate::backend::Backend;
-use crate::branch::{Branch, Guide};
+use crate::branch::Branch;
 use crate::seat::Seat;
 use crate::side::{Choice, Turn};
 
@@ -88,7 +88,7 @@ impl<B: Backend> Searcher<B> {
             .collect();
         let choices = self.backend.team().map(
             asked.into_iter().zip(root_frames.iter().zip(&answers)),
-            |(turn, (frames, view_outs))| turn.side.choices_multi(&turn.view, frames, view_outs),
+            |(turn, (frames, view_outs))| turn.side.choices_multi(frames, view_outs),
         );
         for ((index, choices), place) in open.iter().zip(choices).zip(0..) {
             if turns[*index].side.settings.games == 0 || choices.len() < 2 {
@@ -182,11 +182,6 @@ impl<B: Backend> Searcher<B> {
             side.report.error += first.error();
             side.report.early_stops += usize::from(stopped_early);
             side.report.deadline_misses += usize::from(missed_deadline);
-            side.plan = match &best.guide {
-                Guide::Plan(plan) => Some(plan.clone()),
-                _ => None,
-            };
-            side.report.planned += usize::from(side.plan.is_some());
             moves[index] = Some(best);
         }
         Ok(moves

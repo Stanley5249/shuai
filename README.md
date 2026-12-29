@@ -30,12 +30,11 @@ This starts a server on your computer, connects the bot and opens the page in yo
 
 Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Run `cargo shuai model import V4800.safetensors`, then `cargo shuai model pin V4800 <digest>` using the digest in the printed filename. See [model storage](docs/models.md). After `cargo shuai config bot V4800`, `just prod` builds the page and plays against it.
 
-| Bot              | How it plays                                                   |
-| ---------------- | -------------------------------------------------------------- |
-| `V4800`          | The most likely move of the network. The same as `raw:V4800`   |
-| `planned:V4800`  | The network with a planned opening and tactical checks         |
-| `standard:V4800` | Adds a hand-written strategy, which only helps weaker networks |
-| `rollout:V4800`  | Plays likely moves forward before it decides. The strongest    |
+| Bot             | How it plays                                                 |
+| --------------- | ------------------------------------------------------------ |
+| `V4800`         | The most likely move of the network. The same as `raw:V4800` |
+| `planned:V4800` | The network with a planned opening and tactical checks       |
+| `rollout:V4800` | Plays likely moves forward before it decides. The strongest  |
 
 The page also lists saved replays and opens `.gior` files and replay IDs from generals.io. Replays of games that a bot played from this computer also show its thoughts, move by move.
 

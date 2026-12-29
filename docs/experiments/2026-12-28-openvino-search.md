@@ -39,6 +39,8 @@ The card fills its batch, so it played about 512 games per search. OpenVINO play
 
 Probably. With the live limits, the search beat `planned:V4800` by 13 to 7 on 10 generated maps, each played from both seats. The 95% Wilson interval of the score is 43% to 82%, so 20 games alone cannot exclude an even match. The score is close to the [134 to 66](2026-12-27-search-controls.md) of the card against the policy without search. The slowest 1% of decisions took more than 251 ms.
 
+The stronger `L20000` runs the same way. On 2026-12-30 `rollout:L20000` beat `planned:L20000` by 15 to 5 on another 10 generated maps, with a paired bootstrap interval of 60% to 90%. Its 2,260 searches took 240 ms at p50, 271 ms at p99 and at most 326 ms. The run ID is `99aca4dc40f509fc`. It also won both games of a duel over Socket.IO against `planned:V4800`.
+
 No setting of the search changed. A temperature of 0.02 looked better on fixed positions but still needs a match.
 
 ## What about a laptop?

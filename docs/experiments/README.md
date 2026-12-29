@@ -31,22 +31,12 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 
 See [V4800 follow-up controls](2026-12-27-search-controls.md) for the 200-game live check, exact rollouts, economy-only training and deeper dynamics.
 
-## Reproduce the December 26 measurements
+## What remains of the old runs
 
-The date identifies the review of several runs. The v2 experiments used a separate build from the ladder runner. The commands below extract v2 into a temporary directory so they work without switching branches. Run them from the repository root in Bash. Set `runs` to the local archive or a verified copy.
-
-```sh
-export runs="${XDG_DATA_HOME:-$HOME/.local/share}/shuai/experiments/2026-12-26"
-export docs="$PWD/docs/experiments"
-export out="$(mktemp -d)"
-(cd "$runs" && sha256sum -c --quiet "$docs/2026-12-26-self-play/SHA256SUMS")
-tar -xzf "$runs/0826689.tar.gz" -C "$out"
-```
-
-The [checksums](2026-12-26-self-play/SHA256SUMS) identify the source archive, run metadata and selected weights. The archive's own `SHA256SUMS` also covers individual Parquet files. The source comes from `git archive 0826689`. Git alone cannot recover the training data. Keep the original run directory with its `rec/run.json`, published rounds, snapshots and optimizer state. A snapshot supports inference. Resuming requires the matching state and [original budget](../evaluation.md#continuing-training).
+The working files of the experiments before 2026-12-30 were deleted. Their models, game results and training curves are in the [data folder](../architecture.md#data). The other commands and queries in these records show how a result was measured. Some need files that no longer exist.
 
 ## Record a decision
 
-Use `YYYY-MM-DD-topic.md` for a result that changes a choice or rules out a tempting approach. Give the question, comparison, result and decision. Link the query, command or small output beside the claim. Use a matching directory only when needed. Keep weights, replays and raw traces outside Git.
+Use `YYYY-MM-DD-topic.md` for a result that changes a choice or rules out a tempting approach. Give the question, comparison, result and decision. Link the query, command or small output beside the claim. Use a matching directory only when needed. Name each model by its [pinned name](../models.md#name-a-model) or digest and each match by its run ID, so that nobody needs your working files.
 
 Add a question to this index. Update the [related idea](../ideas/README.md#how-to-maintain-the-index) with the conclusion, its limits and a link here. Include failed approaches when the result changes what to try next. When new evidence changes an answer, link the records and preserve the original conditions and measurements. A missing artifact limits what others can verify. Label such results as reported.

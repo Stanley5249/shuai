@@ -11,8 +11,6 @@ const MAX_KILL_STEPS: usize = 14;
 /// With 8, the check forced about 13 moves per game that the network would not have played, and the
 /// same network won 33% against itself without it. Against an army next to home it costs nothing.
 const MAX_DEFEND_STEPS: usize = 1;
-/// Maximum distance from our general at which the strategy keeps its army home against a threat.
-const MAX_GUARD_STEPS: usize = 8;
 
 /// Outcome of advancing a planned opening by one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,47 +93,6 @@ pub fn tactical_move(view: &View) -> Option<Attack> {
         return None;
     }
     kill_general(view).or_else(|| defend_general(view))
-}
-
-/// Returns `false` if `attack` pulls armies off our general while a visible enemy within
-/// [`MAX_GUARD_STEPS`] could then kill it.
-#[must_use]
-pub fn is_safe_move(view: &View, attack: Option<Attack>) -> bool {
-    let Some(attack) = attack else {
-        return true;
-    };
-    let Some(home) = view.generals.get(view.player).copied().flatten() else {
-        return true;
-    };
-    if attack.start != home || view.generals.len() != 2 {
-        return true;
-    }
-    let Ok(enemy_id) = u8::try_from(1 - view.player) else {
-        return true;
-    };
-    let enemy = Terrain::Player(enemy_id);
-    // Do not veto a direct counter-capture of the threatening tile itself.
-    if view.terrain[attack.end] == enemy && view.armies[attack.end] >= 2 {
-        return true;
-    }
-    let remaining = if attack.half {
-        view.armies[home] - view.armies[home] / 2
-    } else {
-        1
-    };
-    let map = home_map(view, home, enemy, MAX_GUARD_STEPS);
-    for tile in 0..view.grid.size() {
-        if view.terrain[tile] != enemy || map.dist[tile] > MAX_GUARD_STEPS || view.armies[tile] < 2
-        {
-            continue;
-        }
-        let d = map.dist[tile];
-        let home_defense = remaining + general_growth(view.turn, d);
-        if (view.armies[tile] - 1) - map.path_cost[tile] > home_defense {
-            return false;
-        }
-    }
-    true
 }
 
 fn enemy_visible(view: &View) -> bool {

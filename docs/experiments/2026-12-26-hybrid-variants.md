@@ -23,4 +23,4 @@ Both rewrites change the panel win rate by -9.2 points. Resampling whole maps gi
 
 S3a changed several things at once: splitting the work on large boards, skipping the network when `static=1.0`, dropping losing attacks on neutral cities and gathering an army before a general kill. This comparison cannot say which one cost games. Test each alone before using it again.
 
-The CSVs, logs and binary hashes are in the local archive under `2026-12-26-search-eval`. `wip-neon-s3a/s3a.patch` holds the S3a source on top of `bb835cd`. No saved source is confirmed to match S2, so only its binary hash identifies it. The build at `b4c29cd` with one view repeats all 20 S1 results and game lengths against v24-base.
+S3a was a patch on top of `bb835cd`. No saved source is confirmed to match S2, so only its binary hash identifies it. The build at `b4c29cd` with one view repeats all 20 S1 results and game lengths against v24-base.

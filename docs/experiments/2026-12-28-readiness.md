@@ -42,17 +42,4 @@ On the unmodified board at tick 137, enumerate all 11 by 31 simultaneous orders,
 
 ## Reproduce
 
-The local archive `2026-12-28-readiness` under the Shuai experiments directory holds the Rust probes and the first differences. The training index SHA-256 is `7c80c9954156ab1c8e5a4789ec03b737f4509ccfdec4a6604115c17dd3b083bb`. Run from the repository root with the original replay outside Git.
-
-```sh
-data="$HOME/.local/share/shuai"
-manifest="$data/experiments/2026-12-28-readiness/Cargo.toml"
-cargo run --manifest-path "$manifest" --bin seat -- "$replay"
-cargo run --release --manifest-path "$manifest" --bin ties -- "$data/training/gior" crates/shuai-sim/tests/fixtures
-cargo run --manifest-path "$manifest" --bin first -- "$data/training/gior/3mfaJdMwx.gior"
-cd "$data/experiments/2026-12-28-rules"
-events=$(mktemp)
-cargo run --release -- "$data/training/gior" > "$events"
-uv run build.py "$events"
-rm "$events"
-```
+The probes were deleted. The training index `pools/training/index.json` has SHA-256 `7c80c9954156ab1c8e5a4789ec03b737f4509ccfdec4a6604115c17dd3b083bb`.

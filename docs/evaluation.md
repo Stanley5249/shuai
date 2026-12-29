@@ -8,7 +8,7 @@ Find the [research question](ideas/README.md) and check [past experiments](exper
 
 Run the cheapest test that could change the decision. Replay a position, transform an input or compare search budgets with fixed weights. If the question requires learning, start with a short matched run. Before a long run, explain what remains unknown and how the result will determine the next change.
 
-Save the revision, local changes, settings, seeds, checkpoint hashes and outputs outside the checkout in persistent storage. Keep training and external evaluation data separate. [Record the evidence](experiments/README.md#record-a-decision) when it changes a decision.
+[Start training](#train) with `start self-play` or `start ppo`, and play with `cargo shuai arena` or `cargo shuai duel`. They store the revision, settings, seeds, model hashes and results in the [data folder](architecture.md#data). Keep everything else of an experiment in a temporary folder and delete it when the experiment ends. Keep training and external evaluation data separate. [Record the evidence](experiments/README.md#record-a-decision) when it changes a decision.
 
 The [latent economy experiment](experiments/2026-12-27-latent-economy.md) left four rules:
 
@@ -84,7 +84,7 @@ A network with dynamics also predicts the position after both players move. `SHU
 
 ```sh
 export SHUAI_DYNAMICS=1 SHUAI_LEAGUE="$guests"
-export SHUAI_PPO="sharpness=4,small_maps=0,shaping=0,keep_percent=25,rate=1e-4,critic_rounds=5,rival=0.2,league=0.5,economy=1,dreams=256,dream_critic=20,dream_latent=4"
+export SHUAI_PPO="sharpness=4,small_maps=0,shaping=0,keep_percent=25,rate=1e-4,critic_rounds=5,league=0.5,economy=1,dreams=256,dream_critic=20,dream_latent=4"
 cargo run --release -p shuai-train -- ppo 51 "$out/model.safetensors" 10000 "$first"
 ```
 
@@ -241,16 +241,14 @@ cargo shuai arena "planned:$p" "$p" --games 20 --all-replays
 
 The arena starts at seed 0 and swaps seats after each game. Use an even count. `--pool <maps.json>` plays on replay maps and refuses a pool that is too small. The arena reports whole map pairs, a sign test and a paired bootstrap interval. Name several opponents to play against each of them. The results go to a new folder in `runs`, in the [data folder](architecture.md#data). `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
 
-For a change to the standard fighter, freeze the previous fighter and aim for 55% wins in 1,000 games with swapped seats. Stop after five ideas without improvement. This target measures development progress only.
+For a change to `planned:`, freeze the previous version and aim for 55% wins in 1,000 games with swapped seats. Stop after five ideas without improvement. This target measures development progress only.
 
 If all games hit the turn limit, report the lack of decisive results. Check whether training ever sees a terminal reward before scaling up. If a change helps only against one opponent, keep the baseline and test the hypothesis on other development opponents. A policy can adapt to moves observed in the current game. Stop if the change depends on the opponent name, a known replay or a test seed.
 
-- An unprefixed path, or `raw:`, picks the highest policy probability. It is the default because the other policies hold back a strong network. On 2026-12-27, V4800 alone beat itself with `standard:` by 187-13 and with `planned:` by 111-89, on 100 map pairs each.
+- An unprefixed path, or `raw:`, picks the highest policy probability. It is the default because the other policies hold back a strong network. On 2026-12-27, V4800 alone beat itself with `planned:` by 111-89 on 100 map pairs.
 - `raw[sharpness=4]:` draws moves from the policy, with its logits times four. Use the `sharpness` of the training run for a network that has trained for less than a few hours, because its favorite move can loop until the turn limit.
 - `planned:` adds the opening planner and tactical checks to `raw:`. Before 2026-12-29 its home defense [overrode the network too often](experiments/2026-12-29-strategy.md#which-hand-written-rules-cost-games). Compare `planned:` scores only within one version of the check.
 - `planned[views=24]:<weights>` averages the policy over turned and shifted views of the map.
-- `standard:` uses the planned opening, tactical checks and strategy. Earlier work used Human.exe to develop that strategy. Treat those matches as regressions even with fresh weights.
-- `standard[growth=1.6,watch=14]:<weights>` plays the strategy in another `Style`.
 - `rollout[games=64,depth=16]:<weights>` searches with these settings on `--device`. On `tt` it starts `shuai-train serve` and asks it for each move, and no other bot can share the card. `served:<address>` asks one that already runs.
 - `cargo run --release -p shuai-train -- rollout <weights> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <weights> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms.
 - `cargo run --release -p shuai-train -- trial <width | depth | games> <weights> <seed> <games> <positions>` judges fixed searches on the same positions, without matches. Use it to [reject a search idea](experiments/2026-12-27-search-budget.md#how-did-we-judge-a-move) before a match.

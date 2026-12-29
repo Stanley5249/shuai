@@ -86,6 +86,6 @@ The code that kept worlds is gone from the current version, and revision `cb0680
 - The land reward is hand-made knowledge. It cancels over a finished game, but not at a turn limit.
 - The runs used a tiny network. A larger one may need another schedule.
 
-## Reproduce
+## How we measured it
 
-The archive `2026-12-29-bounty` holds the scripts, settings, snapshots, recordings and evaluation logs. `run_p11_*.sh` start the runs, `eval_sampled.sh` plays the matches and `run_device.sh` compares the searches. Query the recordings with [audit.sql](2026-12-29-from-scratch/audit.sql).
+[audit.sql](2026-12-29-from-scratch/audit.sql) computed the tables from the recordings.

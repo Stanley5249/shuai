@@ -26,5 +26,5 @@ Use the example with base revision `a7e6b50` and V4800 (SHA-256 `a9902ab05e1ffba
 ```sh
 dir=$(mktemp -d)
 curl -fsSL https://generalsio-replays-na.s3.amazonaws.com/JowFbdvuM.gior -o "$dir/JowFbdvuM.gior"
-cargo run --example general_swap -- "$HOME/.local/share/shuai/networks/V4800.safetensors" "$dir/JowFbdvuM.gior"
+cargo run --example general_swap -- "$(cargo shuai model path V4800)" "$dir/JowFbdvuM.gior"
 ```

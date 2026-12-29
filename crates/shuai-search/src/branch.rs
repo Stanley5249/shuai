@@ -1,7 +1,7 @@
 //! A short game that continues from a decision.
 
 use fastrand::Rng;
-use shuai_net::{Answer, Plan, Strategy, Thoughts, tactical_move};
+use shuai_net::Answer;
 use shuai_sim::prelude::*;
 
 use crate::BOARD_OUTPUTS;
@@ -44,15 +44,6 @@ pub fn tick_with_moves(game: &mut Game, chosen: [Option<Attack>; 2]) -> [Option<
     executed
 }
 
-/// How a side goes on after the first move of a short game.
-#[derive(Debug, Clone)]
-pub enum Guide {
-    Policy,
-    Strategy(Strategy),
-    /// The policy goes on once the plan is over.
-    Plan(Plan),
-}
-
 /// Returns how far player 0 leads in land, army and cities, as in the reward of PPO.
 #[must_use]
 pub fn lead(game: &Game) -> f32 {
@@ -74,8 +65,6 @@ pub struct Branch {
     pub seats: [Seat; 2],
     /// The side that searches, and the move it tries first.
     pub forced: Option<(usize, Option<Attack>)>,
-    /// How the side that searches goes on.
-    pub guide: (usize, Guide),
     /// Each player has separate luck, so that games with the same seed differ by their moves only.
     pub luck: [Rng; 2],
     /// The weight of growth, and the lead of player 0 at the start.
@@ -101,24 +90,6 @@ impl Branch {
             }
             _ => {
                 let seat = &self.seats[player];
-                if self.guide.0 == player {
-                    match &mut self.guide.1 {
-                        Guide::Policy => {}
-                        Guide::Strategy(strategy) => {
-                            let view = self.game.view(player, false);
-                            let numbers = floats(board(outputs, player));
-                            let thoughts = Thoughts::read(&seat.observer, &numbers);
-                            return tactical_move(&view)
-                                .or_else(|| strategy.choose(&view, &seat.observer, &thoughts));
-                        }
-                        Guide::Plan(plan) => {
-                            if let Some(attack) = plan.step(&seat.observer) {
-                                return Some(attack);
-                            }
-                            self.guide.1 = Guide::Policy;
-                        }
-                    }
-                }
                 let actions = seat.actions();
                 let chances = move_chances(board(outputs, player), &actions, sharpness);
                 let mut rest = self.luck[player].f32();

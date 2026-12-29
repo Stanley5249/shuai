@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
     Answer, HORIZONS, Moves, Network, ObservationSchema, OpeningPlan, OpeningStep, PASS, RESOURCES,
-    Strategy, StrategySnapshot, Style, Thoughts, resources, tactical_move,
+    resources,
 };
 use shuai_sim::prelude::*;
 
@@ -96,20 +96,10 @@ struct Settings {
     /// Rounds in which only the critic learns, because a random critic misleads the policy.
     /// The policy stays close to the one that played.
     critic_rounds: usize,
-    /// The share of games against the hand-written strategy, which plays unlike the policy.
-    /// PPO cannot learn from its moves.
-    #[serde(default)]
-    rival: f32,
-    /// The share of games that the strategy plays against itself.
-    #[serde(default)]
-    lesson: f32,
-    /// How strongly the policy imitates the moves of the strategy, or 0 to leave them out.
+    /// How strongly the policy imitates the moves of repeated games of people, or 0 to leave
+    /// them out.
     #[serde(default)]
     imitate: f32,
-    /// The share of the strategy's moves to imitate. Below `keep_percent=100` they come before
-    /// the policy's own moves.
-    #[serde(default = "a_quarter")]
-    imitated: f32,
     /// The share of games that repeat a game of people from `SHUAI_HUMANS`.
     #[serde(default)]
     humans: f32,
@@ -168,10 +158,6 @@ struct Settings {
     last_round: usize,
 }
 
-const fn a_quarter() -> f32 {
-    0.25
-}
-
 const fn all_decisions() -> usize {
     100
 }
@@ -196,10 +182,7 @@ impl Default for Settings {
             small_maps: 1.0,
             burn_in: 600,
             critic_rounds: 10,
-            rival: 0.0,
-            lesson: 0.0,
             imitate: 0.0,
-            imitated: a_quarter(),
             humans: 0.0,
             league: 0.0,
             economy: 0.0,
@@ -280,9 +263,6 @@ impl Settings {
         }
         if self.gated_curriculum && !self.distance_curriculum {
             return Err("gated_curriculum needs distance_curriculum".into());
-        }
-        if self.lesson < 0.0 || self.rival < 0.0 || self.lesson + self.rival > 1.0 {
-            return Err("lesson and rival must be non-negative with lesson + rival <= 1".into());
         }
         if !(0.0..=1.0).contains(&self.humans) || !(0.0..=1.0).contains(&self.league) {
             return Err("humans and league must be in [0, 1]".into());
@@ -633,10 +613,8 @@ struct Table {
     moves: [Vec<Option<Attack>>; 2],
     rng: Rng,
     potential: f32,
-    /// Land of the policy's seats at the turns of [`GROWTH`], and how many seats that sums.
+    /// Land of both seats at the turns of [`GROWTH`], and how many seats that sums.
     growth: [[f32; 2]; GROWTH.len()],
-    /// The seats that the hand-written strategy plays in this game.
-    strategies: [Option<Strategy>; 2],
     /// Whether the rival answers for the last seat at this table, and whether it plays this game.
     has_rival: bool,
     meets_rival: bool,
@@ -648,7 +626,6 @@ impl Table {
         let meets_rival = has_rival && now.script.is_none() && rng.f32() < settings.league;
         Self {
             origin,
-            strategies: now.strategies(settings, meets_rival, &mut rng),
             has_rival,
             meets_rival,
             potential: now.potential(),
@@ -674,47 +651,6 @@ impl Table {
         self.growth = Default::default();
         self.meets_rival =
             self.has_rival && self.now.script.is_none() && self.rng.f32() < settings.league;
-        self.strategies = (self.now).strategies(settings, self.meets_rival, &mut self.rng);
-    }
-}
-
-impl Start {
-    fn strategies(
-        &self,
-        settings: Settings,
-        meets_rival: bool,
-        rng: &mut Rng,
-    ) -> [Option<Strategy>; 2] {
-        if self.script.is_some() || meets_rival {
-            [None, None]
-        } else {
-            pick_strategies(settings, rng)
-        }
-    }
-}
-
-fn pick_strategies(settings: Settings, rng: &mut Rng) -> [Option<Strategy>; 2] {
-    let roll = rng.f32();
-    let rival = rng.usize(0..2);
-    [0, 1].map(|player| {
-        let is_played =
-            roll < settings.lesson || player == rival && roll < settings.lesson + settings.rival;
-        is_played.then(|| Strategy::new(pick_style(rng)))
-    })
-}
-
-/// Draws how a rival plays, so that beating one style is not enough.
-fn pick_style(rng: &mut Rng) -> Style {
-    let mut between = |least: f32, most: f32| least + rng.f32() * (most - least);
-    Style {
-        patience: between(0.6, 2.0),
-        caution: between(0.5, 2.5),
-        growth: between(0.7, 2.2),
-        reach: between(0.7, 2.0),
-        cities: between(0.0, 2.0),
-        // A part of the rivals never does these.
-        watch: between(-8.0, 24.0).max(0.0),
-        strike: between(-15.0, 35.0).max(0.0),
     }
 }
 
@@ -833,9 +769,9 @@ impl StartSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Policy,
-    /// The hand-written strategy, whose move the policy imitates.
+    /// A person in a repeated game, whose move the policy imitates.
     Teacher,
-    /// The hand-written strategy, without a lesson.
+    /// An earlier snapshot, or a person whose move is no lesson.
     Rival,
 }
 
@@ -907,8 +843,6 @@ impl Decision {
 
 #[derive(Default, Clone, Copy)]
 struct Tally {
-    /// Games against the rival, and how many of them the policy won.
-    rival: [usize; 2],
     decided: usize,
     open: usize,
     ticks: u64,
@@ -1092,85 +1026,12 @@ fn default_legacy_obs() -> String {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SavedStyle {
-    patience: f32,
-    caution: f32,
-    growth: f32,
-    reach: f32,
-    cities: f32,
-    watch: f32,
-    strike: f32,
-}
-
-impl From<Style> for SavedStyle {
-    fn from(s: Style) -> Self {
-        Self {
-            patience: s.patience,
-            caution: s.caution,
-            growth: s.growth,
-            reach: s.reach,
-            cities: s.cities,
-            watch: s.watch,
-            strike: s.strike,
-        }
-    }
-}
-
-impl From<SavedStyle> for Style {
-    fn from(s: SavedStyle) -> Self {
-        Self {
-            patience: s.patience,
-            caution: s.caution,
-            growth: s.growth,
-            reach: s.reach,
-            cities: s.cities,
-            watch: s.watch,
-            strike: s.strike,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedStrategy {
-    style: SavedStyle,
-    attack_tile: Option<usize>,
-    city_target: Option<usize>,
-    rally_tile: Option<usize>,
-    gathering: Option<(Vec<Attack>, usize, usize)>,
-}
-
-impl From<StrategySnapshot> for SavedStrategy {
-    fn from(s: StrategySnapshot) -> Self {
-        Self {
-            style: s.style.into(),
-            attack_tile: s.attack_tile,
-            city_target: s.city_target,
-            rally_tile: s.rally_tile,
-            gathering: s.gathering,
-        }
-    }
-}
-
-impl From<SavedStrategy> for Strategy {
-    fn from(s: SavedStrategy) -> Self {
-        Self::from_snapshot(StrategySnapshot {
-            style: s.style.into(),
-            attack_tile: s.attack_tile,
-            city_target: s.city_target,
-            rally_tile: s.rally_tile,
-            gathering: s.gathering,
-        })
-    }
-}
-
-#[derive(Serialize, Deserialize)]
 struct SavedTable {
     origin: TableOrigin,
     moves: [Vec<Option<Attack>>; 2],
     rng: u64,
     potential: f32,
     growth: [[f32; 2]; GROWTH.len()],
-    strategies: [Option<SavedStrategy>; 2],
     has_rival: bool,
     meets_rival: bool,
 }
@@ -1213,10 +1074,6 @@ impl PpoCheckpoint {
                     rng: table.rng.get_seed(),
                     potential: table.potential,
                     growth: table.growth,
-                    strategies: table
-                        .strategies
-                        .each_ref()
-                        .map(|s| s.as_ref().map(|one| one.snapshot().into())),
                     has_rival: table.has_rival,
                     meets_rival: table.meets_rival,
                 })
@@ -1243,7 +1100,7 @@ impl PpoCheckpoint {
         let mut tensors = SafeTensors::deserialize(&bytes)?.tensors();
         let data = serde_json::to_vec(self)?;
         tensors.push((
-            "ppo_v1".into(),
+            "ppo_v2".into(),
             TensorView::new(Dtype::U8, vec![data.len()], &data)?,
         ));
         let rival_bytes: Vec<u8>;
@@ -1262,8 +1119,8 @@ impl PpoCheckpoint {
     fn load(path: &Path) -> Result<LoadedCheckpoint, Box<dyn Error>> {
         let bytes = fs::read(path)?;
         let safetensors = SafeTensors::deserialize(&bytes)?;
-        let tensor = safetensors.tensor("ppo_v1").map_err(|_| {
-            "PPO resume requires an atomic ppo_v1 checkpoint (not raw optimizer state or weights)"
+        let tensor = safetensors.tensor("ppo_v2").map_err(|_| {
+            "PPO resume requires an atomic ppo_v2 checkpoint (not raw optimizer state or weights)"
         })?;
         let checkpoint: Self = serde_json::from_slice(tensor.data())?;
         let rival = match safetensors.tensor("league_rival") {
@@ -1317,7 +1174,6 @@ impl PpoCheckpoint {
                     rng: Rng::with_seed(saved.rng),
                     potential: saved.potential,
                     growth: saved.growth,
-                    strategies: saved.strategies.map(|s| s.map(Strategy::from)),
                     has_rival: saved.has_rival,
                     meets_rival: saved.meets_rival,
                 })
@@ -1453,7 +1309,7 @@ impl Drop for BackgroundRecorder {
 
 /// Trains from `first` for a fixed number of rounds.
 ///
-/// `SHUAI_CHECKPOINT` stores an atomic single-file checkpoint (`ppo_v1` + optimizer tensors).
+/// `SHUAI_CHECKPOINT` stores an atomic single-file checkpoint (`ppo_v2` + optimizer tensors).
 /// Resuming with `SHUAI_RESUME` restores the exact optimizer, RNGs, active games, and schedule.
 /// `SHUAI_RECORD` receives Parquet rounds and measurements.
 #[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
@@ -1819,8 +1675,7 @@ pub fn train(
         let games = |tier: Tier| {
             let one = rollout.tally[tier as usize];
             let ticks = one.ticks.checked_div(one.decided as u64).unwrap_or(0);
-            json!({"decided": one.decided, "open": one.open, "ticks": ticks,
-                "rival_games": one.rival[0], "rival_beaten": one.rival[1]})
+            json!({"decided": one.decided, "open": one.open, "ticks": ticks})
         };
         stream.device().end_round();
         let learned = clock.elapsed().as_secs_f32() - played;
@@ -2122,10 +1977,6 @@ impl Rollout {
             self.league[1] += usize::from(is_won);
         }
         let one = &mut self.tally[finish.tier as usize];
-        if let Some(is_won) = finish.beat_rival {
-            one.rival[0] += 1;
-            one.rival[1] += usize::from(is_won);
-        }
         if finish.is_decided {
             one.decided += 1;
             one.ticks += u64::from(finish.ticks);
@@ -2137,31 +1988,12 @@ impl Rollout {
 
 struct Finish {
     growth: [[f32; 2]; GROWTH.len()],
-    /// Whether the policy beat the rival, if it played one.
-    beat_rival: Option<bool>,
     /// Whether the policy beat an earlier snapshot, if it played one.
     beat_past: Option<bool>,
     record: Option<Box<GameRecord>>,
     tier: Tier,
     is_decided: bool,
     ticks: u32,
-}
-
-/// Sums the land of the policy's seats, and counts them.
-fn policy_land(game: &Game, strategies: &[Option<Strategy>; 2]) -> [f32; 2] {
-    (game.scores().iter())
-        .filter(|score| strategies[score.player].is_none())
-        .fold([0.0, 0.0], |[land, seats], score| {
-            [land + score.land as f32, seats + 1.0]
-        })
-}
-
-/// Returns the move of the strategy for a seat, with the network's outputs to guide it.
-fn ask(strategy: &mut Strategy, game: &Game, seat: &Seat, outputs: &[Bf16]) -> Option<Attack> {
-    let numbers: Vec<f32> = outputs.iter().map(|&number| number.into()).collect();
-    let view = game.view(seat.player, false);
-    let thoughts = Thoughts::read(&seat.observer, &numbers);
-    tactical_move(&view).or_else(|| strategy.choose(&view, &seat.observer, &thoughts))
 }
 
 /// Computes exact `(probs, log_probs)` from scaled `logits` in `f64` without probability floors.
@@ -2235,22 +2067,6 @@ fn play_table(
             .unwrap_or(actions.len() - 1);
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
         let mut source = Source::Policy;
-        if let Some(strategy) = &mut table.strategies[player] {
-            chosen[player] = ask(strategy, &now.game, seat, outputs);
-            let code =
-                chosen[player].map_or(Some(PASS), |attack| seat.observer.frame().action(attack));
-            let place = actions
-                .iter()
-                .position(|&one| Some(usize::from(one)) == code);
-            source = Source::Rival;
-            if let Some(place) = place
-                && settings.imitate > 0.0
-                && table.rng.f32() < settings.imitated
-            {
-                choice = place;
-                source = Source::Teacher;
-            }
-        }
         if let Some(moves) = script {
             chosen[player] = moves[player];
             let code =
@@ -2322,7 +2138,8 @@ fn play_table(
     let is_truncated = !is_terminated && ticks >= now.limit;
     let is_last = is_terminated || is_truncated;
     if let Some(place) = GROWTH.iter().position(|&turn| turn == ticks) {
-        table.growth[place] = policy_land(&now.game, &table.strategies);
+        let (lands, _) = count_resources(&now.game);
+        table.growth[place] = [(lands[0] + lands[1]) as f32, 2.0];
     }
     let result = match winner {
         Some(0) => 1.0,
@@ -2360,11 +2177,6 @@ fn play_table(
     }
     let finish = is_last.then(|| Finish {
         growth: table.growth,
-        beat_rival: match &table.strategies {
-            [None, Some(_)] => Some(winner == Some(0)),
-            [Some(_), None] => Some(winner == Some(1)),
-            _ => None,
-        },
         beat_past: table.meets_rival.then_some(winner == Some(0)),
         record: now
             .log
@@ -3365,16 +3177,16 @@ mod tests {
             "gamma=0.0",
             "gamma=1.1",
             "lambda=-0.1",
-            "lesson=0.6,rival=0.5",
+            "rival=0.2",
             "dreams=16,dream_steps=64,ticks=64",
         ] {
             assert!(Settings::parse(bad).is_err(), "expected error for `{bad}`");
         }
-        Settings::parse("ticks=64,keep_percent=25,lesson=0.35,rival=0.25").unwrap();
+        Settings::parse("ticks=64,keep_percent=25,league=0.5").unwrap();
     }
 
     #[test]
-    fn ppo_checkpoint_round_trips_active_tables_and_strategies_bit_for_bit() {
+    fn ppo_checkpoint_round_trips_active_tables_bit_for_bit() {
         let starts = StartSource::new(
             Vec::new(),
             Vec::new(),
@@ -3382,13 +3194,8 @@ mod tests {
             Settings::default(),
             ObservationSchema::SeatTiePriority,
         );
-        let settings = Settings {
-            lesson: 0.5,
-            rival: 0.5,
-            ..Settings::default()
-        };
         let mut rng = Rng::with_seed(99);
-        let mut table = Table::new(&starts, settings, true, rng.fork());
+        let mut table = Table::new(&starts, Settings::default(), true, rng.fork());
         for _ in 0..6 {
             let chosen = [0, 1].map(|p| {
                 table.now.seats[p]
@@ -3415,10 +3222,6 @@ mod tests {
             rng: table.rng.get_seed(),
             potential: table.potential,
             growth: table.growth,
-            strategies: table
-                .strategies
-                .each_ref()
-                .map(|s| s.as_ref().map(|one| one.snapshot().into())),
             has_rival: table.has_rival,
             meets_rival: table.meets_rival,
         };
@@ -3441,11 +3244,6 @@ mod tests {
             now.seats[p].encode(&mut b);
             assert_eq!(a, b);
         }
-        let [s0, _] = restored_saved.strategies;
-        assert_eq!(
-            table.strategies[0].as_ref().map(Strategy::snapshot),
-            s0.map(Strategy::from).as_ref().map(Strategy::snapshot)
-        );
     }
 
     fn first_maps(count: u64) -> Vec<Setup> {

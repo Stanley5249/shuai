@@ -17,14 +17,26 @@ In `training/<id>/`, `state.safetensors` holds the optimizer, random streams and
 
 ```sh
 cargo shuai model list
-cargo shuai model show strategy/v4800
-cargo shuai model path strategy/v4800
+cargo shuai model show V4800
+cargo shuai model path V4800
 cargo shuai model import "$file"
 cargo shuai model pin "$name" "$sha"
 uv run scripts/sql.py "FROM checkpoints LIMIT 10"
 ```
 
 Use a pinned name or a unique digest prefix of at least 12 characters. A name stays with its first digest. Training names include the run or export session, round and digest prefix. The database keeps historical paths and evidence. An inferred source can identify a likely training run without proving the launch hash. Averages record their input digests in order.
+
+### Name a model
+
+Name a model after its run and round. `V4800` is round 4,800 of run V, and `V2000` is round 2,000 of the same run. Give each new run the next free letter. Pin only a model that others will play against or continue from.
+
+| Name | What it is |
+| --- | --- |
+| `L20000` | The mean of rounds 19,050 to 20,000 of run L, which [continued from V4800](experiments/2026-12-29-strategy.md#did-a-longer-run-help). The strongest network |
+| `V4800` | The previous strongest network |
+| `V2000`, `r1400` | Older opponents |
+
+Put the policy before the name, as in `rollout:L20000`.
 
 Use [the data backup procedure](architecture.md#data) for both the archive and its metadata.
 
@@ -33,14 +45,14 @@ Use [the data backup procedure](architecture.md#data) for both the archive and i
 Freeze a historical baseline and the previous winner before testing a challenger. Use the same software, device, map pool and seat pairs. Report raw and planned results separately. Keep a recovery test on the same losing positions separate from full games.
 
 ```sh
-uv run scripts/promote.py strategy/long/avg4350-5300 strategy/avg-control-late \
-    --anchors strategy/v4800 --pool "$dev_maps" --seed 900 --games 256 \
+uv run scripts/promote.py L20000 V4800 \
+    --anchors V2000 --pool "$dev_maps" --seed 900 --games 256 \
     --out "$out/gate.parquet"
 uv run scripts/sql.py "SELECT run_id, wins, losses, draws, inputs FROM evaluations ORDER BY latest DESC LIMIT 4"
 ```
 
 The gate accepts a file, digest or pinned name. It freezes files before the first game and checks the arena's recorded hashes. Each row identifies the run, weights, policy, binary, device, map pool and seed. The gate makes a recommendation. It never replaces a baseline.
 
-Use the same names directly in `cargo shuai arena raw:strategy/v4800 "raw:$other" --pool "$dev_maps" --games 256`.
+Use the same names directly in `cargo shuai arena raw:L20000 raw:V4800 --pool "$dev_maps" --games 256`.
 
 These are development results. Follow the [evaluation protocol](evaluation.md) for a formal duel. A new name or an average cannot make a model trained on human demonstrations eligible.

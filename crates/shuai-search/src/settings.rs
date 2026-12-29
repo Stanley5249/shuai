@@ -11,13 +11,8 @@ use serde::{Deserialize, Serialize};
 ///
 /// [experiments]: https://github.com/Stanley5249/shuai/blob/main/docs/experiments/README.md
 ///
-/// Without games to play forward, a side takes its first candidate. That is the policy's
-/// favorite, or the move of the hand-written strategy with `takes_advice`.
+/// Without games to play forward, a side takes the policy's favorite.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each setting changes one thing"
-)]
 pub struct Settings {
     /// Games to play per decision at least, over all candidates. A [`Backend`](crate::Backend) that
     /// always answers whole batches plays more.
@@ -34,21 +29,9 @@ pub struct Settings {
     pub temperature: f32,
     /// Candidates need this share of the policy's favorite.
     pub least: f32,
-    /// Whether to also try the move of the hand-written strategy, with the weight of the
-    /// policy's favorite.
-    pub takes_advice: bool,
-    /// Whether games that try the strategy's move also follow the strategy afterwards.
-    pub follows_advice: bool,
-    /// The `Style` of the strategy.
-    pub patience: f32,
-    pub strike: f32,
-    pub watch: f32,
     /// How much growth in land, army and cities counts next to a win. The network's win
     /// estimate notices small differences poorly.
     pub growth: f32,
-    /// The weight of a proposed plan next to the policy's favorite, or 0 for no plans. The
-    /// rest of a plan that the side already follows weighs as much as the favorite.
-    pub plans: f32,
     /// Whether to start from the true position, which bounds what a better belief can win.
     pub knows_all: bool,
     /// Whether every candidate also meets the same luck in the same world.
@@ -76,13 +59,7 @@ impl Default for Settings {
             depth: 16,
             temperature: 0.03,
             least: 0.03,
-            takes_advice: false,
-            follows_advice: false,
-            patience: 1.0,
-            strike: 0.0,
-            watch: 0.0,
             growth: 0.0,
-            plans: 0.0,
             knows_all: false,
             shares_luck: true,
             budget: 0,
