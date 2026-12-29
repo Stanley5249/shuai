@@ -1173,7 +1173,7 @@ mod tests {
             game.tick();
         }
         let view = game.view(0, false);
-        let observer = Observer::new(&view, crate::Frame::new(view.grid).unwrap()).unwrap();
+        let observer = Observer::new(&view, Frame::new(view.grid).unwrap()).unwrap();
         let from = |tile| bfs_distances(&view, &observer, &[tile], true);
         let city = pick_best_city(&view, read_scores(&view), &from(0), &from(23));
         assert_eq!(city, Some(7));
