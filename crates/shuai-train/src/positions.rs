@@ -5,8 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::fmt::Write as _;
 use std::fs;
-use std::io::Write;
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -39,6 +40,16 @@ pub struct Position {
     pub holdings: Holdings,
     /// The share of games that player 0 won when a network continued for both sides.
     pub odds: f32,
+    /// Moves that won more often than those of the network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
+}
+
+/// What one player does with one stack, a tile per turn.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Plan {
+    pub player: usize,
+    pub tiles: Vec<usize>,
 }
 
 impl Position {
@@ -197,8 +208,9 @@ pub fn scan(folder: &Path, output: &Path, every: u32) -> Result<()> {
                 let all = Holdings::of(game);
                 let [army, land, cities] =
                     [all.army, all.land.map(i64::from), all.cities.map(i64::from)];
-                text += &format!(
-                    "{},{distance},{},{},{winner},{is_exit},{},{},{},{},{},{}\n",
+                writeln!(
+                    text,
+                    "{},{distance},{},{},{winner},{is_exit},{},{},{},{},{},{}",
                     replay.id,
                     game.turn(),
                     end.turn(),
@@ -208,7 +220,8 @@ pub fn scan(folder: &Path, output: &Path, every: u32) -> Result<()> {
                     land[1],
                     cities[0],
                     cities[1],
-                );
+                )
+                .expect("a string always grows");
             }
             text
         })
@@ -333,6 +346,7 @@ fn draw_positions(
                     .collect(),
                 holdings: Holdings::default(),
                 odds: 0.5,
+                plan: None,
             };
             let world = position.restore(schema, &mut rng).ok()?;
             position.holdings = Holdings::of(&world.game);
@@ -433,6 +447,7 @@ fn route(steps: &[Option<(usize, usize)>], end: usize) -> Vec<usize> {
     tiles
 }
 
+#[expect(clippy::too_many_lines, reason = "the plans share one set of paths")]
 fn find_offer(position: usize, world: &World, player: usize) -> Option<Offer> {
     let World { game, seats } = world;
     let observer = &seats[player].observer;
@@ -447,11 +462,10 @@ fn find_offer(position: usize, world: &World, player: usize) -> Option<Offer> {
     };
     let home =
         (0..grid.size()).find(|&tile| game.view(player, false).generals[player] == Some(tile))?;
-    let mut stacks: Vec<usize> = (0..grid.size())
+    let stack = (0..grid.size())
+        .rev()
         .filter(|&tile| tile != home && is_mine(tile) && (30..=80).contains(&game.army(tile)))
-        .collect();
-    stacks.sort_by_key(|&tile| std::cmp::Reverse(game.army(tile)));
-    let stack = *stacks.first()?;
+        .max_by_key(|&tile| game.army(tile))?;
     let steps = walk(grid, stack, is_open);
     let (length, city, before) = (0..grid.size())
         .filter(|&tile| {
@@ -542,6 +556,106 @@ fn find_offer(position: usize, world: &World, player: usize) -> Option<Offer> {
     })
 }
 
+/// The outcome of the games that followed one plan.
+#[derive(Default, Clone, Copy)]
+struct Outcome {
+    won: f32,
+    bought: f32,
+    ended_before_payback: f32,
+}
+
+/// Every affordable city of some positions, ready to play.
+struct Market<'a> {
+    positions: &'a [Position],
+    worlds: Vec<World>,
+    offers: Vec<Offer>,
+}
+
+impl<'a> Market<'a> {
+    fn open(positions: &'a [Position], schema: ObservationSchema, seed: u64) -> Result<Self> {
+        let worlds = (positions.par_iter().enumerate())
+            .map(|(index, position)| {
+                position
+                    .restore(schema, &mut Rng::with_seed(seed ^ index as u64))
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<std::result::Result<Vec<World>, String>>()?;
+        let offers = (worlds.par_iter().enumerate())
+            .flat_map_iter(|(index, world)| {
+                [0, 1]
+                    .into_iter()
+                    .filter_map(move |player| find_offer(index, world, player))
+            })
+            .collect();
+        Ok(Self {
+            positions,
+            worlds,
+            offers,
+        })
+    }
+
+    /// Plays `games` games for each case, which names an offer and one of [`PLANS`].
+    fn play(
+        &self,
+        python: &str,
+        network: &Network,
+        cases: &[(usize, usize)],
+        games: usize,
+        seed: u64,
+    ) -> Result<Vec<Outcome>> {
+        let worlds: Vec<&World> = (cases.iter())
+            .map(|&(offer, _)| &self.worlds[self.offers[offer].position])
+            .collect();
+        let bought: Vec<AtomicBool> = (0..cases.len() * games)
+            .map(|_| AtomicBool::new(false))
+            .collect();
+        let order = |number: usize, game: &Game| {
+            let (offer, plan) = cases[number / games];
+            let offer = &self.offers[offer];
+            let ticks = (game.turn() - self.positions[offer.position].turn) as usize;
+            if ticks <= 30 && game.owner(offer.city) == Some(offer.player) {
+                bought[number].store(true, Ordering::Relaxed);
+            }
+            let &[start, end] = offer.routes[plan].get(ticks..ticks + 2)? else {
+                return None;
+            };
+            let can_move = game.owner(start) == Some(offer.player) && game.army(start) > 1;
+            can_move.then_some((
+                offer.player,
+                Some(Attack {
+                    start,
+                    end,
+                    half: false,
+                }),
+            ))
+        };
+        let endings = crate::rollout::finish(python, network, &worlds, games, seed, order)?;
+        let outcomes = (cases.iter())
+            .zip(endings.chunks(games).zip(bought.chunks(games)))
+            .map(|(&(offer, _), (endings, bought))| {
+                let offer = &self.offers[offer];
+                let payback = self.positions[offer.position].turn
+                    + u32::try_from(offer.routes[1].len()).expect("routes are short")
+                    + 2 * offer.price.max(0).cast_unsigned();
+                let share = |count: usize| count as f32 / games as f32;
+                let count = |wanted: &dyn Fn(&Ending) -> bool| {
+                    share(endings.iter().filter(|one| wanted(one)).count())
+                };
+                Outcome {
+                    won: count(&|one| one.winner == Some(offer.player)),
+                    bought: share(
+                        (bought.iter())
+                            .filter(|one| one.load(Ordering::Relaxed))
+                            .count(),
+                    ),
+                    ended_before_payback: count(&|one| one.turn < payback),
+                }
+            })
+            .collect();
+        Ok(outcomes)
+    }
+}
+
 /// Continues every affordable city with each of [`PLANS`] and prints how the games went.
 ///
 /// # Errors
@@ -553,66 +667,74 @@ pub fn trade(
     games: usize,
     seed: u64,
 ) -> Result<()> {
-    let worlds = (positions.par_iter().enumerate())
-        .map(|(index, position)| {
-            position
-                .restore(network.schema(), &mut Rng::with_seed(seed ^ index as u64))
-                .map_err(|error| error.to_string())
-        })
-        .collect::<std::result::Result<Vec<World>, String>>()?;
-    let offers: Vec<Offer> = (worlds.par_iter().enumerate())
-        .flat_map_iter(|(index, world)| {
-            [0, 1]
-                .into_iter()
-                .filter_map(move |player| find_offer(index, world, player))
-        })
+    let market = Market::open(positions, network.schema(), seed)?;
+    let cases: Vec<(usize, usize)> = (0..market.offers.len())
+        .flat_map(|offer| (0..PLANS.len()).map(move |plan| (offer, plan)))
         .collect();
-    let every: Vec<&World> = (offers.iter())
-        .flat_map(|offer| PLANS.map(|_| &worlds[offer.position]))
-        .collect();
-    let bought: Vec<AtomicBool> = (0..every.len() * games)
-        .map(|_| AtomicBool::new(false))
-        .collect();
-    let endings = crate::rollout::finish(python, network, &every, games, seed, |number, game| {
-        let case = number / games;
-        let offer = &offers[case / PLANS.len()];
-        let ticks = (game.turn() - positions[offer.position].turn) as usize;
-        if ticks <= 30 && game.owner(offer.city) == Some(offer.player) {
-            bought[number].store(true, Ordering::Relaxed);
-        }
-        let &[start, end] = offer.routes[case % PLANS.len()].get(ticks..ticks + 2)? else {
-            return None;
-        };
-        let can_move = game.owner(start) == Some(offer.player) && game.army(start) > 1;
-        can_move.then_some((
-            offer.player,
-            Some(Attack {
-                start,
-                end,
-                half: false,
-            }),
-        ))
-    })?;
+    let outcomes = market.play(python, network, &cases, games, seed)?;
     let mut out = std::io::stdout().lock();
-    for (case, endings) in endings.chunks(games).enumerate() {
-        let offer = &offers[case / PLANS.len()];
+    for (&(offer, plan), outcome) in cases.iter().zip(outcomes) {
+        let offer = &market.offers[offer];
         let position = &positions[offer.position];
-        let share = |count: usize| count as f32 / games as f32;
-        let payback =
-            position.turn + offer.routes[1].len() as u32 + 2 * offer.price.max(0).cast_unsigned();
-        let bought = &bought[case * games..][..games];
         writeln!(
             out,
             "{}",
             json!({"replay": position.replay, "turn": position.turn, "seat": offer.player,
-                "plan": PLANS[case % PLANS.len()], "state": position.holdings.state(offer.player),
+                "plan": PLANS[plan], "state": position.holdings.state(offer.player),
                 "city": offer.city, "price": offer.price, "stack": offer.stack,
                 "steps": offer.routes[1].len() - 1, "enemy_steps": offer.enemy_steps,
-                "threat": offer.threat,
-                "won": share(endings.iter().filter(|one| one.winner == Some(offer.player)).count()),
-                "bought": share(bought.iter().filter(|one| one.load(Ordering::Relaxed)).count()),
-                "ended_before_payback": share(endings.iter().filter(|one| one.turn < payback).count())})
+                "threat": offer.threat, "won": outcome.won, "bought": outcome.bought,
+                "ended_before_payback": outcome.ended_before_payback})
         )?;
     }
+    Ok(())
+}
+
+/// Writes a pool in which positions carry the purchase of a city if it wins more games.
+///
+/// A purchase must beat the network by a tenth of the games twice. The second set is fresh and
+/// twice as large, because the first one also picks purchases that were only lucky.
+///
+/// # Errors
+/// Returns an error if a position cannot be restored or the card stops answering.
+pub fn plan(
+    python: &str,
+    positions: &[Position],
+    network: &Network,
+    output: &Path,
+    games: usize,
+    seed: u64,
+) -> Result<()> {
+    const GAIN: f32 = 0.1;
+    let market = Market::open(positions, network.schema(), seed)?;
+    let mut offers: Vec<usize> = (0..market.offers.len()).collect();
+    let mut gains = Vec::new();
+    for look in 1..=2 {
+        let cases: Vec<(usize, usize)> = (offers.iter())
+            .flat_map(|&offer| [(offer, 0), (offer, 1)])
+            .collect();
+        let outcomes = market.play(python, network, &cases, look * games, seed + look as u64)?;
+        gains = (outcomes.as_chunks::<2>().0.iter())
+            .map(|[policy, buy]| buy.won - policy.won)
+            .collect();
+        let mean = gains.iter().sum::<f32>() / gains.len().max(1) as f32;
+        eprintln!(
+            "{}",
+            json!({"look": look, "offers": offers.len(), "mean_gain": mean})
+        );
+        (offers, gains) = (offers.into_iter().zip(gains))
+            .filter(|&(_, gain)| gain >= GAIN)
+            .unzip();
+    }
+    eprintln!("{}", json!({"plans": offers.len(), "gains": gains}));
+    let mut pool = positions.to_vec();
+    for offer in offers {
+        let offer = &market.offers[offer];
+        pool[offer.position].plan = Some(Plan {
+            player: offer.player,
+            tiles: offer.routes[1].clone(),
+        });
+    }
+    fs::write(output, serde_json::to_vec(&pool)?)?;
     Ok(())
 }

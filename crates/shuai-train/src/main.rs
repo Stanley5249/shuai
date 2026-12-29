@@ -12,6 +12,7 @@
 //! shuai-train positions pool <maps.json> <replay folder> <model> <output.json> <seed> <positions per replay> <games per position> [maps to avoid...]
 //! shuai-train positions score <positions.json> <model> <baseline> <repeats> <seed>
 //! shuai-train positions trade <positions.json> <model> <games per plan> <seed>
+//! shuai-train positions plan <positions.json> <model> <output.json> <games per plan> <seed>
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
@@ -201,11 +202,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             address,
             shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
-        ["positions", "scan", folder, output, every] => {
+        ["positions", rest @ ..] => positions_command(&python, rest),
+        _ => {
+            Err("use start, resume, export-replay, ppo, rollout, trial, serve or positions".into())
+        }
+    }
+}
+
+/// Builds, scores and searches pools of recorded positions.
+fn positions_command(python: &str, arguments: &[&str]) -> Result<(), Box<dyn Error>> {
+    match arguments {
+        ["scan", folder, output, every] => {
             positions::scan(Path::new(folder), Path::new(output), every.parse()?)
         }
         [
-            "positions",
             "pool",
             maps,
             folder,
@@ -219,7 +229,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Path::new(maps),
             avoided,
             Path::new(folder),
-            &python,
+            python,
             &load_answers(weights)?,
             Path::new(output),
             &positions::Wanted {
@@ -228,23 +238,29 @@ fn main() -> Result<(), Box<dyn Error>> {
                 games: games.parse()?,
             },
         ),
-        ["positions", "score", pool, weights, baseline, repeats, seed] => positions::score(
-            &python,
+        ["score", pool, weights, baseline, repeats, seed] => positions::score(
+            python,
             &positions::load(Path::new(pool))?,
             [&load_answers(weights)?, &load_answers(baseline)?],
             repeats.parse()?,
             seed.parse()?,
         ),
-        ["positions", "trade", pool, weights, games, seed] => positions::trade(
-            &python,
+        ["plan", pool, weights, output, games, seed] => positions::plan(
+            python,
+            &positions::load(Path::new(pool))?,
+            &load_answers(weights)?,
+            Path::new(output),
+            games.parse()?,
+            seed.parse()?,
+        ),
+        ["trade", pool, weights, games, seed] => positions::trade(
+            python,
             &positions::load(Path::new(pool))?,
             &load_answers(weights)?,
             games.parse()?,
             seed.parse()?,
         ),
-        _ => {
-            Err("use start, resume, export-replay, ppo, rollout, trial, serve or positions".into())
-        }
+        _ => Err("use positions scan, pool, score, trade or plan".into()),
     }
 }
 

@@ -7,10 +7,10 @@ The plan below was fixed before training. Results follow it.
 L20000 played itself on 200 development starts with the sampled moves of training. Both players' holdings were read every 25 ticks from tick 75. The human rows use the 5,308 replays of the training maps.
 
 | Who owns a city | Human positions | L20000 positions |
-| --- | ---: | ---: |
-| Nobody | 38.6% | 97.6% |
-| One player | 11.5% | 2.4% |
-| Both players | 49.9% | 0.1% |
+| --------------- | --------------: | ---------------: |
+| Nobody          |           38.6% |            97.6% |
+| One player      |           11.5% |             2.4% |
+| Both players    |           49.9% |             0.1% |
 
 A policy that never meets a position cannot learn what it is worth.
 

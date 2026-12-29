@@ -25,6 +25,12 @@ CREATE OR REPLACE TEMP VIEW games AS
     SELECT *, winner IS NULL AS truncated FROM records('games');
 CREATE OR REPLACE TEMP VIEW players AS FROM records('players');
 CREATE OR REPLACE TEMP VIEW decisions AS FROM records('decisions');
+-- Needs a run from after 2026-12-30.
+CREATE OR REPLACE TEMP MACRO coverage(dataset := 'coverage') AS TABLE
+    SELECT * REPLACE (['behind', 'level', 'ahead'][army::INT + 1] AS army,
+                      ['behind', 'level', 'ahead'][income::INT + 1] AS income,
+                      ['nobody', 'us', 'them', 'both'][cities::INT + 1] AS cities)
+    FROM records(dataset);
 
 CREATE OR REPLACE TEMP VIEW player_games AS
     SELECT *, winner = player AS won
