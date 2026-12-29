@@ -6,8 +6,13 @@ use shuai_sim::prelude::{Attack, Terrain, View};
 
 /// Maximum search depth for exact forced general kills.
 const MAX_KILL_STEPS: usize = 14;
-/// Maximum distance from our general to check for lethal enemy threats.
-const MAX_DEFEND_STEPS: usize = 8;
+/// Maximum distance from our general at which a lethal enemy threat overrides the network.
+///
+/// With 8, the check forced about 13 moves per game that the network would not have played, and the
+/// same network won 33% against itself without it. Against an army next to home it costs nothing.
+const MAX_DEFEND_STEPS: usize = 1;
+/// Maximum distance from our general at which the strategy keeps its army home against a threat.
+const MAX_GUARD_STEPS: usize = 8;
 
 /// Outcome of advancing a planned opening by one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +98,7 @@ pub fn tactical_move(view: &View) -> Option<Attack> {
 }
 
 /// Returns `false` if `attack` pulls armies off our general while a visible enemy within
-/// [`MAX_DEFEND_STEPS`] could then kill it.
+/// [`MAX_GUARD_STEPS`] could then kill it.
 #[must_use]
 pub fn is_safe_move(view: &View, attack: Option<Attack>) -> bool {
     let Some(attack) = attack else {
@@ -118,9 +123,9 @@ pub fn is_safe_move(view: &View, attack: Option<Attack>) -> bool {
     } else {
         1
     };
-    let map = home_map(view, home, enemy);
+    let map = home_map(view, home, enemy, MAX_GUARD_STEPS);
     for tile in 0..view.grid.size() {
-        if view.terrain[tile] != enemy || map.dist[tile] > MAX_DEFEND_STEPS || view.armies[tile] < 2
+        if view.terrain[tile] != enemy || map.dist[tile] > MAX_GUARD_STEPS || view.armies[tile] < 2
         {
             continue;
         }
@@ -268,7 +273,7 @@ struct HomeMap {
     path_cost: Vec<i32>,
 }
 
-fn home_map(view: &View, home: usize, enemy: Terrain) -> HomeMap {
+fn home_map(view: &View, home: usize, enemy: Terrain, reach: usize) -> HomeMap {
     let size = view.grid.size();
     let mut dist = vec![usize::MAX; size];
     let mut toward_home = vec![usize::MAX; size];
@@ -277,7 +282,7 @@ fn home_map(view: &View, home: usize, enemy: Terrain) -> HomeMap {
     queue.push_back(home);
     while let Some(tile) = queue.pop_front() {
         let d = dist[tile];
-        if d >= MAX_DEFEND_STEPS {
+        if d >= reach {
             continue;
         }
         for next in view.grid.neighbors(tile) {
@@ -295,7 +300,7 @@ fn home_map(view: &View, home: usize, enemy: Terrain) -> HomeMap {
     path_cost[home] = 0;
     cost_heap.push((Reverse(0), home));
     while let Some((Reverse(cost), tile)) = cost_heap.pop() {
-        if cost > path_cost[tile] || dist[tile] >= MAX_DEFEND_STEPS {
+        if cost > path_cost[tile] || dist[tile] >= reach {
             continue;
         }
         let step_cost = if tile == home || view.terrain[tile] == enemy {
@@ -305,7 +310,7 @@ fn home_map(view: &View, home: usize, enemy: Terrain) -> HomeMap {
         };
         let next_cost = cost.saturating_add(step_cost);
         for next in view.grid.neighbors(tile) {
-            if dist[next] > MAX_DEFEND_STEPS || !is_passable(view.terrain[next]) {
+            if dist[next] > reach || !is_passable(view.terrain[next]) {
                 continue;
             }
             if next_cost < path_cost[next] {
@@ -326,7 +331,7 @@ fn defend_general(view: &View) -> Option<Attack> {
     let home = view.generals.get(view.player).copied().flatten()?;
     let me = Terrain::Player(u8::try_from(view.player).ok()?);
     let enemy = Terrain::Player(u8::try_from(1 - view.player).ok()?);
-    let map = home_map(view, home, enemy);
+    let map = home_map(view, home, enemy, MAX_DEFEND_STEPS);
 
     let mut urgent: Option<(usize, i32, usize)> = None;
     for tile in 0..view.grid.size() {
@@ -424,7 +429,7 @@ fn gather_defense(
         }
         let mut best_next: Option<(i32, usize)> = None;
         for next in view.grid.neighbors(tile) {
-            if map.dist[next] + 1 != d || !is_passable(view.terrain[next]) {
+            if map.dist[next] != d - 1 || !is_passable(view.terrain[next]) {
                 continue;
             }
             let next_score = if threat_path[next] { 100 } else { 0 }
@@ -469,27 +474,30 @@ mod tests {
 
     #[test]
     fn kills_visible_enemy_general_along_shortest_surplus_path() {
-        let setup: Setup = "A . . . B\n. . . . .".parse().unwrap();
-        let mut game = Game::new(&setup).unwrap();
-        for _ in 0..40 {
-            game.tick();
-        }
-        for (start, end) in [(0, 1), (1, 2), (2, 3)] {
-            game.push_attack(
-                0,
-                Attack {
-                    start,
-                    end,
-                    half: false,
+        let position = |army: i32| {
+            let mut terrain = vec![Terrain::Player(0); 5];
+            terrain[4] = Terrain::Player(1);
+            Game::resume(shuai_sim::prelude::Position {
+                grid: shuai_sim::prelude::Grid {
+                    width: 5,
+                    height: 1,
                 },
-                1,
-            );
-            game.tick();
-        }
+                turn: 60,
+                terrain,
+                armies: vec![50, 1, army, 1, 20],
+                cities: vec![],
+                generals: [0, 4],
+            })
+        };
+        let game = position(30);
         let view = game.view(0, false);
         assert_eq!(view.generals[1], Some(4));
         let attack = tactical_move(&view).expect("should find forced general kill");
-        assert_eq!(attack.end, 4);
+        assert_eq!((attack.start, attack.end), (2, 3));
+        assert_eq!(
+            kill_general(&position(20).view(0, false)).map(|a| a.start),
+            Some(0)
+        );
     }
 
     #[test]
@@ -556,5 +564,31 @@ mod tests {
             defend_general(&view).expect("odd-turn 1-army lethal threat must be defended");
         assert_eq!(defense.start, 0);
         assert_eq!(defense.end, 1);
+    }
+
+    #[test]
+    fn leaves_a_distant_threat_to_the_network() {
+        // The enemy could take home in three steps, but nobody knows that it will.
+        let position = |threat: usize| {
+            let mut terrain = vec![Terrain::Player(0); 6];
+            let mut armies = vec![5, 2, 1, 1, 1, 10];
+            terrain[5] = Terrain::Player(1);
+            terrain[threat] = Terrain::Player(1);
+            armies[threat] = 40;
+            Game::resume(shuai_sim::prelude::Position {
+                grid: shuai_sim::prelude::Grid {
+                    width: 6,
+                    height: 1,
+                },
+                turn: 60,
+                terrain,
+                armies,
+                cities: vec![],
+                generals: [1, 5],
+            })
+            .view(0, false)
+        };
+        assert!(tactical_move(&position(2)).is_some());
+        assert_eq!(tactical_move(&position(4)), None);
     }
 }
