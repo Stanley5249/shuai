@@ -15,8 +15,8 @@ use fastrand::Rng;
 use serde_json::json;
 use shuai_net::Network;
 use shuai_search::{
-    Backend, Branch, Client, Cores, Rollout, SHARPNESS, Searcher, Settings, Side, Team, Turn, World, requests,
-    move_chances, tick_with_moves,
+    Backend, Branch, Client, Cores, Rollout, SHARPNESS, Searcher, Settings, Side, Team, Turn,
+    World, move_chances, requests, tick_with_moves,
 };
 use shuai_sim::prelude::*;
 
@@ -400,12 +400,15 @@ pub fn measure(
 
 /// Finishes `games` games from each world on the card, with moves that the network samples for
 /// both sides. Returns them world by world.
+///
+/// `order` can replace the next move of one player in the game of a number.
 pub fn finish(
     python: &str,
     network: &Network,
-    worlds: &[World],
+    worlds: &[&World],
     games: usize,
     seed: u64,
+    order: impl Fn(usize, &Game) -> Option<(usize, Option<Attack>)> + Sync,
 ) -> Result<Vec<Ending>, Box<dyn Error>> {
     /// Ticks between two looks for games that are left.
     const STRETCH: usize = 100;
@@ -435,7 +438,10 @@ pub fn finish(
             .map(|(number, branch)| (Mutex::new(Some(number)), branch))
             .unzip();
     let endings = Mutex::new(vec![Ending::default(); count]);
-    while numbers.iter_mut().any(|one| one.get_mut().is_ok_and(|one| one.is_some())) {
+    while numbers
+        .iter_mut()
+        .any(|one| one.get_mut().is_ok_and(|one| one.is_some()))
+    {
         // The branches stay in place, so the address tells which game one of them plays.
         let first = branches.as_ptr().addr();
         card.play(&mut branches, STRETCH, None, |branch, outputs, tick| {
@@ -443,6 +449,7 @@ pub fn finish(
             let mut number = numbers[index].lock().expect("no game panics");
             let Some(playing) = *number else { return };
             if tick < STRETCH {
+                branch.forced = order(playing, &branch.game);
                 branch.advance(outputs, SHARPNESS);
             }
             let ending = Ending::of(&branch.game);

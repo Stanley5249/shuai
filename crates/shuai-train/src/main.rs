@@ -11,6 +11,7 @@
 //! shuai-train positions scan <replay folder> <output.csv> <ticks between rows>
 //! shuai-train positions pool <maps.json> <replay folder> <model> <output.json> <seed> <positions per replay> <games per position> [maps to avoid...]
 //! shuai-train positions score <positions.json> <model> <baseline> <repeats> <seed>
+//! shuai-train positions trade <positions.json> <model> <games per plan> <seed>
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
@@ -203,21 +204,30 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["positions", "scan", folder, output, every] => {
             positions::scan(Path::new(folder), Path::new(output), every.parse()?)
         }
-        ["positions", "pool", maps, folder, weights, output, seed, each, games, avoided @ ..] => {
-            positions::collect(
-                Path::new(maps),
-                avoided,
-                Path::new(folder),
-                &python,
-                &load_answers(weights)?,
-                Path::new(output),
-                &positions::Wanted {
-                    seed: seed.parse()?,
-                    each: each.parse()?,
-                    games: games.parse()?,
-                },
-            )
-        }
+        [
+            "positions",
+            "pool",
+            maps,
+            folder,
+            weights,
+            output,
+            seed,
+            each,
+            games,
+            avoided @ ..,
+        ] => positions::collect(
+            Path::new(maps),
+            avoided,
+            Path::new(folder),
+            &python,
+            &load_answers(weights)?,
+            Path::new(output),
+            &positions::Wanted {
+                seed: seed.parse()?,
+                each: each.parse()?,
+                games: games.parse()?,
+            },
+        ),
         ["positions", "score", pool, weights, baseline, repeats, seed] => positions::score(
             &python,
             &positions::load(Path::new(pool))?,
@@ -225,9 +235,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             repeats.parse()?,
             seed.parse()?,
         ),
-        _ => Err(
-            "use start, resume, export-replay, ppo, rollout, trial, serve or positions".into(),
+        ["positions", "trade", pool, weights, games, seed] => positions::trade(
+            &python,
+            &positions::load(Path::new(pool))?,
+            &load_answers(weights)?,
+            games.parse()?,
+            seed.parse()?,
         ),
+        _ => {
+            Err("use start, resume, export-replay, ppo, rollout, trial, serve or positions".into())
+        }
     }
 }
 

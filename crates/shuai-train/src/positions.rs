@@ -8,6 +8,7 @@ use std::error::Error;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fastrand::Rng;
 use rayon::prelude::*;
@@ -23,7 +24,7 @@ use crate::seat::Seat;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// The turn at which a game counts as a draw, as in the arena.
-const LIMIT: u32 = 2000;
+pub const LIMIT: u32 = 2000;
 
 /// A position of a recorded game.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,8 +48,7 @@ impl Position {
     /// Returns an error if the simulator does not repeat the recorded moves.
     pub fn restore(&self, schema: ObservationSchema, rng: &mut Rng) -> Result<World> {
         let mut game = Game::new(&self.setup)?;
-        let mut seats =
-            [0, 1].map(|player| Seat::new(&game, player, rng).with_schema(schema));
+        let mut seats = [0, 1].map(|player| Seat::new(&game, player, rng).with_schema(schema));
         let mut rest = self.moves.as_slice();
         while game.turn() < self.turn {
             let count = (rest.iter().take_while(|step| step.turn == game.turn())).count();
@@ -181,10 +181,10 @@ pub fn scan(folder: &Path, output: &Path, every: u32) -> Result<()> {
         .into_par_iter()
         .map(|replay| {
             let end = replay.finish();
-            let winner = end
-                .winning_team()
-                .map_or(-1, |team| i32::from(team) - 1);
+            let winner = end.winning_team().map_or(-1, |team| i32::from(team) - 1);
             // The recording ends at the last move, or where somebody gave up.
+            let homes = &replay.setup.generals;
+            let distance = replay.setup.grid.distance(homes[0], homes[1]);
             let is_exit = !replay.exits.is_empty();
             let mut playback = replay.play();
             let mut text = String::new();
@@ -195,15 +195,19 @@ pub fn scan(folder: &Path, output: &Path, every: u32) -> Result<()> {
                     continue;
                 }
                 let all = Holdings::of(game);
-                let [army, land, cities] = [
-                    all.army,
-                    all.land.map(i64::from),
-                    all.cities.map(i64::from),
-                ];
+                let [army, land, cities] =
+                    [all.army, all.land.map(i64::from), all.cities.map(i64::from)];
                 text += &format!(
-                    "{},{},{},{winner},{is_exit},{},{},{},{},{},{}\n",
-                    replay.id, game.turn(), end.turn(),
-                    army[0], army[1], land[0], land[1], cities[0], cities[1],
+                    "{},{distance},{},{},{winner},{is_exit},{},{},{},{},{},{}\n",
+                    replay.id,
+                    game.turn(),
+                    end.turn(),
+                    army[0],
+                    army[1],
+                    land[0],
+                    land[1],
+                    cities[0],
+                    cities[1],
                 );
             }
             text
@@ -212,7 +216,7 @@ pub fn scan(folder: &Path, output: &Path, every: u32) -> Result<()> {
     let mut file = fs::File::create(output)?;
     writeln!(
         file,
-        "id,turn,end_turn,winner,is_exit,army0,army1,land0,land1,cities0,cities1"
+        "id,distance,turn,end_turn,winner,is_exit,army0,army1,land0,land1,cities0,cities1"
     )?;
     for text in rows {
         file.write_all(text.as_bytes())?;
@@ -268,11 +272,14 @@ pub fn collect(
     let restored = found.len();
     let games = wanted.games;
     let (positions, worlds): (Vec<Position>, Vec<World>) = found.into_iter().unzip();
-    let endings = crate::rollout::finish(python, &network, &worlds, games, wanted.seed)?;
+    let every: Vec<&World> = worlds.iter().collect();
+    let endings = crate::rollout::finish(python, network, &every, games, wanted.seed, |_, _| None)?;
     let mut kept = Vec::new();
     let mut rejected = HashMap::<&str, usize>::new();
-    for ((mut position, world), endings) in
-        positions.into_iter().zip(&worlds).zip(endings.chunks(games))
+    for ((mut position, world), endings) in positions
+        .into_iter()
+        .zip(&worlds)
+        .zip(endings.chunks(games))
     {
         let wins = |player| (endings.iter().filter(|one| one.winner == Some(player))).count();
         let mut left: Vec<u32> = (endings.iter())
@@ -377,6 +384,234 @@ pub fn score(
                 "seat": seat, "odds": odds, "state": position.holdings.state(seat),
                 "won": ending.winner == Some(seat), "drawn": ending.winner.is_none(),
                 "end": ending.turn})
+        )?;
+    }
+    Ok(())
+}
+
+/// What a stack could do instead of buying a city.
+const PLANS: [&str; 5] = ["policy", "buy", "press", "expand", "home"];
+
+/// A stack that can afford a city that its player knows.
+struct Offer {
+    position: usize,
+    player: usize,
+    city: usize,
+    price: i32,
+    stack: i32,
+    /// Steps on the true board from the stack to the nearest enemy tile, for analysis only.
+    enemy_steps: usize,
+    /// The largest enemy army within eight steps of our general, for analysis only.
+    threat: i32,
+    /// The tiles that the stack visits under each plan. The policy has none.
+    routes: Vec<Vec<usize>>,
+}
+
+/// Returns the steps to every tile that `is_open` lets an army cross, and where each came from.
+fn walk(grid: Grid, start: usize, is_open: impl Fn(usize) -> bool) -> Vec<Option<(usize, usize)>> {
+    let mut steps = vec![None; grid.size()];
+    steps[start] = Some((0, start));
+    let mut queue = std::collections::VecDeque::from([start]);
+    while let Some(tile) = queue.pop_front() {
+        let (count, _) = steps[tile].expect("the queue holds reached tiles");
+        for near in grid.neighbors(tile) {
+            if steps[near].is_none() && is_open(near) {
+                steps[near] = Some((count + 1, tile));
+                queue.push_back(near);
+            }
+        }
+    }
+    steps
+}
+
+fn route(steps: &[Option<(usize, usize)>], end: usize) -> Vec<usize> {
+    let mut tiles = vec![end];
+    while let Some((1.., before)) = steps[tiles[tiles.len() - 1]] {
+        tiles.push(before);
+    }
+    tiles.reverse();
+    tiles
+}
+
+fn find_offer(position: usize, world: &World, player: usize) -> Option<Offer> {
+    let World { game, seats } = world;
+    let observer = &seats[player].observer;
+    let grid = game.grid();
+    let me = u8::try_from(player).expect("two players");
+    let knows = |tile| observer.remembered_terrain(tile);
+    let is_mine = |tile| knows(tile) == Terrain::Player(me);
+    let is_enemy = |tile| knows(tile) == Terrain::Player(1 - me);
+    let is_open = |tile| {
+        (is_mine(tile) || knows(tile) == Terrain::Empty) && !observer.is_known_city(tile)
+            || is_mine(tile)
+    };
+    let home =
+        (0..grid.size()).find(|&tile| game.view(player, false).generals[player] == Some(tile))?;
+    let mut stacks: Vec<usize> = (0..grid.size())
+        .filter(|&tile| tile != home && is_mine(tile) && (30..=80).contains(&game.army(tile)))
+        .collect();
+    stacks.sort_by_key(|&tile| std::cmp::Reverse(game.army(tile)));
+    let stack = *stacks.first()?;
+    let steps = walk(grid, stack, is_open);
+    let (length, city, before) = (0..grid.size())
+        .filter(|&tile| {
+            observer.is_known_city(tile) && knows(tile) == Terrain::Empty && observer.is_seen(tile)
+        })
+        .filter_map(|city| {
+            let (count, before) = (grid.neighbors(city))
+                .filter_map(|near| Some((steps[near]?.0, near)))
+                .min()?;
+            Some((count + 1, city, before))
+        })
+        .min()?;
+    let mut buy = route(&steps, before);
+    buy.push(city);
+    // Every step leaves one army behind, and neutral land adds nothing.
+    let mut army = game.army(stack);
+    for &tile in &buy[1..buy.len() - 1] {
+        army += if is_mine(tile) {
+            observer.remembered_army(tile) - 1
+        } else {
+            -1
+        };
+    }
+    let price = observer.remembered_army(city);
+    if length > 8 || army < price + 2 {
+        return None;
+    }
+    let cut = |mut tiles: Vec<usize>| {
+        tiles.truncate(length + 1);
+        tiles
+    };
+    // Enemy land blocks no one, so the attack may cross it.
+    let forward = walk(grid, stack, |tile| is_open(tile) || is_enemy(tile));
+    let nearest = |wanted: &dyn Fn(usize) -> bool| {
+        (0..grid.size())
+            .filter(|&tile| wanted(tile))
+            .filter_map(|tile| Some((forward[tile]?.0, tile)))
+            .min()
+            .map(|(_, tile)| tile)
+    };
+    let press = match observer.enemy_home() {
+        Some(general) => general,
+        None => nearest(&is_enemy)?,
+    };
+    forward[press]?;
+    let mut expand = vec![stack];
+    while expand.len() <= length {
+        let last = expand[expand.len() - 1];
+        let from = walk(grid, last, is_open);
+        let Some((_, tile)) = (0..grid.size())
+            .filter(|tile| !is_mine(*tile) && !expand.contains(tile))
+            .filter_map(|tile| Some((from[tile]?.0, tile)))
+            .min()
+        else {
+            break;
+        };
+        expand.extend_from_slice(&route(&from, tile)[1..]);
+    }
+    let true_steps = walk(grid, stack, |tile| {
+        game.owner(tile).is_some()
+            || !matches!(game.view(player, true).terrain[tile], Terrain::Mountain)
+    });
+    let home_steps = walk(grid, home, |_| true);
+    let enemy = |tile: &usize| game.owner(*tile) == Some(1 - player);
+    Some(Offer {
+        position,
+        player,
+        city,
+        price,
+        stack: game.army(stack),
+        enemy_steps: (0..grid.size())
+            .filter(enemy)
+            .filter_map(|tile| Some(true_steps[tile]?.0))
+            .min()?,
+        threat: (0..grid.size())
+            .filter(enemy)
+            .filter(|&tile| home_steps[tile].is_some_and(|(count, _)| count <= 8))
+            .map(|tile| game.army(tile))
+            .max()
+            .unwrap_or(0),
+        routes: vec![
+            Vec::new(),
+            buy,
+            cut(route(&forward, press)),
+            cut(expand),
+            cut(route(&steps, home)),
+        ],
+    })
+}
+
+/// Continues every affordable city with each of [`PLANS`] and prints how the games went.
+///
+/// # Errors
+/// Returns an error if a position cannot be restored or the card stops answering.
+pub fn trade(
+    python: &str,
+    positions: &[Position],
+    network: &Network,
+    games: usize,
+    seed: u64,
+) -> Result<()> {
+    let worlds = (positions.par_iter().enumerate())
+        .map(|(index, position)| {
+            position
+                .restore(network.schema(), &mut Rng::with_seed(seed ^ index as u64))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<std::result::Result<Vec<World>, String>>()?;
+    let offers: Vec<Offer> = (worlds.par_iter().enumerate())
+        .flat_map_iter(|(index, world)| {
+            [0, 1]
+                .into_iter()
+                .filter_map(move |player| find_offer(index, world, player))
+        })
+        .collect();
+    let every: Vec<&World> = (offers.iter())
+        .flat_map(|offer| PLANS.map(|_| &worlds[offer.position]))
+        .collect();
+    let bought: Vec<AtomicBool> = (0..every.len() * games)
+        .map(|_| AtomicBool::new(false))
+        .collect();
+    let endings = crate::rollout::finish(python, network, &every, games, seed, |number, game| {
+        let case = number / games;
+        let offer = &offers[case / PLANS.len()];
+        let ticks = (game.turn() - positions[offer.position].turn) as usize;
+        if ticks <= 30 && game.owner(offer.city) == Some(offer.player) {
+            bought[number].store(true, Ordering::Relaxed);
+        }
+        let &[start, end] = offer.routes[case % PLANS.len()].get(ticks..ticks + 2)? else {
+            return None;
+        };
+        let can_move = game.owner(start) == Some(offer.player) && game.army(start) > 1;
+        can_move.then_some((
+            offer.player,
+            Some(Attack {
+                start,
+                end,
+                half: false,
+            }),
+        ))
+    })?;
+    let mut out = std::io::stdout().lock();
+    for (case, endings) in endings.chunks(games).enumerate() {
+        let offer = &offers[case / PLANS.len()];
+        let position = &positions[offer.position];
+        let share = |count: usize| count as f32 / games as f32;
+        let payback =
+            position.turn + offer.routes[1].len() as u32 + 2 * offer.price.max(0).cast_unsigned();
+        let bought = &bought[case * games..][..games];
+        writeln!(
+            out,
+            "{}",
+            json!({"replay": position.replay, "turn": position.turn, "seat": offer.player,
+                "plan": PLANS[case % PLANS.len()], "state": position.holdings.state(offer.player),
+                "city": offer.city, "price": offer.price, "stack": offer.stack,
+                "steps": offer.routes[1].len() - 1, "enemy_steps": offer.enemy_steps,
+                "threat": offer.threat,
+                "won": share(endings.iter().filter(|one| one.winner == Some(offer.player)).count()),
+                "bought": share(bought.iter().filter(|one| one.load(Ordering::Relaxed)).count()),
+                "ended_before_payback": share(endings.iter().filter(|one| one.turn < payback).count())})
         )?;
     }
     Ok(())

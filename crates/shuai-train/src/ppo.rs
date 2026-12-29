@@ -21,8 +21,8 @@ use safetensors::tensor::{Dtype, SafeTensors, TensorView, serialize_to_file};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use shuai_net::{
-    Answer, Frame, HORIZONS, Moves, Network, ObservationSchema, OpeningPlan, OpeningStep, PASS, RESOURCES,
-    resources,
+    Answer, Frame, HORIZONS, Moves, Network, ObservationSchema, OpeningPlan, OpeningStep, PASS,
+    RESOURCES, resources,
 };
 use shuai_sim::prelude::*;
 
@@ -270,6 +270,9 @@ impl Settings {
         if !(0.0..=1.0).contains(&self.positions) {
             return Err("positions must be in [0, 1]".into());
         }
+        if self.positions > 0.0 && self.small_maps > 0.0 {
+            return Err("positions replace full games, so they need small_maps=0".into());
+        }
         if self.late_start > 0.0 && (self.skip_opening || self.distance_curriculum) {
             return Err("late_start needs the planned opening".into());
         }
@@ -446,13 +449,16 @@ impl Start {
         let setup = pool.positions[index].setup.clone();
         let frames = [0, 1].map(|_| Frame::random(setup.grid, rng));
         let [first, second] = &seats;
-        let seats = [first.reframed(frames[0].clone()), second.reframed(frames[1].clone())];
+        let seats = [
+            first.reframed(frames[0].clone()),
+            second.reframed(frames[1].clone()),
+        ];
         Self {
             tier: Tier::Full,
             seed,
             log: None,
             homes: [setup.generals[0], setup.generals[1]],
-            limit: game.turn() + RESTART_TICKS,
+            limit: (game.turn() + RESTART_TICKS).min(crate::positions::LIMIT),
             setup,
             game,
             position: Some(index),
@@ -3117,6 +3123,7 @@ mod tests {
             "lambda=-0.1",
             "rival=0.2",
             "dreams=16,dream_steps=64,ticks=64",
+            "positions=0.5,small_maps=1",
         ] {
             assert!(Settings::parse(bad).is_err(), "expected error for `{bad}`");
         }
