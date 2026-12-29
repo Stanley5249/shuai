@@ -696,15 +696,24 @@ pub(crate) fn pick_best_city(
         if matches!(view.terrain[city], Terrain::Player(_)) {
             continue;
         }
-        let d_home = dist_home[city];
-        if d_home > 9 || d_home == INF {
+        // Paths avoid neutral cities, so the way to one ends beside it.
+        let reach = |distances: &[usize]| {
+            let beside = view.grid.neighbors(city).map(|tile| distances[tile]).min();
+            beside.map_or(INF, |distance| distance.saturating_add(1).min(INF))
+        };
+        let d_home = reach(dist_home);
+        if d_home > 9 {
             continue;
         }
         let cost = view.armies[city];
         if cost > 52 || scores.my_army - cost < (scores.opp_army * 55) / 100 {
             continue;
         }
-        let safe_pos = if d_home <= dist_target[city] { 20 } else { -20 };
+        let safe_pos = if d_home <= reach(dist_target) {
+            20
+        } else {
+            -20
+        };
         let score = safe_pos - cost - i32::try_from(d_home).unwrap_or(10) * 3;
         if best.is_none_or(|(s, _)| score > s) {
             best = Some((score, city));
@@ -1151,6 +1160,24 @@ mod tests {
 
     use super::*;
     use crate::Frame;
+
+    #[test]
+    fn picks_a_neutral_city_beside_its_land() {
+        // Paths go around neutral cities, but a path may still end in one.
+        let mut setup: Setup = "A . . . . .\n. 5 . . . .\n. . . . . .\n. . . . . B"
+            .parse()
+            .unwrap();
+        setup.speed = 1.0;
+        let mut game = Game::new(&setup).unwrap();
+        for _ in 0..40 {
+            game.tick();
+        }
+        let view = game.view(0, false);
+        let observer = Observer::new(&view, crate::Frame::new(view.grid).unwrap()).unwrap();
+        let from = |tile| bfs_distances(&view, &observer, &[tile], true);
+        let city = pick_best_city(&view, read_scores(&view), &from(0), &from(23));
+        assert_eq!(city, Some(7));
+    }
 
     #[test]
     fn deepest_first_gather_pulls_outer_leaf_before_inner_tile() {
