@@ -1,18 +1,14 @@
 -- What PPO logs about imagination, the economy and earlier snapshots. Set the variable `runs` to
 -- a folder or a glob of SHUAI_RECORD folders first. Older logs give no rows.
+SET VARIABLE metric_files = (SELECT list(file) FROM glob([getvariable('runs') || '/metrics/*.parquet', getvariable('runs') || '/rounds/*/metrics.parquet']));
 CREATE OR REPLACE TEMP VIEW dream_log AS
-SELECT regexp_replace(filename, '/metrics.jsonl$', '') AS run, * EXCLUDE (filename)
-FROM read_json(getvariable('runs') || '/metrics.jsonl', filename = true,
-    format = 'newline_delimited', columns = {
-        round: 'BIGINT', policy_share: 'DOUBLE', taught_share: 'DOUBLE',
-        economy_mse: 'DOUBLE[]', still_economy_mse: 'DOUBLE[]',
-        league: 'STRUCT(rival_round VARCHAR, games BIGINT, won BIGINT)',
-        dream: 'STRUCT(boards DOUBLE, policy_kl DOUBLE, other_nll DOUBLE, win_mse DOUBLE,
-            critic_mse DOUBLE, still_critic_mse DOUBLE,
-            economy_mse DOUBLE, still_economy_mse DOUBLE, changed DOUBLE, changed_right DOUBLE,
-            wrong_tiles DOUBLE, army_mse DOUBLE, still_army_mse DOUBLE)[]'
-    })
-WHERE round IS NOT NULL;
+SELECT regexp_replace(filename, '/(rounds/[^/]+/metrics|metrics/[^/]+).parquet$', '') AS run,
+       unnest(from_json(payload, '{"round":"BIGINT","policy_share":"DOUBLE","taught_share":"DOUBLE",
+       "economy_mse":"DOUBLE[]","still_economy_mse":"DOUBLE[]",
+       "league":"STRUCT(rival_round VARCHAR, games BIGINT, won BIGINT)",
+       "dream":"STRUCT(boards DOUBLE, policy_kl DOUBLE, other_nll DOUBLE, win_mse DOUBLE, critic_mse DOUBLE, still_critic_mse DOUBLE, economy_mse DOUBLE, still_economy_mse DOUBLE, changed DOUBLE, changed_right DOUBLE, wrong_tiles DOUBLE, army_mse DOUBLE, still_army_mse DOUBLE)[]"}'))
+FROM read_parquet(getvariable('metric_files'), filename=true)
+WHERE (payload::JSON->>'round') IS NOT NULL;
 
 -- One row per round and depth. Depth 0 only decodes the observed position. `still_*` is the error
 -- of expecting no change, which a useful prediction has to beat.

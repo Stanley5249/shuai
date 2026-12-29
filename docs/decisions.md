@@ -78,11 +78,11 @@ Running AdamW on the host required a gradient download and a weight upload every
 
 `shuai-net` holds the network, its CPU evaluator and the policies. It never starts a process. The `shuai` command supplies the TT implementation of `Evaluator`, which runs a Python worker. So every client shares the same policy, and one thread can batch the positions of several games.
 
-## Keep runs in files and accounts in a database
+## Share one database for identities and history
 
-An account is a few bytes that must not get lost, and several commands may change it. So the accounts and defaults are in a small Turso database, behind `shuai-store`. Only that crate depends on Turso.
+A rolling filename can refer to several models over time. A restart can repeat a round. We need to know which weights played each game and which attempt produced a measurement. `shuai-store` records these relationships in the existing local Turso database. It checks conflicts in short transactions and keeps the account tables out of research exports.
 
-A run never changes after it ends, and most of them come from processes that run at the same time. A folder of files needs no lock, survives a crash and copies with `rsync`. DuckDB reads JSON and Parquet directly, so the queries need no import and no second copy that could become stale.
+The trainer publishes completed rounds as Parquet. Large weights, optimizer state and replays stay in files. DuckDB joins the measurements with a temporary export, so there is only one persistent catalog. A backup now needs both the database and the files. See [data](architecture.md#data).
 
 ## Start close and reward land
 

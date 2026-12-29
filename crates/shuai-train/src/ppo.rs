@@ -933,6 +933,8 @@ struct PlayTiming {
 
 #[derive(ParquetRecordWriter)]
 struct PpoUpdate {
+    run_id: String,
+    attempt_id: usize,
     round_id: usize,
     optimizer_step: usize,
     epoch: usize,
@@ -1356,11 +1358,26 @@ impl BackgroundRecorder {
         let (sender, receiver) = sync_channel::<RecordJob>(8);
         let handle = std::thread::spawn(move || {
             let mut active = true;
+            let pending = recorder.pending_metrics();
+            let mut events = Vec::new();
+            let append = |events: &mut Vec<String>, line: &serde_json::Value| {
+                use std::io::Write;
+                let text = line.to_string();
+                if let Err(error) = fs::File::options()
+                    .append(true)
+                    .create(true)
+                    .open(&pending)
+                    .and_then(|mut file| writeln!(file, "{text}"))
+                {
+                    eprintln!("could not journal metrics: {error}");
+                }
+                events.push(text);
+            };
             for job in receiver {
                 match job {
                     RecordJob::Metrics(line) => {
                         if active {
-                            recorder.log_metrics(&line);
+                            append(&mut events, &line);
                         }
                     }
                     RecordJob::Gradients {
@@ -1370,7 +1387,7 @@ impl BackgroundRecorder {
                         line,
                     } => {
                         if active {
-                            recorder.log_metrics(&line);
+                            append(&mut events, &line);
                             recorder.record_gradients(round, step, rows);
                         }
                     }
@@ -1381,11 +1398,17 @@ impl BackgroundRecorder {
                         line,
                     } => {
                         if active {
-                            if let Err(error) = recorder.publish_round(&round, &batches, games) {
+                            append(&mut events, &line);
+                            if let Err(error) = recorder.publish_round(
+                                &round,
+                                &batches,
+                                games,
+                                std::mem::take(&mut events),
+                            ) {
                                 eprintln!("recording stopped at round {}: {error}", round.id);
                                 active = false;
-                            } else {
-                                recorder.log_metrics(&line);
+                            } else if let Err(error) = fs::remove_file(&pending) {
+                                eprintln!("could not clear published metrics: {error}");
                             }
                         }
                     }
@@ -1432,7 +1455,7 @@ impl Drop for BackgroundRecorder {
 ///
 /// `SHUAI_CHECKPOINT` stores an atomic single-file checkpoint (`ppo_v1` + optimizer tensors).
 /// Resuming with `SHUAI_RESUME` restores the exact optimizer, RNGs, active games, and schedule.
-/// `SHUAI_RECORD` receives Parquet rounds and `metrics.jsonl`.
+/// `SHUAI_RECORD` receives Parquet rounds and measurements.
 #[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
 pub fn train(
     python: &str,
@@ -1440,6 +1463,7 @@ pub fn train(
     output: &Path,
     rounds: NonZeroUsize,
     mut rng: Rng,
+    origin: &serde_json::Value,
 ) -> Result<(), Box<dyn Error>> {
     let settings = Settings::from_env()?;
     let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
@@ -1572,9 +1596,6 @@ pub fn train(
                 "obs": state.obs,
                 "tables": TABLES,
             });
-            if state.round == 0 && root.join("metrics.jsonl").exists() {
-                return Err("choose a fresh SHUAI_RECORD directory for PPO".into());
-            }
             Recorder::open(root, state.round + 1, &config).map(BackgroundRecorder::start)
         })
         .transpose()?;
@@ -1746,6 +1767,8 @@ pub fn train(
                         "optimizer update"
                     );
                     batches.push(PpoUpdate {
+                        run_id: writer.run_id.clone(),
+                        attempt_id: writer.attempt_id,
                         round_id: state.round,
                         optimizer_step: state.updates,
                         epoch,
@@ -1860,15 +1883,26 @@ pub fn train(
                 writer.flush();
             }
             let average = stream.device().export_average()?.to_vec();
-            save(output, shape, schema, &average)?;
-            if state.round.is_multiple_of(5 * SAVE) {
-                league.past.push((state.round, average.clone()));
+            let mut origin = origin.clone();
+            origin["settings"] = serde_json::json!(settings);
+            origin["round"] = serde_json::json!(state.round);
+            origin["run_id"] = serde_json::json!(recorder.as_ref().map(|writer| &writer.run_id));
+            let snapshot = state.round.is_multiple_of(5 * SAVE);
+            let retain = state.round == last_round || (snapshot && snapshots.is_some());
+            save(output, shape, schema, &average, origin, retain)?;
+            if snapshot {
+                league.past.push((state.round, average));
             }
             if let Some(folder) = &snapshots
                 && (state.round.is_multiple_of(5 * SAVE) || state.round == last_round)
             {
                 let path = folder.join(format!("round-{:05}.safetensors", state.round));
-                save(&path, shape, schema, &average)?;
+                shuai_store::models::link_output(
+                    &shuai_store::directory().map_err(|e| e.to_string())?,
+                    output,
+                    &path,
+                )
+                .map_err(|e| e.to_string())?;
             }
             if let Some(path) = &checkpoint {
                 state.rng = rng.get_seed();
@@ -1922,6 +1956,9 @@ impl League {
                 .collect::<Result<Vec<_>, _>>()?;
             paths.sort();
             for path in paths {
+                if path.extension().is_some_and(|ext| ext == "json") {
+                    continue;
+                }
                 let mut guest = Network::decode(&fs::read(&path)?)?;
                 if guest.schema() != first.schema() {
                     return Err(format!("{} has incompatible obs schema", path.display()).into());

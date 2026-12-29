@@ -11,7 +11,7 @@ use crate::{Account, Contents, Setting, snapshot};
 
 const USER_ID_LENGTH: usize = 19;
 /// One process at a time can hold the file, and each holds it for a moment.
-const OPEN_ATTEMPTS: u32 = 40;
+const OPEN_ATTEMPTS: u32 = 600;
 const OPEN_PAUSE: Duration = Duration::from_millis(50);
 
 const ACCOUNTS: &str = "CREATE TABLE IF NOT EXISTS accounts (
@@ -36,7 +36,7 @@ const PUT_SETTING: &str = "INSERT INTO settings (name, value) VALUES (?1, ?2)
 /// Only one process at a time can hold it, so drop it before a match starts. Each change writes
 /// a JSON snapshot to `backups/` beside it.
 pub struct Store {
-    connection: Connection,
+    pub(crate) connection: Connection,
     backups: PathBuf,
     _database: Database,
 }

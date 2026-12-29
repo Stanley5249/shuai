@@ -1,6 +1,9 @@
 //! Trains the Shuai network.
 //!
 //! ```text
+//! shuai-train start self-play <seed> <rounds>
+//! shuai-train start ppo <seed> <rounds> [first weights]
+//! shuai-train resume <run-id>
 //! shuai-train export-replay <game.json> <output.gior>
 //! shuai-train imitate <folder of replays> <output> [minutes] [first weights]
 //! shuai-train self-play <seed> <output> <rounds>
@@ -25,6 +28,7 @@ mod dream;
 mod imitation;
 mod library;
 mod loss;
+mod managed;
 mod optimizer;
 mod ppo;
 mod practice;
@@ -39,6 +43,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use fastrand::Rng;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use shuai_net::{Network, Shape};
 
 const BASELINE_SHAPE: Shape = Shape {
@@ -133,6 +139,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
         .init();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(
+        arguments.first().map(String::as_str),
+        Some("start" | "resume")
+    ) {
+        return managed::launch(&arguments);
+    }
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let python = std::env::var("SHUAI_PYTHON").unwrap_or_else(|_| {
         let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.pixi/envs/tt/bin/python");
@@ -160,46 +172,45 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         ["imitate", folder, output, rest @ ..] => {
-            let first = match rest.get(1) {
-                Some(path) => load(path)?,
-                None => Network::random(configured_shape()?, &mut Rng::with_seed(0)),
-            };
+            let (first, origin) = initial(rest.get(1).copied(), &mut Rng::with_seed(0))?;
             let time = minutes(rest.first())?;
-            imitation::imitate(&python, &first, Path::new(folder), Path::new(output), time)
+            imitation::imitate(&python, &first, Path::new(folder), Path::new(output), time, &origin)
         }
         ["self-play", seed, output, rounds] => {
             let mut rng = Rng::with_seed(seed.parse()?);
-            let shape = configured_shape()?;
-            let first = Network::random(shape, &mut rng);
+            let (first, origin) = initial(None, &mut rng)?;
             practice::practice(
                 &python,
                 &first,
                 Path::new(output),
                 practice::Budget::Rounds(rounds.parse()?),
                 rng,
+                &origin,
             )
         }
         ["ppo", seed, output, rounds, rest @ ..] => {
             let mut rng = Rng::with_seed(seed.parse()?);
-            let first = match rest.first() {
-                Some(path) => load(path)?,
-                None => Network::random(configured_shape()?, &mut rng),
-            };
+            let (first, origin) = initial(rest.first().copied(), &mut rng)?;
             let first = match std::env::var("SHUAI_DYNAMICS") {
                 Ok(layers) if first.shape().dynamics == 0 => {
                     first.with_dynamics(layers.parse()?, &mut rng)
                 }
                 _ => first,
             };
-            ppo::train(&python, &first, Path::new(output), rounds.parse()?, rng)
+            ppo::train(&python, &first, Path::new(output), rounds.parse()?, rng, &origin)
         }
-        ["practice", first, output, rest @ ..] => practice::practice(
-            &python,
-            &load(first)?,
-            Path::new(output),
-            practice::Budget::Time(minutes(rest.first())?),
-            Rng::new(),
-        ),
+        ["practice", first, output, rest @ ..] => {
+            let mut rng = Rng::new();
+            let (network, origin) = initial(Some(first), &mut rng)?;
+            practice::practice(
+                &python,
+                &network,
+                Path::new(output),
+                practice::Budget::Time(minutes(rest.first())?),
+                rng,
+                &origin,
+            )
+        }
         ["compare", first, second] => compare::compare(&python, first, second),
         ["rollout", weights, seed, pairs, settings @ ..] => {
             let [first, second] =
@@ -237,7 +248,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
         _ => Err(
-            "use export-replay, imitate, self-play, ppo, practice, compare, rollout, bank, trial or serve".into(),
+            "use start, resume, export-replay, imitate, self-play, ppo, practice, compare, rollout, bank, trial or serve".into(),
         ),
     }
 }
@@ -248,28 +259,80 @@ fn load_answers(path: &str) -> Result<Network, Box<dyn Error>> {
 }
 
 fn load(path: &str) -> Result<Network, Box<dyn Error>> {
+    let path = if Path::new(path).is_file() {
+        Path::new(path).to_owned()
+    } else {
+        shuai_store::models::resolve(&shuai_store::directory().map_err(|e| e.to_string())?, path)
+            .map_err(|e| e.to_string())?
+    };
     Ok(Network::decode(&fs::read(path)?)?)
 }
 
-/// Writes a file next to the output first, so a stopped run leaves a whole file.
+fn initial(path: Option<&str>, rng: &mut Rng) -> Result<(Network, Value), Box<dyn Error>> {
+    device::native_optimizer()?;
+    let seed = rng.get_seed();
+    let (first, parent) = if let Some(path) = path {
+        let data = fs::read(
+            shuai_store::models::freeze(
+                &shuai_store::directory().map_err(|e| e.to_string())?,
+                Path::new(path),
+            )
+            .map_err(|e| e.to_string())?,
+        )?;
+        (
+            Network::decode(&data)?,
+            Some(format!("{:x}", Sha256::digest(&data))),
+        )
+    } else {
+        (Network::random(configured_shape()?, rng), None)
+    };
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let resume = if matches!(
+        args.first().map(String::as_str),
+        Some("ppo" | "self-play" | "practice")
+    ) {
+        std::env::var_os("SHUAI_RESUME")
+            .map(|path| -> std::io::Result<String> {
+                let mut hash = Sha256::new();
+                std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
+                Ok(format!("{:x}", hash.finalize()))
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let session = getrandom::u64().map_err(std::io::Error::other)?;
+    let origin = json!({
+        "kind": "training",
+        "seed": seed,
+        "arguments": args,
+        "initial_sha256": parent,
+        "resume_sha256": resume,
+        "export_session": format!("{session:016x}"),
+        "trainer_sha256": format!("{:x}", Sha256::digest(fs::read(std::env::current_exe()?)?)),
+        "record": std::env::var("SHUAI_RECORD").ok(),
+        "ppo": std::env::var("SHUAI_PPO").ok(),
+    });
+    Ok((first, origin))
+}
+
 fn save(
     output: &Path,
     shape: Shape,
     schema: shuai_net::ObservationSchema,
     weights: &[f32],
+    origin: Value,
+    retain: bool,
 ) -> Result<(), Box<dyn Error>> {
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
+    let data = Network::new(shape, weights.to_vec())
+        .with_schema(schema)
+        .encode();
+    let root = shuai_store::directory().map_err(|e| e.to_string())?;
+    if retain {
+        shuai_store::models::publish(&root, output, &data, origin, true)
+            .map_err(|e| e.to_string())?;
+    } else {
+        shuai_store::models::rolling(&root, output, &data).map_err(|e| e.to_string())?;
     }
-    let mut name = output.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".partial.{}", std::process::id()));
-    let partial = output.with_file_name(name);
-    fs::write(
-        &partial,
-        Network::new(shape, weights.to_vec())
-            .with_schema(schema)
-            .encode(),
-    )?;
-    fs::rename(partial, output)?;
     Ok(())
 }

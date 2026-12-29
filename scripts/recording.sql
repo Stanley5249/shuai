@@ -11,8 +11,10 @@ CREATE OR REPLACE TEMP VIEW rounds AS
     UNION ALL BY NAME SELECT NULL::VARCHAR AS run_id, NULL::UBIGINT AS attempt_id,
         NULL::FLOAT AS value_explained, NULL::FLOAT AS advantage_deviation WHERE false;
 CREATE OR REPLACE TEMP VIEW updates AS
-    SELECT u.*, r.run_id, r.attempt_id
-    FROM records('updates', true) u JOIN rounds r USING (run, round_id)
+    SELECT u.* EXCLUDE (run_id, attempt_id), r.run_id, r.attempt_id
+    FROM (FROM records('updates', true)
+          UNION ALL BY NAME SELECT NULL::VARCHAR AS run_id, NULL::UBIGINT AS attempt_id WHERE false) u
+    JOIN rounds r USING (run, round_id)
     UNION ALL BY NAME SELECT NULL::FLOAT AS grad_clip, NULL::BIGINT AS hidden_samples,
         NULL::FLOAT AS hidden_nll_sum, NULL::FLOAT AS policy_logit_span,
         NULL::FLOAT AS policy_grad_rms, NULL::BIGINT AS epoch, NULL::FLOAT AS kl,

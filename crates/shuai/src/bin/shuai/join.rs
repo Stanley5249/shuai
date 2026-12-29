@@ -156,20 +156,27 @@ pub async fn run(
     shutdown: &CancellationToken,
 ) -> Result<()> {
     // The device can take seconds to load, which would block the server of `play`.
-    let owned = specs.to_vec();
+    let mut owned = specs.to_vec();
+    let record = matches!(entry.at, At::Generals);
     let players = tokio::task::spawn_blocking(move || {
+        if record {
+            for spec in &mut owned {
+                spec.freeze()?;
+            }
+        }
         let games = owned.len();
         Player::load(&owned, compute, games, true)
     });
     let players = players.await.into_diagnostic()??;
-    let run = matches!(entry.at, At::Generals)
+    let frozen: Vec<_> = players.iter().map(|p| p.spec.clone()).collect();
+    let run = record
         .then(|| {
             let names: Vec<_> = players.iter().map(|it| it.spec.username()).collect();
             Run::create(
                 Kind::Play,
                 &format!("play-{}", names.join("-")),
                 specs.iter().map(ToString::to_string).collect(),
-                runs::inputs(specs, compute.device)?,
+                runs::inputs(&frozen, compute.device)?,
                 Schedule {
                     device: Some(compute.device.name().to_owned()),
                     ..Schedule::default()

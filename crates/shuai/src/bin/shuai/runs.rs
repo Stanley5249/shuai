@@ -2,10 +2,12 @@
 //!
 //! `scripts/catalog.sql` queries all of them.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use shuai_store::research::{self, Record};
+use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde::{Deserialize, Serialize};
@@ -14,7 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::device::Device;
 use crate::spec::Spec;
 
-/// What a run was, in `run.json`.
+/// The schedule and inputs of a run.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Info {
     pub run_id: String,
@@ -63,7 +65,7 @@ pub struct Schedule {
     pub terrain: Option<String>,
 }
 
-/// One line of `games.jsonl`.
+/// One result.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Game {
     pub opponent: String,
@@ -93,7 +95,7 @@ pub enum Outcome {
     Invalid,
 }
 
-/// One line of `metrics.jsonl`.
+/// One measurement.
 #[derive(Debug, Serialize)]
 pub struct Metric<'a> {
     pub contender: &'a str,
@@ -102,7 +104,7 @@ pub struct Metric<'a> {
     pub value: f64,
 }
 
-/// What a duel writes to `finish.json` after its last game.
+/// The final input check of a duel.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Finish {
     /// Whether a file of `Info::files` was another one at the end, so that nobody can tell which
@@ -113,6 +115,7 @@ pub struct Finish {
 /// A new folder of a run.
 pub struct Run {
     pub folder: PathBuf,
+    next: AtomicI64,
 }
 
 impl Run {
@@ -143,14 +146,23 @@ impl Run {
         };
         let is_safe = |letter: char| letter.is_ascii_alphanumeric() || "-_.".contains(letter);
         let name = name.replace(|letter| !is_safe(letter), "-");
-        let runs = shuai_store::directory()?.join("runs");
+        let runs = shuai_store::layout::runs()?;
         fs::create_dir_all(&runs).into_diagnostic()?;
         let folder = create_folder(
             &runs,
             &format!("{}-{name}", now.strftime("%Y-%m-%d-%H%M%S")),
         )?;
-        let run = Self { folder };
-        run.write("run.json", &info)?;
+        let run = Self {
+            folder: folder.canonicalize().into_diagnostic()?,
+            next: AtomicI64::new(0),
+        };
+        research::write(
+            &shuai_store::directory()?,
+            &[Record::Run {
+                folder: run.folder.display().to_string(),
+                manifest: serde_json::to_string(&info).into_diagnostic()?,
+            }],
+        )?;
         println!("Recording {}", run.folder.display());
         Ok(run)
     }
@@ -161,22 +173,30 @@ impl Run {
         serde_json::to_writer(file, value).into_diagnostic()
     }
 
-    /// Adds a line to `games.jsonl`.
     pub fn add_game(&self, game: &Game) -> Result<()> {
-        self.append("games.jsonl", game)
+        self.add_games(std::slice::from_ref(game))
     }
 
-    /// Adds a line to `metrics.jsonl`.
-    pub fn add_metric(&self, metric: &Metric) -> Result<()> {
-        self.append("metrics.jsonl", metric)
+    pub fn add_games(&self, games: &[Game]) -> Result<()> {
+        let mut rows = Vec::with_capacity(games.len());
+        for game in games {
+            rows.push(Record::Game {
+                folder: self.folder.display().to_string(),
+                number: self.next.fetch_add(1, Ordering::Relaxed),
+                details: serde_json::to_string(game).into_diagnostic()?,
+            });
+        }
+        research::record(&shuai_store::directory()?, &rows)
     }
 
-    fn append(&self, name: &str, line: &impl Serialize) -> Result<()> {
-        let mut text = serde_json::to_string(line).into_diagnostic()?;
-        text.push('\n');
-        let path = self.folder.join(name);
-        let file = OpenOptions::new().create(true).append(true).open(path);
-        (file.and_then(|mut file| file.write_all(text.as_bytes()))).into_diagnostic()
+    pub fn finish(&self, finish: &Finish) -> Result<()> {
+        research::write(
+            &shuai_store::directory()?,
+            &[Record::Finish {
+                folder: self.folder.display().to_string(),
+                details: serde_json::to_string(finish).into_diagnostic()?,
+            }],
+        )
     }
 }
 
@@ -223,23 +243,23 @@ pub fn hash(paths: impl IntoIterator<Item = PathBuf>) -> Result<Vec<Input>> {
 
 /// Returns the folder of the games that the page lists.
 pub fn replays() -> Result<PathBuf> {
-    Ok(shuai_store::directory()?.join("replays"))
+    shuai_store::layout::replays()
 }
 
-/// Reads `run.json`, the games and `finish.json` of a finished duel.
+/// Reads the schedule and every result of a finished duel.
 pub fn read(folder: &Path) -> Result<(Info, Vec<Game>, Finish)> {
-    let read = |name| {
-        let path = folder.join(name);
-        let text = fs::read_to_string(&path).into_diagnostic();
-        text.wrap_err_with(|| format!("cannot read {}", path.display()))
-    };
-    let info = serde_json::from_str(&read("run.json")?).into_diagnostic()?;
-    let games = (read("games.jsonl")?.lines())
-        .map(serde_json::from_str)
-        .collect::<Result<_, _>>();
-    let finish = read("finish.json").wrap_err("the run did not finish")?;
-    let finish = serde_json::from_str(&finish).into_diagnostic()?;
-    Ok((info, games.into_diagnostic()?, finish))
+    let path = folder.canonicalize().into_diagnostic()?;
+    let (info, rows, finish) = research::read(&shuai_store::directory()?, &path.to_string_lossy())?;
+    let info = info.ok_or_else(|| miette!("unknown run {}", folder.display()))?;
+    let finish = finish.ok_or_else(|| miette!("the run did not finish"))?;
+    Ok((
+        serde_json::from_str(&info).into_diagnostic()?,
+        rows.iter()
+            .map(|s| serde_json::from_str(s))
+            .collect::<Result<_, _>>()
+            .into_diagnostic()?,
+        serde_json::from_str(&finish).into_diagnostic()?,
+    ))
 }
 
 /// Paired bootstrap 95% confidence interval on total wins across paired maps (`pair_wins[i]` in `0..=2`).

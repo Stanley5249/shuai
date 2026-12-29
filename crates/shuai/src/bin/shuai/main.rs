@@ -11,6 +11,7 @@ mod duel;
 mod join;
 mod runs;
 mod spec;
+mod storage;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -32,8 +33,8 @@ const DEFAULT_PORT: u16 = 8080;
 /// Play, watch and compare generals.io bots.
 ///
 /// A <BOT> is `policy[key=value,...]:weights`, such as `V4800`, `planned:V4800` or
-/// `rollout[games=64,depth=16]:other/model.safetensors`. A bare name is a file in the `networks`
-/// folder of `shuai directory`. The policies are raw (the default), planned, standard, rollout
+/// `rollout[games=64,depth=16]:other/model.safetensors`. A bare name or SHA-256 prefix identifies
+/// archived weights. The policies are raw (the default), planned, standard, rollout
 /// and served.
 #[derive(Debug, Parser)]
 #[command(version)]
@@ -44,6 +45,12 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Manage immutable weights.
+    #[command(subcommand)]
+    Model(storage::Model),
+    /// Inspect and migrate research records.
+    #[command(subcommand)]
+    Storage(storage::Storage),
     /// Play against a bot in the browser, or watch several bots play each other.
     Play(PlayArgs),
     /// Let a bot join a room on this computer or at generals.io.
@@ -120,6 +127,8 @@ fn main() -> Result<()> {
         )
         .init();
     match Cli::parse().command {
+        Command::Model(cmd) => storage::model(cmd),
+        Command::Storage(cmd) => storage::storage(cmd),
         Command::Arena(args) => arena::run(&args),
         Command::Audit { folder } => duel::audit(&folder),
         Command::Directory => {
@@ -162,7 +171,11 @@ async fn online(command: Command) -> Result<()> {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
             play(args, &shutdown).await?;
         }
-        Command::Arena(_) | Command::Audit { .. } | Command::Directory => {
+        Command::Storage(_)
+        | Command::Model(_)
+        | Command::Arena(_)
+        | Command::Audit { .. }
+        | Command::Directory => {
             unreachable!("they wait for nothing")
         }
     }

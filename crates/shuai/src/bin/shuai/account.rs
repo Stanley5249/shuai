@@ -116,6 +116,7 @@ async fn check() -> Result<()> {
 async fn register(username: &str) -> Result<()> {
     let store = Store::open().await?;
     let user_id = store.reserve_user_id(username).await?;
+    drop(store);
     let (_client, tx, mut rx) = connect()?;
     let existing = tx.get_username(user_id.clone()).await.into_diagnostic()?;
     if existing.is_none() {
@@ -133,7 +134,10 @@ async fn register(username: &str) -> Result<()> {
     if confirmed.as_deref() != Some(username) {
         return Err(miette!("generals.io knows the account as {confirmed:?}"));
     }
-    store.confirm_registration(username, &user_id).await?;
+    Store::open()
+        .await?
+        .confirm_registration(username, &user_id)
+        .await?;
     println!("Registered {username:?}");
     Ok(())
 }

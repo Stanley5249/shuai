@@ -1,6 +1,6 @@
+use shuai_store::research::{self, Record};
 use std::error::Error;
 use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -38,6 +38,8 @@ struct RoundSummary {
 
 #[derive(ParquetRecordWriter)]
 pub(super) struct Update {
+    run_id: String,
+    attempt_id: usize,
     round_id: usize,
     optimizer_step: usize,
     learning_rate: f32,
@@ -57,6 +59,7 @@ pub(super) struct Update {
 
 impl Update {
     pub(super) fn new(
+        recorder: &Recorder,
         round_id: usize,
         optimizer_step: usize,
         learning_rate: f32,
@@ -66,6 +69,8 @@ impl Update {
     ) -> Self {
         let n = m.boards.max(1.0);
         Self {
+            run_id: recorder.run_id.clone(),
+            attempt_id: recorder.attempt_id,
             round_id,
             optimizer_step,
             learning_rate,
@@ -391,24 +396,32 @@ impl Recorder {
             .append(true)
             .open(root.join(".lock"))?;
         lock.try_lock()?;
-        let manifest = root.join("run.json");
-        let mut run = if manifest.exists() {
-            let old: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+        let folder = root.canonicalize()?.display().to_string();
+        #[cfg(test)]
+        let data = root.join("data");
+        #[cfg(not(test))]
+        let data = shuai_store::directory().map_err(|e| e.to_string())?;
+        let (previous, _, _) = research::read(&data, &folder).map_err(|e| e.to_string())?;
+        let mut run = if let Some(previous) = previous {
+            let old: Value = serde_json::from_str(&previous)?;
             if start == 1 || old["config"] != *config {
                 return Err("choose a fresh SHUAI_RECORD directory or resume the same run".into());
             }
             old
         } else {
             if fs::read_dir(&rounds)?.next().is_some() {
-                return Err("missing run.json for existing rounds".into());
+                return Err("missing database record for existing rounds".into());
             }
             json!({"config": config, "attempts": []})
         };
         if run.get("run_id").is_none() {
-            run["run_id"] = json!(format!(
+            run["run_id"] = json!(std::env::var("SHUAI_RUN_ID").unwrap_or(format!(
                 "{:016x}",
                 getrandom::u64().map_err(std::io::Error::other)?
-            ));
+            )));
+            if let Ok(launch) = std::env::var("SHUAI_LAUNCH") {
+                run["launch"] = serde_json::from_str(&launch)?;
+            }
         }
         let run_id = run["run_id"]
             .as_str()
@@ -420,12 +433,18 @@ impl Recorder {
         let attempt_id = attempts.len() + 1;
         attempts.push(json!({
             "attempt_id":attempt_id, "compression":"zstd-1",
+            "flight": std::env::var("TT_PILOT_FLIGHT").ok(),
             "first_round": start, "revision": revision, "dirty": dirty,
             "started_unix_s": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?.as_secs(),
         }));
-        let tmp = tempfile::NamedTempFile::new_in(&root)?;
-        serde_json::to_writer_pretty(&tmp, &run)?;
-        tmp.persist(manifest)?;
+        research::write(
+            &data,
+            &[Record::Run {
+                folder,
+                manifest: run.to_string(),
+            }],
+        )
+        .map_err(|e| e.to_string())?;
         // A restart can roll back several rounds to the last durable checkpoint.
         for item in fs::read_dir(&rounds)? {
             let entry = item?;
@@ -440,31 +459,6 @@ impl Recorder {
                 fs::rename(entry.path(), archive.join(entry.file_name()))?;
             }
         }
-        let metrics = root.join("metrics.jsonl");
-        if start > 1 && metrics.exists() {
-            let raw = fs::read_to_string(&metrics)?;
-            let mut kept = String::with_capacity(raw.len());
-            let mut rolled_back = false;
-            for line in raw.lines() {
-                let keep = serde_json::from_str::<Value>(line)
-                    .ok()
-                    .and_then(|v| v.get("round").and_then(Value::as_u64))
-                    .is_none_or(|round| round < start as u64);
-                if keep {
-                    kept.push_str(line);
-                    kept.push('\n');
-                } else {
-                    rolled_back = true;
-                }
-            }
-            if rolled_back {
-                fs::create_dir_all(&archive)?;
-                fs::write(archive.join("metrics.jsonl"), &raw)?;
-                let tmp = tempfile::NamedTempFile::new_in(&root)?;
-                fs::write(tmp.path(), kept)?;
-                tmp.persist(&metrics)?;
-            }
-        }
         Ok(Self {
             root,
             lock,
@@ -474,14 +468,47 @@ impl Recorder {
         })
     }
 
-    pub(crate) fn log_metrics(&self, line: &Value) {
-        let file = File::options()
-            .create(true)
-            .append(true)
-            .open(self.root.join("metrics.jsonl"));
-        if let Err(error) = file.and_then(|mut file| writeln!(file, "{line}")) {
-            eprintln!("could not append PPO metrics: {error}");
+    pub(crate) fn pending_metrics(&self) -> PathBuf {
+        self.root
+            .join(format!(".attempt-{}.pending", self.attempt_id))
+    }
+
+    fn share_round(&self, dir: &Path) -> std::io::Result<()> {
+        let Some(flight) = std::env::var_os("TT_PILOT_FLIGHT") else {
+            return Ok(());
+        };
+        let tables = PathBuf::from(flight).join("tables");
+        let parent = tables.join(format!("shuai_{}_{}", self.run_id, self.attempt_id));
+        fs::create_dir_all(&parent)?;
+        if std::env::var_os("TT_METAL_FLIGHT_RECORDER").is_some() {
+            let view = tables.join("training.sql");
+            if !view.exists() {
+                use std::io::Write;
+                let mut file = tempfile::NamedTempFile::new_in(&tables)?;
+                file.write_all(include_bytes!("../../../../scripts/training.sql"))?;
+                if let Err(error) = file.persist_noclobber(view)
+                    && error.error.kind() != std::io::ErrorKind::AlreadyExists
+                {
+                    return Err(error.error);
+                }
+            }
         }
+        let destination = parent.join(dir.file_name().expect("round directory"));
+        let stage = tempfile::tempdir_in(&parent)?;
+        for file in fs::read_dir(dir)? {
+            let file = file?;
+            if file.path().extension().is_some_and(|ext| ext == "parquet") {
+                let link = stage.path().join(file.file_name());
+                if let Err(error) = fs::hard_link(file.path(), &link) {
+                    if error.kind() != std::io::ErrorKind::CrossesDevices {
+                        return Err(error);
+                    }
+                    fs::copy(file.path(), link)?;
+                }
+            }
+        }
+        fs::rename(stage.path(), destination)?;
+        Ok(())
     }
 
     pub(crate) fn record_gradients(
@@ -522,6 +549,7 @@ impl Recorder {
             },
             updates,
             records,
+            Vec::new(),
         )
     }
 
@@ -530,17 +558,23 @@ impl Recorder {
         round: &Round,
         updates: &[T],
         finished: Vec<GameRecord>,
+        events: Vec<String>,
     ) -> Result<()>
     where
         for<'a> &'a [T]: RecordWriter<T>,
     {
         let stage = tempfile::tempdir_in(&self.root)?;
         write(&stage.path().join("updates.parquet"), updates)?;
+        if !events.is_empty() {
+            shuai_store::metrics::publish(&stage.path().join("metrics.parquet"), events)
+                .map_err(|e| e.to_string())?;
+        }
         self.write_round(stage.path(), round, updates.len(), finished)?;
-        fs::rename(
-            stage.path(),
-            self.root.join("rounds").join(format!("{:06}", round.id)),
-        )?;
+        let dir = self.root.join("rounds").join(format!("{:06}", round.id));
+        fs::rename(stage.path(), &dir)?;
+        if let Err(error) = self.share_round(&dir) {
+            eprintln!("could not attach measurements to tt-pilot: {error}");
+        }
         self.gradients.clear();
         Ok(())
     }
@@ -719,6 +753,7 @@ mod tests {
             turns: table.game.turn(),
         };
         let update = Update::new(
+            &writer,
             1,
             1,
             0.001,

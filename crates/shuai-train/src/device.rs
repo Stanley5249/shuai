@@ -136,19 +136,7 @@ impl Device {
         if ticks.is_some() && (shape.dynamics > 0) != dreams.is_some() {
             return Err("a network with dynamics learns from dreams, and only that one".into());
         }
-        let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
-        let native_optimizer = !cpu_optimizer;
-
-        if !native_optimizer {
-            for key in ["SHUAI_CHECKPOINT", "SHUAI_RESUME"] {
-                if std::env::var_os(key).is_some() {
-                    return Err(format!(
-                        "{key} requires the TT optimizer. Unset SHUAI_CPU_OPTIMIZER."
-                    )
-                    .into());
-                }
-            }
-        }
+        let native_optimizer = native_optimizer()?;
         let mut end = 0;
         let mut part = |bytes: usize| {
             let start = end;
@@ -719,6 +707,22 @@ fn numbers_mut<T: Plain>(bytes: &mut [u8]) -> &mut [T] {
 
 fn write(bytes: &mut [u8], weights: &[f32]) {
     numbers_mut(bytes).copy_from_slice(weights);
+}
+
+pub(crate) fn native_optimizer() -> Result<bool, Box<dyn Error>> {
+    let cpu_optimizer = std::env::var("SHUAI_CPU_OPTIMIZER").as_deref() == Ok("1");
+    let native_optimizer = !cpu_optimizer;
+
+    if !native_optimizer {
+        for key in ["SHUAI_CHECKPOINT", "SHUAI_RESUME"] {
+            if std::env::var_os(key).is_some() {
+                return Err(
+                    format!("{key} requires the TT optimizer. Unset SHUAI_CPU_OPTIMIZER.").into(),
+                );
+            }
+        }
+    }
+    Ok(native_optimizer)
 }
 
 #[cfg(test)]

@@ -144,7 +144,12 @@ pub async fn run(args: Args) -> Result<()> {
     if args.pairs == 0 || last.is_none() {
         return Err(miette!("the seeds of all pairs must stay below 2^32"));
     }
-    let contenders = [args.first, args.second];
+    let mut contenders = [args.first, args.second];
+    for player in &mut contenders {
+        if let Contender::Bot(spec) = player {
+            spec.freeze()?;
+        }
+    }
     let pool = (args.pool.as_ref())
         .map(|path| fs::read(path).into_diagnostic())
         .transpose()?;
@@ -194,7 +199,7 @@ pub async fn run(args: Args) -> Result<()> {
             let setup = setup.clone();
             let contenders = contenders.clone();
             games.spawn(async move {
-                let _job = jobs.acquire_owned().await.into_diagnostic()?;
+                let permit = jobs.acquire_owned().await.into_diagnostic()?;
                 let played = play(&contenders, seat, setup, &run.folder, compute).await;
                 let game = record(&contenders[1], seed, seat, played);
                 println!(
@@ -202,7 +207,10 @@ pub async fn run(args: Args) -> Result<()> {
                     game.outcome,
                     game.error.as_deref().unwrap_or("")
                 );
-                run.add_game(&game)
+                drop(permit);
+                tokio::task::spawn_blocking(move || run.add_game(&game))
+                    .await
+                    .into_diagnostic()?
             });
         }
     }
@@ -210,7 +218,7 @@ pub async fn run(args: Args) -> Result<()> {
         game.into_diagnostic()??;
     }
     let inputs_changed = hash(&contenders, compute.device)? != files;
-    run.write("finish.json", &Finish { inputs_changed })?;
+    run.finish(&Finish { inputs_changed })?;
     audit(&run.folder)
 }
 

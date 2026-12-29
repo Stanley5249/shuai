@@ -32,9 +32,10 @@ Rust starts a Python worker and shares a memory-mapped file with it. The worker 
 Run `pixi install -e tt` on a two-chip N300d host or set `SHUAI_PYTHON` to a compatible Python executable. Run the examples from the repository root in the same shell.
 
 ```sh
-out=$(mktemp -d)
-cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
+tt-pilot run cargo run --release -p shuai-train -- start self-play 731 12
 ```
+
+The trainer prints a run ID. Set `out="$(cargo shuai directory)/training/$id"` for the examples below. Use `tt-pilot run cargo run --release -p shuai-train -- resume "$id"` after an interruption. See [model storage](models.md) for the files and checks.
 
 Each round advances 512 games by 128 ticks. Search guides move selection. The curriculum moves from tactical positions to full maps. Only completed games with a winner enter the replay buffer. The trainer learns from these moves and discounted outcomes once it has at least 16 episodes. Report truncations and actual update counts. Frequent truncation reduces the supply of training labels. Equal round budgets can yield different amounts of learning.
 
@@ -45,11 +46,10 @@ Use generated maps for training, arena games and smoke tests. A new generator se
 `ppo` replaces search targets with proximal policy optimization on games between copies of one policy. Each decision needs one forward pass, so a round of 65,536 decisions takes about five seconds. The rewards read true land, army and cities from the simulator. The policy reads only its own observations. Full maps start where the planned opening ends, so judge the weights with `planned:`.
 
 ```sh
-SHUAI_RECORD="$out" SHUAI_SNAPSHOTS="$out/snaps" SHUAI_CHECKPOINT="$out/state.safetensors" \
-    cargo run --release -p shuai-train -- ppo 731 "$out/model.safetensors" 300
+tt-pilot run cargo run --release -p shuai-train -- start ppo 731 300
 ```
 
-A path after the round count continues from those weights. `SHUAI_PPO="rate=1e-4,entropy=0.001"` overrides the settings that `metrics.jsonl` lists on its first line. Read these fields before trusting a run.
+A model name or path after the round count starts a new run from those weights. `SHUAI_PPO="rate=1e-4,entropy=0.001"` overrides the settings recorded in the first metrics event. Read these fields before trusting a run.
 
 - `value_explained` compares the critic with the shaped, bootstrapped return target. Check match results separately.
 - `entropy` close to `uniform_entropy` means random play.
@@ -103,7 +103,7 @@ cargo run --release --example foresee -- "$p" "$p" 24 7600000 "$out/foresee"
 
 `foresee` measures how far the imagined positions drift and how well the economy fits games that nobody trained on. `habits` counts waiting, loops, captures and the largest army in replays.
 
-Both trainers publish the Parquet tables below. PPO also appends to `metrics.jsonl` for live readers. Each attempt starts with its settings. Use Parquet for rollback-aware analysis. Burn-in games that finish before round one are excluded. Games still in progress retain their opening and burn-in moves for replay. Sampled decisions begin at `warmup_ticks`.
+Both trainers publish the Parquet tables below. PPO publishes `metrics.parquet` with each completed round. Each attempt starts with its settings. Use Parquet for rollback-aware analysis. Burn-in games that finish before round one are excluded. Games still in progress retain their opening and burn-in moves for replay. Sampled decisions begin at `warmup_ticks`.
 
 ### Inspect self-play
 
@@ -156,7 +156,7 @@ The trainer writes Parquet with Zstd level 1. DuckDB reads completed rounds dire
 - `updates` records optimizer steps, pre-clip gradient norms and batch means. `general_probability` is the mean probability assigned to the true location.
 - `games` includes timeouts with a null winner. `player_games` records the first observed enemy tile, first observed enemy general and first executed attack on that general. Attack and final score data come from the simulator after play.
 
-The trainer publishes each complete directory under `rounds/` by rename. `run.json` records settings and restart points. On resume, rounds after the restored checkpoint move to `superseded/`. A recording failure prints a warning and stops recording. Training and checkpointing continue independently. Check for missing round numbers before comparing results.
+The trainer publishes each complete directory under `rounds/` by rename. The database records settings and restart points. On resume, rounds after the restored checkpoint move to `superseded/`. A recording failure prints a warning and stops recording. Training and checkpointing continue independently. Check for missing round numbers before comparing results.
 
 ### Diagnose a training update
 
@@ -203,6 +203,8 @@ SELECT run_id, attempt_id, round_id, optimizer_step, kl,
 FROM flight_updates(getvariable('runs') || '/spans.json')
 ORDER BY step_ms DESC LIMIT 20;
 ```
+
+The trainer attaches completed Parquet tables to the current flight. `tt-pilot query 42 "FROM updates"` reads the losses during training. With operation recording, `tt-pilot query 42 "FROM training"` joins updates to host and chip times. The [tt-pilot guide](https://github.com/Stanley5249/tt-pilot/blob/main/docs/usage.md#add-your-own-measurements) explains how to add more views. To see whether the card waits for the host, compare `ns` with `wait_for_host_ns` in `replays`. Leave `--record` off for long runs.
 
 The join uses all four IDs and leaves unmatched durations null. Rust times include IPC. Worker spans include host waits and can end before queued kernels finish. Use the flight timeline for device time. Rollout and bootstrap `shuai.answer` calls have step zero. Burn-in precedes the first tagged round.
 
@@ -302,6 +304,6 @@ Reserve seeds from 2^31 through 2^32 - 1 for external games. Choose the first se
 
 Record the code revision, checkpoint hash, training seed and budget, policy, opponent revision, seed range and audit result. Label short runs as smoke tests. If the audit fails, preserve the failed run and investigate it before reporting a score. A failed game cannot be replaced by dropping its map or keeping only the other seat.
 
-The runner records the schedule and file hashes in `run.json`, results from the first bot's perspective in `games.jsonl` and one replay per game. Record dependencies behind wrappers separately. A game without a winner at turn 2,000 is a draw. A crash, disconnect or wall timeout invalidates the run. For ladder runs the audit checks the hash of `pool.json`, recomputes `sample.json` and checks each replay against its assigned board. Without a pool it labels the run as development only and regenerates maps from seeds. In both modes it checks both seats, requires executed moves from both players and replays each result. A replay omits idle turns after the final order, so only the server log establishes the draw deadline.
+The runner stores the schedule, file hashes and results from the first bot's perspective in the database. It saves one replay file per game. Record dependencies behind wrappers separately. A game without a winner at turn 2,000 is a draw. A crash, disconnect or wall timeout invalidates the run. For ladder runs the audit checks the hash of `pool.json`, recomputes `sample.json` and checks each replay against its assigned board. Without a pool it labels the run as development only and regenerates maps from seeds. In both modes it checks both seats, requires executed moves from both players and replays each result. A replay omits idle turns after the final order, so only the server log establishes the draw deadline.
 
 [Average Joe](https://github.com/strakam/AverageJoe) and [Zerov3](https://github.com/strakam/Zerov3) remain unverified until each has an authenticated checkpoint and a tested client. A retrained or distilled model gets its own name and belongs in development.

@@ -31,6 +31,7 @@ fn resumed_self_play_matches_an_uninterrupted_run() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_shuai-train"));
         command
             .current_dir(dir.path())
+            .env("SHUAI_DATA", dir.path().join("data"))
             .env("TT_METAL_LOGS_PATH", dir.path().join("logs"))
             .env_remove("SHUAI_SNAPSHOTS")
             .env_remove("SHUAI_RECORD")
@@ -96,7 +97,7 @@ fn resumed_ppo_matches_an_uninterrupted_run_bit_for_bit() {
     for name in ["continuous", "resumed"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_shuai-train"));
         command
-            .current_dir(dir.path())
+            .current_dir(dir.path()).env("SHUAI_DATA",dir.path().join("data"))
             .env("TT_METAL_LOGS_PATH", dir.path().join("logs"))
             .env("SHUAI_SHAPE", "tiny")
             .env("SHUAI_ARCH", "geovit")
@@ -111,7 +112,7 @@ fn resumed_ppo_matches_an_uninterrupted_run_bit_for_bit() {
             .args(["ppo", "731", name, "3"])
             .stdout(Stdio::piped());
         if name == "continuous" {
-            // Also verify metrics.jsonl rollback when resuming into the same record directory.
+            // Resume in place to exercise rollback.
             command.env("SHUAI_RECORD", &record_dir);
         }
         if name == "resumed" {
@@ -135,22 +136,17 @@ fn resumed_ppo_matches_an_uninterrupted_run_bit_for_bit() {
         }
         assert!(run.wait().unwrap().success());
     }
-    // Verify metrics.jsonl was rolled back cleanly (only one round 2 and one round 3 entry).
-    let metrics = fs::read_to_string(record_dir.join("metrics.jsonl")).unwrap();
-    let r2_count = metrics
-        .lines()
-        .filter(|l| l.contains("\"round\":2,"))
-        .count();
-    let r3_count = metrics
-        .lines()
-        .filter(|l| l.contains("\"round\":3,"))
-        .count();
-    assert_eq!(
-        (r2_count, r3_count),
-        (1, 1),
-        "metrics.jsonl rollback failed"
-    );
-    assert!(record_dir.join("superseded/1/metrics.jsonl").is_file());
+    for round in ["000002", "000003"] {
+        for parent in ["rounds", "superseded/1"] {
+            assert!(
+                record_dir
+                    .join(parent)
+                    .join(round)
+                    .join("metrics.parquet")
+                    .is_file()
+            );
+        }
+    }
 
     // Verify both weights AND full optimizer/PPO checkpoint tensors match bit-for-bit!
     for suffix in [".ppo.state", ""] {

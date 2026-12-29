@@ -110,18 +110,24 @@ impl Spec {
         &self.source
     }
 
-    /// Returns the file of the weights, unless another process holds them. A bare name such as
-    /// `V4800` is a file in the `networks` folder that every checkout shares.
+    pub fn freeze(&mut self) -> Result<()> {
+        if let Some(path) = self.weights()? {
+            self.source = shuai_store::models::freeze(&shuai_store::directory()?, &path)?
+                .display()
+                .to_string();
+        }
+        Ok(())
+    }
+
     pub fn weights(&self) -> Result<Option<PathBuf>> {
-        let path = Path::new(&self.source);
         if self.policy == Policy::Served {
             return Ok(None);
         }
-        if path.components().count() > 1 || path.extension().is_some() {
+        let path = Path::new(&self.source);
+        if path.extension().is_some() || path.is_absolute() || self.source.starts_with('.') {
             return Ok(Some(path.to_owned()));
         }
-        let networks = shuai_store::directory()?.join("networks");
-        Ok(Some(networks.join(path).with_extension("safetensors")))
+        shuai_store::models::resolve(&shuai_store::directory()?, &self.source).map(Some)
     }
 
     /// Returns every file that decides how this bot plays, besides this program.
@@ -136,8 +142,13 @@ impl Spec {
         let name = (Path::new(&self.source).file_stem())
             .filter(|_| self.policy != Policy::Served)
             .map_or("shuai".into(), |stem| stem.to_string_lossy());
+        let name = if name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            &name[..12]
+        } else {
+            name.as_ref()
+        };
         match self.policy {
-            Policy::Raw => name.into_owned(),
+            Policy::Raw => name.to_owned(),
             Policy::Served => format!("{name} rollout"),
             policy => format!("{name} {}", policy.name()),
         }

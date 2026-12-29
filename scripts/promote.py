@@ -25,6 +25,11 @@ from typing import Any
 import duckdb
 
 
+def digest(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
 def inspect_checkpoint(path: Path) -> dict[str, Any]:
     raw = path.read_bytes()
     sha256 = hashlib.sha256(raw).hexdigest()
@@ -33,7 +38,7 @@ def inspect_checkpoint(path: Path) -> dict[str, Any]:
     meta = header.get("__metadata__", {})
     return {
         "path": str(path),
-        "sha256": sha256[:12],
+        "sha256": sha256,
         "format": meta.get("format", "unknown"),
         "obs": meta.get("obs", "v2 (legacy-default)"),
         "spatial": meta.get("spatial", "0") == "1",
@@ -54,7 +59,7 @@ def parse_arena_output(output: str) -> dict[str, Any]:
         r"decision_p50_ms ([0-9.]+), decision_p95_ms ([0-9.]+), decision_p99_ms ([0-9.]+)",
         output,
     )
-    if not score:
+    if not (score and paired and ci and lat):
         raise RuntimeError(f"Could not parse arena score:\n{output}")
     wins, losses, draws = map(int, score.groups())
     total = max(wins + losses + draws, 1)
@@ -63,15 +68,15 @@ def parse_arena_output(output: str) -> dict[str, Any]:
         "losses": losses,
         "draws": draws,
         "win_pct": round(100.0 * wins / total, 1),
-        "won_pairs": int(paired.group(1)) if paired else 0,
-        "split_pairs": int(paired.group(2)) if paired else 0,
-        "lost_pairs": int(paired.group(3)) if paired else 0,
-        "sign_p": float(paired.group(4)) if paired else 1.0,
-        "ci_low": float(ci.group(1)) if ci else 0.0,
-        "ci_high": float(ci.group(2)) if ci else 100.0,
-        "p50_ms": float(lat.group(1)) if lat else 0.0,
-        "p95_ms": float(lat.group(2)) if lat else 0.0,
-        "p99_ms": float(lat.group(3)) if lat else 0.0,
+        "won_pairs": int(paired.group(1)),
+        "split_pairs": int(paired.group(2)),
+        "lost_pairs": int(paired.group(3)),
+        "sign_p": float(paired.group(4)),
+        "ci_low": float(ci.group(1)),
+        "ci_high": float(ci.group(2)),
+        "p50_ms": float(lat.group(1)),
+        "p95_ms": float(lat.group(2)),
+        "p99_ms": float(lat.group(3)),
     }
 
 
@@ -113,15 +118,35 @@ def main() -> int:
         "--out", type=Path, required=True, help="Parquet table of the matches"
     )
     args = parser.parse_args()
+    if args.games < 16 or args.games % 2:
+        parser.error(
+            "use at least eight complete seat pairs for the bootstrap interval"
+        )
+    if args.out.exists():
+        parser.error("choose a fresh output path")
 
+    def freeze(path: Path) -> Path:
+        action = "import" if path.is_file() else "path"
+        return Path(
+            subprocess.check_output(
+                [args.bin, "model", action, path], text=True
+            ).strip()
+        )
+
+    labels = [f"anchor:{p.stem}" for p in args.anchors]
+    args.challenger = freeze(args.challenger)
+    args.champion = freeze(args.champion)
+    anchors = [freeze(p) for p in args.anchors]
+    if len({args.challenger, args.champion, *anchors}) != 2 + len(anchors):
+        parser.error("each role needs distinct weights")
+    pool_sha = digest(args.pool)
+    binary_sha = digest(args.bin)
     challenger_meta = inspect_checkpoint(args.challenger)
     champion_meta = inspect_checkpoint(args.champion)
     print(f"Challenger: {challenger_meta}")
     print(f"Champion:   {champion_meta}")
 
-    opponents = [("champion", args.champion)] + [
-        (f"anchor:{p.stem}", p) for p in args.anchors
-    ]
+    opponents = [("champion", args.champion), *zip(labels, anchors, strict=True)]
     rows: list[dict[str, Any]] = []
     for policy in ("raw", "planned"):
         for label, opp_path in opponents:
@@ -140,10 +165,36 @@ def main() -> int:
                 args.device,
             ]
             proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+            if digest(args.pool) != pool_sha or digest(args.bin) != binary_sha:
+                raise ValueError("arena binary or pool changed during evaluation")
+            for model in (args.challenger, opp_path):
+                if digest(model) != model.stem:
+                    raise ValueError("model changed during evaluation")
             parsed = parse_arena_output(proc.stdout)
+            folder = next(
+                line.removeprefix("Recording ")
+                for line in proc.stdout.splitlines()
+                if line.startswith("Recording ")
+            )
+            run = json.loads(
+                subprocess.check_output([args.bin, "storage", "run", folder])
+            )
+            if [item["sha256"] for item in run["files"]][:3] != [
+                binary_sha,
+                args.challenger.stem,
+                opp_path.stem,
+            ]:
+                raise ValueError("arena recorded different inputs")
+            if sum(parsed[k] for k in ("wins", "losses", "draws")) != args.games:
+                raise ValueError("incomplete arena results")
             rows.append(
                 {
+                    "run_id": run["run_id"],
                     "policy": policy,
+                    "seed": args.seed,
+                    "pool_sha": pool_sha,
+                    "binary_sha": binary_sha,
+                    "device": args.device,
                     "opponent": label,
                     "challenger_sha": challenger_meta["sha256"],
                     "opponent_sha": inspect_checkpoint(opp_path)["sha256"],
@@ -152,9 +203,7 @@ def main() -> int:
             )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    jsonl_path = args.out.with_suffix(".jsonl")
-    jsonl_path.write_text("".join(json.dumps(row) + "\n" for row in rows), newline="\n")
-    table = duckdb.read_json(str(jsonl_path))
+    table = duckdb.sql("SELECT unnest(?, recursive := true)", params=[rows])
     table.write_parquet(str(args.out))
     table.show(max_width=240)
 

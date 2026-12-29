@@ -13,7 +13,7 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 - Keep [research ideas](docs/ideas/README.md#how-to-maintain-the-index) and their evidence together. Update the question when an experiment changes the answer.
 - Check [past experiments](docs/experiments/README.md) before changing the bot. [Query existing runs and test the hypothesis](docs/evaluation.md#before-training) before starting a long training run. Record results that change a decision, including failed approaches.
 - Check [game rules](docs/game.md) for turn behavior and [game data](docs/game.md#client-data) for wire fields. When a rule changes, add a failing example first, update the spec and run `cargo test -p shuai-sim -- --include-ignored`. If the simulator disagrees with a capture, isolate the first difference before using its results.
-- Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `cargo run --release -p shuai-train -- self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
+- Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `tt-pilot run cargo run --release -p shuai-train -- start self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
 - Select changes on paired development maps with `cargo shuai arena <bot> <bot> --games <n>`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
 - Freeze the candidate and ladder pool before `shuai duel`. Use generated maps only for development. Both clients play over Socket.IO. Report audited wins, losses and draws per opponent. Keep invalid runs and smoke tests separate from formal results. Never substitute a different model for an unavailable opponent.
 
@@ -35,7 +35,7 @@ After changing `python/`, run `pixi run -e tt check` and, on an available N300d,
 
 The accounts are in `shuai.db` in the data folder. Never copy it into the repository, print a `user_id` or pass one as an argument. Manage them with `shuai account`. Registering saves the ID before it asks generals.io, so run it again after a failure.
 
-Each change also writes a private JSON snapshot to `backups/` beside the database. If the database is damaged, delete nothing. Move it to another folder and import the snapshots with `shuai account import < <snapshot>`. An import only adds what is missing and stops on a conflict. Finish with `shuai account check`. Never register a name whose ID may be in another snapshot, because a new ID cannot recover it.
+Account and settings changes write private JSON snapshots to `backups/`. For research history, follow the [full data backup procedure](docs/architecture.md#data). If the database is damaged, delete nothing. Move it to another folder and import the snapshots with `shuai account import < <snapshot>`. An import only adds what is missing and stops on a conflict. Finish with `shuai account check`. Never register a name whose ID may be in another snapshot, because a new ID cannot recover it.
 
 ## Dependencies
 

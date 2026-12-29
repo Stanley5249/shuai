@@ -439,6 +439,7 @@ pub fn practice(
     output: &Path,
     budget: Budget,
     mut rng: Rng,
+    origin: &serde_json::Value,
 ) -> Result<(), Box<dyn Error>> {
     let checkpoint = std::env::var_os("SHUAI_CHECKPOINT").map(PathBuf::from);
     let resume = std::env::var_os("SHUAI_RESUME").map(PathBuf::from);
@@ -505,6 +506,9 @@ pub fn practice(
         sp_candidates,
         native_opt,
     );
+    if recorder.is_none() && std::env::var_os("SHUAI_RUN_ID").is_some() {
+        return Err("managed training requires recording".into());
+    }
     let gradient_interval =
         std::env::var("SHUAI_GRADIENT_INTERVAL").map_or(Ok(64_usize), |value| value.parse())?;
     for round in start_round.. {
@@ -602,7 +606,7 @@ pub fn practice(
                     grade_ns,
                     step_ns,
                 );
-                if recorder.is_some() {
+                if let Some(writer) = &recorder {
                     tracing::debug!(
                         optimizer_step = opt_steps,
                         gradient_norm = norm,
@@ -610,6 +614,7 @@ pub fn practice(
                         "optimizer update"
                     );
                     updates.push(recording::Update::new(
+                        writer,
                         round,
                         opt_steps,
                         rate,
@@ -662,10 +667,26 @@ pub fn practice(
             } else {
                 device.export_average()?.to_vec()
             };
-            save(output, shape, schema, &average)?;
+            let mut origin = origin.clone();
+            origin["settings"] = serde_json::json!(hyperparams);
+            origin["round"] = serde_json::json!(round);
+            origin["run_id"] = serde_json::json!(recorder.as_ref().map(|writer| &writer.run_id));
+            save(
+                output,
+                shape,
+                schema,
+                &average,
+                origin,
+                snapshots.is_some() || done >= 1.0,
+            )?;
             if let Some(dir) = &snapshots {
                 let path = dir.join(format!("round-{round:03}.safetensors"));
-                save(&path, shape, schema, &average)?;
+                shuai_store::models::link_output(
+                    &shuai_store::directory().map_err(|e| e.to_string())?,
+                    output,
+                    &path,
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
         if (round == 1 || round % SAVE == 0 || done >= 1.0)

@@ -73,6 +73,7 @@ pub fn imitate(
     folder: &Path,
     output: &Path,
     time: Duration,
+    origin: &serde_json::Value,
 ) -> Result<(), Box<dyn Error>> {
     let shape = first.shape();
     let schema = first.schema();
@@ -136,7 +137,9 @@ pub fn imitate(
             } else {
                 device.export_average()?.to_vec()
             };
-            save(output, shape, schema, &average)?;
+            let mut origin = origin.clone();
+            origin["step"] = serde_json::json!(step);
+            save(output, shape, schema, &average, origin, done >= 1.0)?;
             last_report = Instant::now();
             if native_opt {
                 device.use_weights()?;

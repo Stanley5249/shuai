@@ -28,7 +28,7 @@ This starts a server on your computer, connects the bot and opens the page in yo
 | `cargo shuai config` | Show the default account, bot and room, or change one |
 | `cargo shuai account` | Manage the generals.io accounts of the bots |
 
-Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Put `V4800.safetensors` in its `networks` folder and the name `V4800` is enough. After `cargo shuai config bot V4800`, `just prod` builds the page and plays against it.
+Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Run `cargo shuai model import V4800.safetensors`, then `cargo shuai model pin V4800 <digest>` using the digest in the printed filename. See [model storage](docs/models.md). After `cargo shuai config bot V4800`, `just prod` builds the page and plays against it.
 
 | Bot              | How it plays                                                   |
 | ---------------- | -------------------------------------------------------------- |
@@ -112,8 +112,9 @@ cargo add --git https://github.com/Stanley5249/shuai shuai-client
 Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment with `pixi install -e tt` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
 
 ```sh
-out=$(mktemp -d)
-cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
+tt-pilot run cargo run --release -p shuai-train -- start self-play 731 12
+# Set id to the run ID printed by the trainer.
+out="$(cargo shuai directory)/training/$id"
 cargo shuai arena "planned:$out/model.safetensors" "$out/model.safetensors" --games 20
 ```
 

@@ -18,7 +18,7 @@ shuai play/serve -> Server -> Room -> Match -> Game <- arena, training
 | `Bot` | `shuai-sim` | A function from a player's view to a move |
 | `Server` | `shuai-server` | Rooms, the 500 ms clock, spectators and replay files |
 | `Session` | `shuai` | One client connection, for as many matches as it plays |
-| `Store` | `shuai-store` | The accounts and defaults of this computer, and the [data folder](#data) |
+| `Store` | `shuai-store` | The [data folder](#data), accounts, settings, model archive and run history |
 | `Evaluator` | `shuai-net` | Where a network runs: `CpuEvaluator`, or a TT chip |
 
 Every player, bot and page is a client. So a bot plays the same way on this computer and at generals.io, and a move that arrives late misses its turn in both. Only the arena and training skip the server, because they need thousands of turns per second.
@@ -151,17 +151,20 @@ See [the UI guide](ui.md) for controls, layout and styling.
 
 ## Data
 
-Nothing that a computer collects is in the repository. `shuai directory` prints the folder, which follows the convention of the system.
+Run `cargo shuai storage paths` to find local data, disposable caches and temporary space. `SHUAI_DATA` selects an isolated data folder. Keep working files outside the checkout. Writers stage files beside their destinations so a rename can publish a complete file.
 
 | Path | Holds |
 | --- | --- |
-| `shuai.db` | The accounts, and the default account, bot and room |
-| `backups/` | A JSON snapshot of `shuai.db` after each change |
-| `networks/` | The weights that a bare name such as `V4800` refers to |
-| `replays/` | The games that the page lists |
-| `runs/<run>/` | `run.json`, `games.jsonl`, `metrics.jsonl` and replays of an arena, a duel or a session at generals.io |
+| `shuai.db` | Accounts, settings, [models](models.md), names, sources, parents, checkpoints, runs, attempts and game results |
+| `backups/` | Private snapshots of accounts and settings only |
+| `models/` | One read-only inference file per SHA-256 |
+| `training/<id>/` | Resume state, current weights, snapshots and round tables |
+| `runs/<run>/` | Arena measurements, replays and map samples for auditing |
+| `replays/` | Games listed on the page |
 
-`run.json` names the players, the revision and the hash of every file that decided how they played. [catalog.sql](../scripts/catalog.sql) turns all runs into the views `runs`, `matches`, `scores` and `metrics`. `uv run scripts/sql.py "FROM scores"` queries them. See [decisions](decisions.md#keep-runs-in-files-and-accounts-in-a-database) for why the runs are not in `shuai.db`.
+[The analysis views](../scripts/catalog.sql) use a temporary, account-free export. Run `uv run scripts/sql.py "FROM scores"` to query them. See [the storage decision](decisions.md#share-one-database-for-identities-and-history).
+
+Back up the entire private data directory with writers stopped. Keep `shuai.db` and its WAL together. Restore to the same location because historical records include absolute paths. A research export from `cargo shuai storage export` includes metadata only. Restore the weights and run folders before piping the export into `cargo shuai storage import`. Repeating an import checks for conflicts. Run `cargo shuai storage verify` to rehash the archive. If the database is damaged, preserve it and its WAL before attempting recovery.
 
 To move the accounts and defaults to another computer, pipe one into the other. An import never replaces anything.
 

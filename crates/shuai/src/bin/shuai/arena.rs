@@ -130,6 +130,9 @@ pub fn run(args: &Args) -> Result<()> {
     };
     let mut specs = vec![args.first.clone()];
     specs.extend(args.opponents.iter().cloned());
+    for spec in &mut specs {
+        spec.freeze()?;
+    }
     let searches = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
     let compute = args.compute.or(Device::Cpu);
     let threads = args.threads.unwrap_or(if specs.iter().any(searches) {
@@ -218,6 +221,7 @@ fn report(
     if args.all_replays {
         fs::create_dir_all(&all).into_diagnostic()?;
     }
+    let mut games = Vec::new();
     let mut counts = [0, 0, 0];
     let mut listed = 0;
     for game in outcomes.iter_mut() {
@@ -246,7 +250,7 @@ fn report(
                 );
             }
         }
-        run.add_game(&runs::Game {
+        games.push(runs::Game {
             opponent: second.clone(),
             seed: Some(args.seed + game.number / 2),
             seat: Some(usize::from(!game.number.is_multiple_of(2))),
@@ -254,8 +258,9 @@ fn report(
             turns: Some(game.turns),
             replay: is_kept.then(|| game.replay.id.clone()),
             error: None,
-        })?;
+        });
     }
+    run.add_games(&games)?;
     let [wins, losses, draws] = counts;
     println!("{first} {wins} - {losses} {second}, {draws} draws");
     let pairs = outcomes.len() / 2;
@@ -274,6 +279,7 @@ fn report(
         let total_paired = f64::from(u32::try_from(2 * pairs).unwrap_or(1));
         print_paired_summary(&pair_wins, &pair_losses, total_paired);
     }
+    let mut metrics = Vec::new();
     for (index, (contender, opponent)) in [(&first, &second), (&second, &first)]
         .into_iter()
         .enumerate()
@@ -282,16 +288,24 @@ fn report(
         let mut line = Vec::new();
         for (name, value) in summarize(sides) {
             line.push(format!("{name} {value:.1}"));
-            run.add_metric(&Metric {
-                contender,
-                opponent,
-                name,
-                value,
-            })?;
+            metrics.push(
+                serde_json::to_string(&Metric {
+                    contender,
+                    opponent,
+                    name,
+                    value,
+                })
+                .into_diagnostic()?,
+            );
         }
         println!("{contender}: {}", line.join(", "));
     }
-    Ok(())
+    shuai_store::metrics::publish(
+        &run.folder
+            .join("metrics")
+            .join(format!("{:016x}.parquet", fastrand::u64(..))),
+        metrics,
+    )
 }
 
 fn play(

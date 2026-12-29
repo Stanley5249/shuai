@@ -2,7 +2,7 @@
 name = "shuai-store"
 version.workspace = true
 edition.workspace = true
-description = "The accounts and settings of Shuai on one computer"
+description = "Local accounts, models and research data for Shuai"
 repository.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,13 +13,15 @@ categories = ["games"]
 directories.workspace = true
 getrandom.workspace = true
 miette.workspace = true
+parquet.workspace = true
+parquet_derive.workspace = true
+safetensors.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 turso.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true
