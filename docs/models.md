@@ -5,8 +5,9 @@ A model ID is the SHA-256 of one inference file. Two files with identical policy
 ## Train and resume
 
 ```sh
-tt-pilot run cargo run --release -p shuai-train -- start ppo 731 300
-tt-pilot run cargo run --release -p shuai-train -- resume "$id"
+cargo build --release -p shuai-train
+tt-pilot run target/release/shuai-train start ppo 731 300
+tt-pilot run target/release/shuai-train resume "$id"
 ```
 
 Use the printed ID to resume an interrupted run. The trainer restores the seed, budget, settings and initial model, then checks the map, league and replay inputs. Each restart gets a new attempt number. Under tt-pilot each attempt records its flight path and shares its own Parquet files with that flight. Removing a flight leaves the training data intact.
@@ -17,8 +18,8 @@ In `training/<id>/`, `state.safetensors` holds the optimizer, random streams and
 
 ```sh
 cargo shuai model list
-cargo shuai model show V4800
-cargo shuai model path V4800
+cargo shuai model show L20000
+cargo shuai model path L20000
 cargo shuai model import "$file"
 cargo shuai model pin "$name" "$sha"
 uv run scripts/sql.py "FROM checkpoints LIMIT 10"
@@ -45,14 +46,16 @@ Use [the data backup procedure](architecture.md#data) for both the archive and i
 Freeze a historical baseline and the previous winner before testing a challenger. Use the same software, device, map pool and seat pairs. Report raw and planned results separately. Keep a recovery test on the same losing positions separate from full games.
 
 ```sh
+data=$(cargo shuai directory)
+scratch=$(mktemp -d)
 uv run scripts/promote.py L20000 V4800 \
-    --anchors V2000 --pool "$dev_maps" --seed 900 --games 256 \
-    --out "$out/gate.parquet"
+    --anchors V2000 --pool "$data/pools/dev_maps.json" --seed 900 --games 256 \
+    --out "$scratch/gate.parquet"
 uv run scripts/sql.py "SELECT run_id, wins, losses, draws, inputs FROM evaluations ORDER BY latest DESC LIMIT 4"
 ```
 
 The gate accepts a file, digest or pinned name. It freezes files before the first game and checks the arena's recorded hashes. Each row identifies the run, weights, policy, binary, device, map pool and seed. The gate makes a recommendation. It never replaces a baseline.
 
-Use the same names directly in `cargo shuai arena raw:L20000 raw:V4800 --pool "$dev_maps" --games 256`.
+Use the same names directly in `cargo shuai arena raw:L20000 raw:V4800 --pool "$data/pools/dev_maps.json" --games 256`.
 
 These are development results. Follow the [evaluation protocol](evaluation.md) for a formal duel. A new name or an average cannot make a model trained on human demonstrations eligible.

@@ -19,7 +19,7 @@ The [latent economy experiment](experiments/2026-12-27-latent-economy.md) left f
 
 ## Train
 
-Start independent candidates with `self-play` from random weights. Keep imitation from recordings and timed `practice` runs separate. Never train on external evaluation games.
+A formal candidate starts from random weights. A development run may continue from a [named model](models.md#look-up-weights). Never train on external evaluation games.
 
 ```text
 Rust simulator -> player views -> shared memory -> TT forward
@@ -32,10 +32,19 @@ Rust starts a Python worker and shares a memory-mapped file with it. The worker 
 Run `pixi install -e tt` on a two-chip N300d host or set `SHUAI_PYTHON` to a compatible Python executable. Run the examples from the repository root in the same shell.
 
 ```sh
-tt-pilot run cargo run --release -p shuai-train -- start self-play 731 12
+cargo build --release -p shuai-train
+tt-pilot run target/release/shuai-train start self-play 731 12
 ```
 
-The trainer prints a run ID. Set `out="$(cargo shuai directory)/training/$id"` for the examples below. Use `tt-pilot run cargo run --release -p shuai-train -- resume "$id"` after an interruption. See [model storage](models.md) for the files and checks.
+Build first, because a job holds the card while Cargo compiles. The trainer prints a run ID and records its rounds, snapshots and checkpoint. Set these for the examples below.
+
+```sh
+data=$(cargo shuai directory)
+out="$data/training/$id"
+scratch=$(mktemp -d)
+```
+
+After an interruption, run `tt-pilot run target/release/shuai-train resume "$id"`. See [model storage](models.md) for the files and checks.
 
 Each round advances 512 games by 128 ticks. Search guides move selection. The curriculum moves from tactical positions to full maps. Only completed games with a winner enter the replay buffer. The trainer learns from these moves and discounted outcomes once it has at least 16 episodes. Report truncations and actual update counts. Frequent truncation reduces the supply of training labels. Equal round budgets can yield different amounts of learning.
 
@@ -46,7 +55,7 @@ Use generated maps for training, arena games and smoke tests. A new generator se
 `ppo` replaces search targets with proximal policy optimization on games between copies of one policy. Each decision needs one forward pass, so a round of 65,536 decisions takes about five seconds. The rewards read true land, army and cities from the simulator. The policy reads only its own observations. Full maps start where the planned opening ends, so judge the weights with `planned:`.
 
 ```sh
-tt-pilot run cargo run --release -p shuai-train -- start ppo 731 300
+tt-pilot run target/release/shuai-train start ppo 731 300
 ```
 
 A model name or path after the round count starts a new run from those weights. `SHUAI_PPO="rate=1e-4,entropy=0.001"` overrides the settings recorded in the first metrics event. Read these fields before trusting a run.
@@ -58,16 +67,16 @@ A model name or path after the round count starts a new run from those weights. 
 Judge a run by the average of its last snapshots. A single snapshot carries the noise of the last updates while the learning rate is high. In a [run of 20,000 rounds](experiments/2026-12-29-strategy.md) round 3,000 won 41% against the first weights, but the average of rounds 2,500 to 3,450 won 53%.
 
 ```sh
-uv run scripts/average.py "$out/average.safetensors" "$out"/snaps/round-0{25,26,27,28,29,30,31,32,33,34}*.safetensors
+uv run scripts/average.py "$scratch/average.safetensors" "$out"/snaps/round-0{25,26,27,28,29,30,31,32,33,34}*.safetensors
 ```
 
-Set `keep_percent` in `SHUAI_PPO` to 25, 50 or 100 (default). PPO normalizes advantages across the full rollout and keeps the largest absolute values before shuffling. Ties favor earlier decisions. With 64 ticks and one epoch this gives 16, 32 or 64 optimizer updates. Choose a tick count that keeps whole batches. Repeat the setting on resume.
+Set `keep_percent` in `SHUAI_PPO` to 25, 50 or 100 (default). PPO normalizes advantages across the full rollout and keeps the largest absolute values before shuffling. Ties favor earlier decisions. With 64 ticks and one epoch this gives 16, 32 or 64 optimizer updates. Choose a tick count that keeps whole batches.
 
-`SHUAI_CHECKPOINT` stores the optimizer, the running games, the random streams and the league. A run that continues with `SHUAI_RESUME` repeats the uninterrupted run bit for bit. It needs the original seed, total rounds, settings, map pool and shape, and refuses others. A run that was killed loses at most the ten rounds since the last checkpoint.
+`resume` restores the optimizer, the running games, the random streams and the league, and repeats the uninterrupted run bit for bit. A run that was killed loses at most the ten rounds since the last checkpoint.
 
 These settings matter for a run from random weights.
 
-- `SHUAI_TRAIN_MAPS` names a pool of replay maps for the starts. Without it the generator makes them.
+- `SHUAI_TRAIN_MAPS` names a pool of replay maps for the starts, such as `$data/pools/train_maps.json`. Without it the generator makes them.
 - `SHUAI_ARCH=geovit` picks the spatial network and `SHUAI_SHAPE` its size.
 - `skip_opening=true` starts at turn zero. The default plays the proved opening first. With a map pool the trainer plans every opening at startup, which takes about 25 seconds for 5,308 maps. Without a pool each game plans its own while the card waits, so use a pool for long runs.
 - `late_start=0.3` lets one player of 30% of the full games start its opening 2 to 20 ticks late, so it begins behind in land and army. `cheap_cities=0.3` lowers the price of all neutral cities by one random factor in 30% of them.
@@ -85,7 +94,7 @@ A network with dynamics also predicts the position after both players move. `SHU
 ```sh
 export SHUAI_DYNAMICS=1 SHUAI_LEAGUE="$guests"
 export SHUAI_PPO="sharpness=4,small_maps=0,shaping=0,keep_percent=25,rate=1e-4,critic_rounds=5,league=0.5,economy=1,dreams=256,dream_critic=20,dream_latent=4"
-cargo run --release -p shuai-train -- ppo 51 "$out/model.safetensors" 10000 "$first"
+tt-pilot run target/release/shuai-train start ppo 51 10000 "$first"
 ```
 
 - `shaping=0` rewards only the result of a game.
@@ -98,7 +107,7 @@ Load [dream_history.sql](../scripts/dream_history.sql) to query these runs. `dre
 A probe plays new maps with a snapshot and writes CSV tables outside the repository.
 
 ```sh
-cargo run --release --example foresee -- "$p" "$p" 24 7600000 "$out/foresee"
+cargo run --release --example foresee -- "$out/model.safetensors" "$out/model.safetensors" 24 7600000 "$scratch/foresee"
 ```
 
 `foresee` measures how far the imagined positions drift and how well the economy fits games that nobody trained on. `habits` counts waiting, loops, captures and the largest army in replays.
@@ -107,24 +116,17 @@ Both trainers publish the Parquet tables below. PPO publishes `metrics.parquet` 
 
 ### Inspect self-play
 
-Use a fresh directory per run outside the repository. Recording is optional. Keep the same directory and total round count when you resume.
+While a run trains, `tt-pilot query <flight> "FROM updates"` reads its losses. For its games, run this from the repository root after the first round. A glob of run folders compares runs. Keep `run` in cross-run joins.
 
 ```sh
-out=$(mktemp -d)
-export SHUAI_RECORD="$out" SHUAI_CHECKPOINT="$out/state.safetensors" SHUAI_SNAPSHOTS="$out/checkpoints"
-cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 60
-```
-
-After the first round, run this from the repository root in another shell. Set `SHUAI_RECORD` there to the same directory. A glob such as `/path/to/runs/*` compares runs. Keep `run` in cross-run joins.
-
-```sh
-uv run --no-project --with duckdb python - <<'PY'
+RUNS="$out" uv run --no-project --with duckdb python - <<'PY'
 import os
 from pathlib import Path
+import tempfile
 import duckdb
 
 db = duckdb.connect()
-db.execute("SET VARIABLE runs = ?", [os.environ["SHUAI_RECORD"]])
+db.execute("SET VARIABLE runs = ?", [os.environ["RUNS"]])
 db.execute(Path("scripts/recording.sql").read_text())
 db.sql("FROM outcomes ORDER BY round_id DESC LIMIT 12").show()
 db.sql("""
@@ -140,7 +142,7 @@ game = db.execute("""
 """).fetchone()
 if game:
     replay = db.execute("SELECT to_json(r) FROM replay(?, ?) r", game).fetchone()[0]
-    path = Path(game[0]) / (game[1] + ".json")
+    path = Path(tempfile.mkdtemp()) / (game[1] + ".json")
     path.write_text(replay)
     print(path)
 PY
@@ -148,7 +150,7 @@ PY
 
 Open the exported JSON on the page under Replays > Open File. The server checks the executed moves and winner against the simulator. JSON preserves the final tick even if both players waited. To share a standard `.gior`, run `cargo run -p shuai-train -- export-replay <game.json> <output.gior>`. Keep the JSON for trailing waits and keep original server files for audits.
 
-The trainer writes Parquet with Zstd level 1. DuckDB reads completed rounds directly, including older Snappy files. Schema 2 records all finished games, including timeouts. Start a new recording directory if resuming a checkpoint from schema 1. Keep the earlier directory for its sampled `.gior` files.
+The trainer writes Parquet with Zstd level 1. DuckDB reads completed rounds directly, including older Snappy files. The trainer records all finished games, including timeouts.
 
 - `maps.setup` holds the original setup, including tile order, teams and speed. Join on `(run, game_id)`. Sort `moves` and `exits` by `sequence` within a game to preserve same-tick order. Both use zero-based ticks.
 - `decisions` contains both players' choices for about one game in 32. A null source means pass. Compare with executed `moves` by player and tick. Search advantages are signed integers in units of 1/127. They are null when the trainer stored no search target.
@@ -162,7 +164,7 @@ The trainer publishes each complete directory under `rounds/` by rename. The dat
 
 Run [diagnostics.sql](../scripts/diagnostics.sql) after loading the views. The query groups PPO updates by round and epoch. Compare `max_kl` with `mean_kl` and inspect the actual learning rate in `updates`. Missing fields stay null. `policy_behavior` counts passes, half moves and immediate reversals in sampled decisions by ending round and map tier. Use the [fixed CPU benchmark](experiments/2026-12-26-belief.md) to isolate the general loss.
 
-With `SHUAI_RECORD`, the TT optimizer samples every 64th update across restarts. Set `SHUAI_GRADIENT_INTERVAL=1` for a short probe or `0` to disable it. After loading the views, query runs that contain `gradients.parquet`.
+The TT optimizer samples every 64th update across restarts. Set `SHUAI_GRADIENT_INTERVAL=1` for a short probe or `0` to disable it. After loading the views, query runs that contain `gradients.parquet`.
 
 ```sql
 FROM matrix_diagnostics() ORDER BY run, epoch, median_update;
@@ -183,51 +185,42 @@ ORDER BY update_ratio DESC LIMIT 20;
 
 ### Match a training update to a TT flight
 
-With `SHUAI_RECORD` set, use `RUST_LOG=shuai_train=debug` for one log event per optimizer update. The run keeps its `run_id` across restarts. Each process gets a new `attempt_id` so repeating a round after a rollback does not reuse the same identifiers. Older rounds without these fields return null.
+Use `RUST_LOG=shuai_train=debug` for one log event per optimizer update. The run keeps its `run_id` across restarts. Each process gets a new `attempt_id` so repeating a round after a rollback does not reuse the same identifiers. Older rounds without these fields return null.
 
-Use a fresh directory and the native optimizer. Replace `42` with the flight number. The same prefix works with `self-play`.
+Replace `42` with the flight number. The same prefix works with `self-play`.
 
 ```sh
-cargo build --release -p shuai-train
-out=$(mktemp -d)
-export SHUAI_RECORD="$out"
-SHUAI_SHAPE=small SHUAI_PPO="burn_in=0" tt-pilot run --record ops -- target/release/shuai-train ppo 731 "$out/model.safetensors" 2
-tt-pilot query 42 --json "SELECT name, text AS run_id, c AS attempt_id, a AS round_id, b AS optimizer_step, end_ns - start_ns AS host_ns FROM events WHERE name LIKE 'shuai.%'" > "$out/spans.json"
+SHUAI_SHAPE=small SHUAI_PPO="burn_in=0" tt-pilot run --record ops -- target/release/shuai-train start ppo 731 2
+tt-pilot query 42 --json "SELECT name, text AS run_id, c AS attempt_id, a AS round_id, b AS optimizer_step, end_ns - start_ns AS host_ns FROM events WHERE name LIKE 'shuai.%'" > "$scratch/spans.json"
 ```
 
-Load the views for this run. Pass the exported file to DuckDB.
+Load the views for this run. Replace `spans.json` with the path of the exported file.
 
 ```sql
 SELECT run_id, attempt_id, round_id, optimizer_step, kl,
        learn_ms, worker_learn_ms, grade_ms, step_ms, worker_step_ms
-FROM flight_updates(getvariable('runs') || '/spans.json')
+FROM flight_updates('spans.json')
 ORDER BY step_ms DESC LIMIT 20;
 ```
 
-The trainer attaches completed Parquet tables to the current flight. `tt-pilot query 42 "FROM updates"` reads the losses during training. With operation recording, `tt-pilot query 42 "FROM training"` joins updates to host and chip times. The [tt-pilot guide](https://github.com/Stanley5249/tt-pilot/blob/main/docs/usage.md#add-your-own-measurements) explains how to add more views. To see whether the card waits for the host, compare `ns` with `wait_for_host_ns` in `replays`. Leave `--record` off for long runs.
+The trainer attaches completed Parquet tables to the current flight. With operation recording, `tt-pilot query 42 "FROM training"` joins updates to host and chip times. The [tt-pilot guide](https://github.com/Stanley5249/tt-pilot/blob/main/docs/usage.md#add-your-own-measurements) explains how to add more views. To see whether the card waits for the host, compare `ns` with `wait_for_host_ns` in `replays`. Leave `--record` off for long runs.
 
 The join uses all four IDs and leaves unmatched durations null. Rust times include IPC. Worker spans include host waits and can end before queued kernels finish. Use the flight timeline for device time. Rollout and bootstrap `shuai.answer` calls have step zero. Burn-in precedes the first tagged round.
 
 ### Continuing training
 
-For a fixed round budget, use the native TT optimizer and keep the checkpoint separate from the inference export. To continue an interrupted run, reuse the original seed and **total** round count, including completed rounds.
+`resume "$id"` continues an interrupted run with its original seed, settings and **total** round count.
+
+The trainer replaces the checkpoint after round one, every ten rounds and at completion. It holds the games, random streams, schedule progress, weights, EMA and optimizer state. Self-play also saves its replay buffer. A restart begins after the last saved round.
+
+Use the same code, device configuration and dependencies. A resumed round must produce the same samples and parameter updates as the uninterrupted run. An inference export or a completed schedule cannot resume a run. The CPU optimizer does not support checkpoints.
+
+After changing training state, compare an uninterrupted run with one that resumes. The tests compare every tensor and metadata field in the final training state and inference export.
 
 ```sh
-export SHUAI_CHECKPOINT="$out/state.safetensors"
-cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
-# After an interruption with a saved round:
-SHUAI_RESUME="$SHUAI_CHECKPOINT" cargo run --release -p shuai-train -- self-play 731 "$out/model.safetensors" 12
-unset SHUAI_CHECKPOINT
-```
-
-The trainer replaces the checkpoint after round one, every ten rounds and at completion. A restart begins after the last saved round. Active games and player memories are rebuilt from their initial random states and moves. The same file holds the replay buffer, reader positions, random streams, schedule progress, FP32 weights, EMA, AdamW moments and update count.
-
-Use the same code, device configuration and dependencies. Map generation, action encoding and search must agree with the saved games. A resumed round must produce the same samples and parameter updates as the uninterrupted run. An export, an optimizer-only checkpoint or a completed schedule cannot resume a fixed-budget run. Timed `practice` restores only optimizer state and starts a new schedule. The CPU optimizer does not support checkpoints.
-
-On an idle N300d, compare three continuous rounds with a new process that resumes after round one. The test compares every tensor and metadata field in the final training state and inference export.
-
-```sh
-cargo test --release -p shuai-train --test checkpoint resumed_self_play -- --ignored
+cargo test --release -p shuai-train --test checkpoint --no-run
+tt-pilot run cargo test --release -p shuai-train --test checkpoint resumed_self_play -- --ignored
+tt-pilot run cargo test --release -p shuai-train --test checkpoint resumed_ppo -- --ignored
 ```
 
 ## Select on development games
@@ -235,11 +228,10 @@ cargo test --release -p shuai-train --test checkpoint resumed_self_play -- --ign
 Choose the baseline and the change you want to test before running games. Compare the same map pairs. A search experiment keeps the weights fixed and changes only the move selector. A training experiment changes only the checkpoint.
 
 ```sh
-p="$out/model.safetensors"
-cargo shuai arena "planned:$p" "$p" --games 20 --all-replays
+cargo shuai arena raw:L20000 raw:V4800 --pool "$data/pools/dev_maps.json" --games 256
 ```
 
-The arena starts at seed 0 and swaps seats after each game. Use an even count. `--pool <maps.json>` plays on replay maps and refuses a pool that is too small. The arena reports whole map pairs, a sign test and a paired bootstrap interval. Name several opponents to play against each of them. The results go to a new folder in `runs`, in the [data folder](architecture.md#data). `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
+The arena starts at seed 0 and swaps seats after each game. Use an even count. `--pool` plays on replay maps and refuses a pool that is too small. `rollout:` draws new random numbers in each run, so its results differ between runs with the same seed. `--all-replays` keeps every game. The arena reports whole map pairs, a sign test and a paired bootstrap interval. Name several opponents to play against each of them. The results go to a new folder in `runs`, in the [data folder](architecture.md#data). `--device tt` shares the card between all games. It measures decisions without network deadlines. Repeat against frozen earlier checkpoints. Record wins, losses and draws separately. Use land and army counts to diagnose play. A lead on either measure does not count as a win.
 
 For a change to `planned:`, freeze the previous version and aim for 55% wins in 1,000 games with swapped seats. Stop after five ideas without improvement. This target measures development progress only.
 
@@ -259,7 +251,7 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 
 ```sh
 uv run scripts/promote.py "$challenger" "$reference" --anchors "$older" \
-    --pool "$dev_maps" --games 128 --seed 900 --out "$out/gate.parquet"
+    --pool "$data/pools/dev_maps.json" --games 128 --seed 900 --out "$scratch/gate.parquet"
 ```
 
 ## Freeze a ladder map pool
@@ -268,8 +260,8 @@ Use recent public 1v1 ladder starts for formal duels. Keep the cache outside the
 
 ```sh
 bun scripts/fetch-replays.ts "$cache" 10200 "$training"
-cargo run --release --example maps -- pool "$cache" "$training" > "$out/pool.json"
-sha256sum "$out/pool.json"
+cargo run --release --example maps -- pool "$cache" "$training" > "$scratch/pool.json"
+sha256sum "$scratch/pool.json"
 ```
 
 The count limits the recent index, not the number of eligible games. The downloader scans up to 30 days and fetches only games after the last training start. Reuse the cache to resume or use a new directory to refresh. The public feed can overrepresent active players. The sample describes available ladder games in that window.
@@ -283,15 +275,15 @@ Record the pool hash and candidate before drawing one random seed. Keep the firs
 Use a trusted local checkout of [Human.exe](https://github.com/EklipZgit/generals-bot) with its dependencies built. Set `HUMAN_DIR` to its root and `HUMAN_PYTHON` to its Python executable. `scripts/human.py` accepts a clean checkout of the revisions it lists, some of them older, and only changes how they connect. The example is a two-game smoke test.
 
 ```sh
-cargo shuai duel "$out/model.safetensors" program:scripts/human.py --seed 3100000000
+cargo shuai duel "$candidate" program:scripts/human.py --seed 3100000000
 ```
 
-For a formal run, append the frozen pool. Use a seed from the reserved range.
+A duel counts `--pairs` of two games and needs a seed from 2^31 up. For a formal run, append the frozen pool.
 
 ```sh
 seed=$(bun -e 'console.log(require("node:crypto").randomInt(2 ** 31, 2 ** 32 - 99))')
-cargo shuai duel "$out/model.safetensors" program:scripts/human.py \
-    --seed "$seed" --pairs 100 --pool "$out/pool.json"
+cargo shuai duel "$candidate" program:scripts/human.py \
+    --seed "$seed" --pairs 100 --pool "$scratch/pool.json"
 ```
 
 The duel prints the folder of the run and audits its results at the end. It refuses `served:` bots on a pool, because it cannot record their weights. To verify a run again, use `cargo shuai audit <folder>`. The example seed is public. Exclude it from formal reports.

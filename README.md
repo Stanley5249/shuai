@@ -28,13 +28,13 @@ This starts a server on your computer, connects the bot and opens the page in yo
 | `cargo shuai config` | Show the default account, bot and room, or change one |
 | `cargo shuai account` | Manage the generals.io accounts of the bots |
 
-Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Run `cargo shuai model import V4800.safetensors`, then `cargo shuai model pin V4800 <digest>` using the digest in the printed filename. See [model storage](docs/models.md). After `cargo shuai config bot V4800`, `just prod` builds the page and plays against it.
+Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Run `cargo shuai model import L20000.safetensors`, then `cargo shuai model pin L20000 <digest>` using the digest in the printed filename. See [model storage](docs/models.md). After `cargo shuai config bot L20000`, `just prod` builds the page and plays against it.
 
-| Bot             | How it plays                                                 |
-| --------------- | ------------------------------------------------------------ |
-| `V4800`         | The most likely move of the network. The same as `raw:V4800` |
-| `planned:V4800` | The network with a planned opening and tactical checks       |
-| `rollout:V4800` | Plays likely moves forward before it decides. The strongest  |
+| Bot              | How it plays                                                  |
+| ---------------- | ------------------------------------------------------------- |
+| `L20000`         | The most likely move of the network. The same as `raw:L20000` |
+| `planned:L20000` | The network with a planned opening and tactical checks        |
+| `rollout:L20000` | Plays likely moves forward before it decides. The strongest   |
 
 The page also lists saved replays and opens `.gior` files and replay IDs from generals.io. Replays of games that a bot played from this computer also show its thoughts, move by move.
 
@@ -53,13 +53,13 @@ The page also lists saved replays and opens `.gior` files and replay IDs from ge
 [Pixi](https://pixi.sh) installs OpenVINO and runs a command with it.
 
 ```sh
-pixi run cargo shuai play rollout:V4800 --device openvino
+pixi run cargo shuai play rollout:L20000 --device openvino
 ```
 
 Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone looks at the board from eight sides, plays 64 short games per move and starts no new batch after 150 ms.
 
 ```sh
-pixi run cargo shuai play "rollout[games=32]:V4800" --device openvino --cpu-threads 4
+pixi run cargo shuai play "rollout[games=32]:L20000" --device openvino --cpu-threads 4
 ```
 
 To build without either kind of hardware, pass `--no-default-features` to Cargo. `-F openvino` and `-F tt` add them back.
@@ -72,7 +72,7 @@ The bot needs its own account. A username is permanent.
 cargo shuai account add "My Bot"
 cargo shuai account register "My Bot"
 cargo shuai config account "My Bot"
-pixi run cargo shuai join rollout:V4800 --at generals --room my-room --device openvino
+pixi run cargo shuai join rollout:L20000 --at generals --room my-room --device openvino
 ```
 
 Open the room URL from the log with your player account and press Force Start. Without `--room`, each match gets a new room. `--matches <n>` stops after that many. After a match, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
@@ -111,7 +111,8 @@ cargo add --git https://github.com/Stanley5249/shuai shuai-client
 Start [self-play](docs/evaluation.md#train) from random weights on a two-chip [Tenstorrent](https://tenstorrent.com) card. Install the Python environment with `pixi install -e tt` (or set `SHUAI_PYTHON` to a Python executable with TTNN). This example runs 12 rounds and compares two policies using the resulting weights.
 
 ```sh
-tt-pilot run cargo run --release -p shuai-train -- start self-play 731 12
+cargo build --release -p shuai-train
+tt-pilot run target/release/shuai-train start self-play 731 12
 # Set id to the run ID printed by the trainer.
 out="$(cargo shuai directory)/training/$id"
 cargo shuai arena "planned:$out/model.safetensors" "$out/model.safetensors" --games 20

@@ -6,16 +6,16 @@ A generals.io bot, unaffiliated with generals.io.
 
 ## Build and test
 
-Use the root `justfile`. Run `just fmt` before committing, `just check` for a quick check and `just ci` for full validation. Follow the [opening planner checks](CONTRIBUTING.md#changing-the-bot) after changing `crates/shuai-sim/src/opening`. Investigate intermittent failures with `just test-targets --stress-count 10`. Keep retries off so you can see each failure.
+Use the root `justfile`. Run `just fmt` before committing, `just check` for a quick check and `just ci` for full validation. [CONTRIBUTING.md](CONTRIBUTING.md) lists the extra checks for the page, the opening planner, the simulator, `python/` and intermittent failures.
 
 ## Game rules and bot experiments
 
-- Keep [research ideas](docs/ideas/README.md#how-to-maintain-the-index) and their evidence together. Update the question when an experiment changes the answer.
-- Check [past experiments](docs/experiments/README.md) before changing the bot. [Query existing runs and test the hypothesis](docs/evaluation.md#before-training) before starting a long training run. Record results that change a decision, including failed approaches.
-- Check [game rules](docs/game.md) for turn behavior and [game data](docs/game.md#client-data) for wire fields. When a rule changes, add a failing example first, update the spec and run `cargo test -p shuai-sim -- --include-ignored`. If the simulator disagrees with a capture, isolate the first difference before using its results.
-- Follow the [evaluation protocol](docs/evaluation.md). Train new candidates from random weights with `tt-pilot run cargo run --release -p shuai-train -- start self-play`. Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
-- Select changes on paired development maps with `cargo shuai arena <bot> <bot> --games <n>`. Compare search on and off with identical weights. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
-- Freeze the candidate and ladder pool before `shuai duel`. Use generated maps only for development. Both clients play over Socket.IO. Report audited wins, losses and draws per opponent. Keep invalid runs and smoke tests separate from formal results. Never substitute a different model for an unavailable opponent.
+- Check [past experiments](docs/experiments/README.md) before changing the bot, and [query existing runs](docs/evaluation.md#before-training) before a long training run. Record a result that changes a decision, including a failed approach, and update its [research question](docs/ideas/README.md#how-to-maintain-the-index).
+- Check [game rules](docs/game.md) for turn behavior and [game data](docs/game.md#client-data) for wire fields. When a rule changes, add a failing example first, then update the spec. If the simulator disagrees with a capture, isolate the first difference before using its results.
+- Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
+- [Train](docs/evaluation.md#train) with `shuai-train start` and `resume` through tt-pilot. A development run may continue from a named model. A formal candidate starts from random weights.
+- Select changes on paired [development maps](docs/evaluation.md#select-on-development-games) with `cargo shuai arena`. Change either the weights or the search, not both. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
+- Freeze the candidate and ladder pool before a [formal duel](docs/evaluation.md#test-a-frozen-candidate). Report audited wins, losses and draws per opponent, apart from invalid runs and smoke tests. Never substitute a different model for an unavailable opponent.
 
 ## Running
 
@@ -31,7 +31,7 @@ The default level is `info`, which shows each phase, why a match ended and what 
 
 `pyproject.toml` declares the environments of OpenVINO (the default), `tt` and `verus`.
 
-After changing `python/`, run `pixi run -e tt check` and, on an available N300d, `tt-pilot run pixi run -e tt pytest -m device`. Use [tt-pilot](https://github.com/Stanley5249/tt-pilot/blob/main/docs/usage.md) for N300d jobs and recovery. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state.
+Use [tt-pilot](https://github.com/Stanley5249/tt-pilot/blob/main/docs/usage.md) for N300d jobs and recovery. Build before `tt-pilot run`, because a job holds the card while Cargo compiles. Follow the [continuation contract](docs/evaluation.md#continuing-training) when changing training state.
 
 ### Accounts
 
