@@ -8,9 +8,9 @@ use std::error::Error;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,10 @@ const HALF_TABLES: usize = HALF / 2;
 const AVERAGE_KEEP: f32 = 0.998;
 const WARMUP_STEPS: f32 = 200.0;
 const SAVE: usize = 10;
+/// The most ticks that a late player loses. It stays even, because generals grow on even ticks.
+const LATEST: usize = 20;
+/// The ticks of a planned opening.
+const OPENING: usize = 50;
 /// Turns at which a round reports the policy's land.
 const GROWTH: [u32; 3] = [100, 150, 200];
 /// Cores that the team leaves to the threads of TTNN, which wait for the card.
@@ -150,6 +154,13 @@ struct Settings {
     /// Start full maps from turn 0 instead of playing the 50-turn scripted opening.
     #[serde(default)]
     skip_opening: bool,
+    /// The share of full games in which one player starts its opening up to [`LATEST`] ticks late,
+    /// which leaves it behind in land and army.
+    #[serde(default)]
+    late_start: f32,
+    /// The share of full games whose neutral cities cost only a part of their army.
+    #[serde(default)]
+    cheap_cities: f32,
     /// Optional final entropy bonus for smooth cosine decay across training progress.
     #[serde(default)]
     entropy_end: Option<f32>,
@@ -205,6 +216,8 @@ impl Default for Settings {
             distance_curriculum: false,
             gated_curriculum: false,
             skip_opening: false,
+            late_start: 0.0,
+            cheap_cities: 0.0,
             entropy_end: None,
             last_round: usize::MAX,
         }
@@ -273,6 +286,12 @@ impl Settings {
         }
         if !(0.0..=1.0).contains(&self.humans) || !(0.0..=1.0).contains(&self.league) {
             return Err("humans and league must be in [0, 1]".into());
+        }
+        if !(0.0..=1.0).contains(&self.late_start) || !(0.0..=1.0).contains(&self.cheap_cities) {
+            return Err("late_start and cheap_cities must be in [0, 1]".into());
+        }
+        if self.late_start > 0.0 && (self.skip_opening || self.distance_curriculum) {
+            return Err("late_start needs the planned opening".into());
         }
         if self.dreams > 0
             && (self.dream_steps == 0
@@ -377,33 +396,32 @@ impl Start {
     }
 
     pub fn new(seed: u64, progress: f32, small_maps: f32, schema: ObservationSchema) -> Self {
-        Self::new_with_options(seed, progress, small_maps, schema, None, false, false)
+        Self::with_rules(seed, progress, small_maps, schema, &StartRules::default())
     }
 
-    fn new_with_options(
+    fn with_rules(
         seed: u64,
         progress: f32,
         small_maps: f32,
         schema: ObservationSchema,
-        train_maps: Option<&[Setup]>,
-        distance_curriculum: bool,
-        skip_opening: bool,
+        rules: &StartRules,
     ) -> Self {
         let mut rng = Rng::with_seed(seed);
-        let (tier, setup, mut game, homes, limit, min_dist) = if distance_curriculum {
+        let maps = rules.pool.as_ref().map(|pool| pool.maps.as_slice());
+        let mut planned = None;
+        let (tier, mut setup, mut game, homes, limit, min_dist) = if rules.distance_curriculum {
             let (setup, _, game, homes, limit, min_dist) =
-                build_distance_game(train_maps, progress, &mut rng);
+                build_distance_game(maps, progress, &mut rng);
             (Tier::Full, setup, game, homes, limit, Some(min_dist))
         } else {
             let tier = pick_tier(progress, small_maps, &mut rng);
             let (setup, _, game, homes, limit) = if tier == Tier::Full
-                && let Some(maps) = train_maps
-                && !maps.is_empty()
+                && let Some(pool) = &rules.pool
             {
-                let mut setup = maps[rng.usize(..maps.len())].clone();
-                if rng.bool() {
-                    setup.generals.swap(0, 1);
-                }
+                let index = rng.usize(..pool.maps.len());
+                let is_swapped = rng.bool();
+                let setup = pool.setup(index, is_swapped);
+                planned = Some(pool.opening(index, is_swapped));
                 let game = Game::new(&setup).expect("train pool maps are valid");
                 let homes = [setup.generals[0], setup.generals[1]];
                 (setup, 0, game, homes, tier.max_turns())
@@ -412,19 +430,39 @@ impl Start {
             };
             (tier, setup, game, homes, limit, None)
         };
+        if tier == Tier::Full && rules.cheap_cities > 0.0 && rng.f32() < rules.cheap_cities {
+            let price = rng.f32();
+            for city in &mut setup.cities {
+                #[expect(clippy::cast_possible_truncation, reason = "cities hold small armies")]
+                let army = (city.army as f32 * price) as i32;
+                city.army = army;
+            }
+            game = Game::new(&setup).expect("cheaper cities leave the map valid");
+        }
         let mut seats = [0, 1].map(|player| {
             Seat::new(&game, player, &mut rng)
                 .with_schema(schema)
                 .with_min_general_distance(min_dist)
         });
-        if tier == Tier::Full && !distance_curriculum && !skip_opening {
+        if tier == Tier::Full && !rules.distance_curriculum && !rules.skip_opening {
             // Some games leave the plan early, because contact can interrupt it in play too.
             let end = if rng.f32() < 0.85 {
                 u32::MAX
             } else {
                 rng.u32(0..50)
             };
-            play_opening(&mut game, &mut seats, end);
+            let own;
+            let opening = if let Some(opening) = planned {
+                opening
+            } else {
+                own = plan_opening(&setup);
+                &own
+            };
+            let mut delays = [0; 2];
+            if rules.late_start > 0.0 && rng.f32() < rules.late_start {
+                delays[rng.usize(..2)] = 2 * rng.usize(1..=LATEST / 2);
+            }
+            play_opening(&mut game, &mut seats, opening, delays, end);
         }
         Self {
             tier,
@@ -478,24 +516,102 @@ fn pick_tier(progress: f32, small_maps: f32, rng: &mut Rng) -> Tier {
     }
 }
 
-fn play_opening(game: &mut Game, seats: &mut [Seat; 2], end: u32) {
+/// The orders of both players on each tick, until one of them leaves its plan.
+type Opening = Vec<[Option<Attack>; 2]>;
+
+/// Plans both openings of a map, which only depend on the map.
+fn plan_opening(setup: &Setup) -> Opening {
+    let mut game = Game::new(setup).expect("training maps are valid");
     let mut plans = [0, 1].map(|player| OpeningPlan::start(&game.view(player, false)));
-    while game.turn() < end {
+    let mut opening = Vec::with_capacity(OPENING);
+    loop {
         let mut moves = [None; 2];
         for (player, plan) in plans.iter_mut().enumerate() {
-            let Some(plan) = plan else { return };
+            let Some(plan) = plan else { return opening };
             match plan.step(&game.view(player, false)) {
                 OpeningStep::Move(attack) => moves[player] = Some(attack),
                 OpeningStep::Wait => {}
-                OpeningStep::Done => return,
+                OpeningStep::Done => return opening,
             }
         }
+        opening.push(moves);
+        tick_with_moves(&mut game, moves);
+    }
+}
+
+/// Plays an opening until turn `end`. A player with a delay waits first and repeats its plan
+/// that many ticks later, so it has not finished when the network takes over.
+fn play_opening(
+    game: &mut Game,
+    seats: &mut [Seat; 2],
+    opening: &Opening,
+    delays: [usize; 2],
+    end: u32,
+) {
+    for tick in 0..opening.len() {
+        if game.turn() >= end {
+            return;
+        }
+        let moves = [0, 1].map(|player| {
+            let planned = tick.checked_sub(delays[player])?;
+            // A late wave can find a tile that the opponent took meanwhile.
+            opening[planned][player].filter(|&attack| {
+                game.owner(attack.start) == Some(player) && game.army(attack.start) > 1
+            })
+        });
         let executed = tick_with_moves(game, moves);
         for (seat, attack) in seats.iter_mut().zip(executed) {
             seat.observer.moved(attack);
             seat.update(game);
         }
     }
+}
+
+/// The training maps, with the planned opening of each.
+struct MapPool {
+    maps: Vec<Setup>,
+    /// The openings of each map as it is and with swapped players, once somebody needed them.
+    openings: Vec<[OnceLock<Opening>; 2]>,
+}
+
+impl MapPool {
+    /// Returns `None` without maps.
+    fn new(maps: Vec<Setup>) -> Option<Self> {
+        let openings = maps.iter().map(|_| Default::default()).collect();
+        (!maps.is_empty()).then_some(Self { maps, openings })
+    }
+
+    fn setup(&self, index: usize, is_swapped: bool) -> Setup {
+        let mut setup = self.maps[index].clone();
+        if is_swapped {
+            setup.generals.swap(0, 1);
+        }
+        setup
+    }
+
+    fn opening(&self, index: usize, is_swapped: bool) -> &Opening {
+        self.openings[index][usize::from(is_swapped)]
+            .get_or_init(|| plan_opening(&self.setup(index, is_swapped)))
+    }
+
+    /// Plans every opening ahead. A plan takes about 40 ms, and the card would wait for it.
+    fn plan_all(&self) {
+        (0..self.maps.len()).into_par_iter().for_each(|index| {
+            for is_swapped in [false, true] {
+                self.opening(index, is_swapped);
+            }
+        });
+    }
+}
+
+/// How the games of a run start.
+#[derive(Default)]
+struct StartRules {
+    pool: Option<MapPool>,
+    distance_curriculum: bool,
+    skip_opening: bool,
+    late_start: f32,
+    cheap_cities: f32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -605,10 +721,8 @@ fn pick_style(rng: &mut Rng) -> Style {
 /// Deterministic generator of new PPO games, replacing the old nondeterministic background shelf.
 struct StartSource {
     library: Vec<Arc<Record>>,
-    train_maps: Vec<Setup>,
     small_maps: f32,
-    distance_curriculum: bool,
-    skip_opening: bool,
+    rules: StartRules,
     schema: ObservationSchema,
     /// The bits of how far the run is, from 0 to 1 (updated only between rounds).
     progress: AtomicU32,
@@ -624,17 +738,29 @@ impl StartSource {
     ) -> Self {
         Self {
             library,
-            train_maps,
             small_maps: settings.small_maps,
-            distance_curriculum: settings.distance_curriculum,
-            skip_opening: settings.skip_opening,
+            rules: StartRules {
+                pool: MapPool::new(train_maps),
+                distance_curriculum: settings.distance_curriculum,
+                skip_opening: settings.skip_opening,
+                late_start: settings.late_start,
+                cheap_cities: settings.cheap_cities,
+            },
             schema,
             progress: AtomicU32::new(progress.to_bits()),
         }
     }
 
-    fn pool(&self) -> Option<&[Setup]> {
-        (!self.train_maps.is_empty()).then_some(self.train_maps.as_slice())
+    /// Plans the openings that the games of this run will play.
+    fn plan_openings(&self) {
+        if let Some(pool) = &self.rules.pool
+            && !self.rules.distance_curriculum
+            && !self.rules.skip_opening
+        {
+            let clock = Instant::now();
+            pool.plan_all();
+            tracing::info!(maps = pool.maps.len(), elapsed = ?clock.elapsed(), "planned openings");
+        }
     }
 
     fn next(&self, settings: Settings, rng: &mut Rng) -> (Start, TableOrigin) {
@@ -651,14 +777,12 @@ impl StartSource {
         } else {
             let seed = rng.u64(..);
             let progress_bits = self.progress.load(Ordering::Relaxed);
-            let start = Start::new_with_options(
+            let start = Start::with_rules(
                 seed,
                 f32::from_bits(progress_bits),
                 self.small_maps,
                 self.schema,
-                self.pool(),
-                self.distance_curriculum,
-                self.skip_opening,
+                &self.rules,
             );
             (
                 start,
@@ -677,14 +801,12 @@ impl StartSource {
                 seed,
                 progress_bits,
                 small_maps_bits,
-            } => Ok(Start::new_with_options(
+            } => Ok(Start::with_rules(
                 seed,
                 f32::from_bits(progress_bits),
                 f32::from_bits(small_maps_bits),
                 self.schema,
-                self.pool(),
-                self.distance_curriculum,
-                self.skip_opening,
+                &self.rules,
             )),
             TableOrigin::Script { index, seat_seed } => {
                 if index >= self.library.len() {
@@ -1390,6 +1512,8 @@ pub fn train(
         None
     };
 
+    let starts = StartSource::new(library, train_maps, 0.0, settings, schema);
+    starts.plan_openings();
     let cores = Cores::split(SPARE_CORES);
     cores.leave_team();
     let mut stream = Stream::start(
@@ -1400,7 +1524,6 @@ pub fn train(
         settings.dreams(),
         settings.league > 0.0,
     )?;
-    let starts = StartSource::new(library, train_maps, 0.0, settings, schema);
     let mut league = League::open(snapshots.as_deref(), 0, first)?;
     let (mut tables, resumed) = if let (Some(path), Some((ckpt, rival_weights))) =
         (&resume, loaded_checkpoint)
@@ -3286,5 +3409,51 @@ mod tests {
             table.strategies[0].as_ref().map(Strategy::snapshot),
             s0.map(Strategy::from).as_ref().map(Strategy::snapshot)
         );
+    }
+
+    fn first_maps(count: u64) -> Vec<Setup> {
+        (0..count).map(|seed| random_map(&[1, 2], seed)).collect()
+    }
+
+    #[test]
+    fn a_late_player_is_behind_after_the_opening() {
+        let rules = StartRules {
+            pool: MapPool::new(first_maps(2)),
+            late_start: 1.0,
+            ..StartRules::default()
+        };
+        let mut gaps = Vec::new();
+        for seed in 0..40 {
+            let start = Start::with_rules(seed, 1.0, 0.0, ObservationSchema::default(), &rules);
+            if start.game.turn() == 50 {
+                let (lands, armies) = count_resources(&start.game);
+                gaps.push(lands[0].abs_diff(lands[1]));
+                // Waiting costs land, but no player loses the army of its general.
+                assert!(armies.iter().all(|&army| army > 20), "{armies:?}");
+            }
+        }
+        gaps.sort_unstable();
+        assert!(gaps.len() > 20 && gaps[gaps.len() / 2] >= 4, "{gaps:?}");
+    }
+
+    #[test]
+    fn cheap_cities_change_only_their_price() {
+        let maps = first_maps(2);
+        let start = |cheap_cities| {
+            let rules = StartRules {
+                pool: MapPool::new(maps.clone()),
+                cheap_cities,
+                ..StartRules::default()
+            };
+            Start::with_rules(3, 1.0, 0.0, ObservationSchema::default(), &rules).setup
+        };
+        let (usual, cheap) = (start(0.0), start(1.0));
+        assert_eq!(usual.generals, cheap.generals);
+        assert_eq!(usual.mountains, cheap.mountains);
+        for (usual, cheap) in usual.cities.iter().zip(&cheap.cities) {
+            assert_eq!(usual.tile, cheap.tile);
+            assert!((0..=usual.army).contains(&cheap.army));
+        }
+        assert_ne!(usual.cities, cheap.cities);
     }
 }
