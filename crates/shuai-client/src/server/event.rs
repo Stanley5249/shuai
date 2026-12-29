@@ -155,9 +155,10 @@ pub struct GameUpdate {
 #[derive(Debug, EventType, DeserializePayload)]
 pub struct GameOver;
 
-/// Contains the loss details consumed by the game-over display.
-#[derive(Debug, Deserialize)]
-pub struct GameLostData {
+/// Reports the local player's elimination.
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct GameLost {
     #[serde(default)]
     pub surrender: bool,
     /// Identifies the capturing player when the loss was a capture.
@@ -166,12 +167,6 @@ pub struct GameLostData {
     pub afk: bool,
     #[serde(default)]
     pub no_general: bool,
-}
-
-/// Reports the local player's elimination.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct GameLost {
-    pub data: GameLostData,
 }
 
 /// Marks the local player's victory without interpreting additional arguments.
@@ -422,14 +417,6 @@ pub struct PartyMember {
     pub is_host: bool,
 }
 
-/// Contains the party identifier, host username, and member roster.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PartyData {
-    pub party_id: String,
-    pub members: Vec<PartyMember>,
-    pub host_username: String,
-}
-
 /// Confirms the party identifier and whether the local player is its host.
 #[derive(Debug, EventType, DeserializePayload)]
 pub struct JoinedParty {
@@ -444,9 +431,12 @@ pub struct LeftParty {
 }
 
 /// Replaces the client's party roster and host information.
-#[derive(Debug, EventType, DeserializePayload)]
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
 pub struct PartyUpdate {
-    pub data: PartyData,
+    pub party_id: String,
+    pub members: Vec<PartyMember>,
+    pub host_username: String,
 }
 
 /// Marks a departing member's stored party-chat messages as disconnected.
@@ -455,30 +445,20 @@ pub struct PartyUserLeft {
     pub username: String,
 }
 
-/// Identifies an invitation's party and inviter.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PartyInviteData {
+/// Adds an invitation to the client's party-invite list.
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct PartyInvite {
     pub party_id: String,
     pub inviter_username: String,
 }
 
-/// Adds an invitation to the client's party-invite list.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct PartyInvite {
-    pub data: PartyInviteData,
-}
-
-/// Identifies the requesting player and their friend in the party.
-#[derive(Debug, Clone, Deserialize)]
-pub struct PartyInviteRequestData {
+/// Adds a request to the client's party-invite-request list.
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct PartyInviteRequest {
     pub requester_username: String,
     pub friend_username: String,
-}
-
-/// Adds a request to the client's party-invite-request list.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct PartyInviteRequest {
-    pub data: PartyInviteRequestData,
 }
 
 // Friends
@@ -503,20 +483,15 @@ pub struct FriendOffline {
     pub data: UsernamePayload,
 }
 
-/// Identifies a new friend and the online list used by the browser.
-#[derive(Debug, Clone, Deserialize)]
-pub struct FriendAddedData {
+/// Adds a friend and removes matching pending requests.
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct FriendAdded {
     pub username: String,
     #[serde(default)]
     pub online: Option<bool>,
     #[serde(default, rename = "inParty")]
     pub in_party: Option<bool>,
-}
-
-/// Adds a friend and removes matching pending requests.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct FriendAdded {
-    pub data: FriendAddedData,
 }
 
 /// Removes a friend from the client's social lists.
@@ -531,20 +506,15 @@ pub struct FriendRequestReceived {
     pub data: UsernamePayload,
 }
 
-/// Contains a friend's contextual presence update.
-#[derive(Debug, Clone, Deserialize)]
-pub struct FriendPresenceData {
+/// Updates an online friend's contextual presence.
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct FriendPresence {
     pub username: String,
     /// Retains the presence object, including its state and contextual fields.
     pub presence: serde_json::Value,
     #[serde(default, rename = "inParty")]
     pub in_party: Option<bool>,
-}
-
-/// Updates an online friend's contextual presence.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct FriendPresence {
-    pub data: FriendPresenceData,
 }
 
 // Stats and leaderboards

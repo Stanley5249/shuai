@@ -305,8 +305,8 @@ fn social_lists_and_presence_preserve_nullable_context() {
         r#"["friend_presence",{"username":"u","presence":{"state":"main_menu","future":7}}]"#,
     )
     .unwrap();
-    assert_eq!(event.data.presence["state"], "main_menu");
-    assert_eq!(event.data.presence["future"], 7);
+    assert_eq!(event.presence["state"], "main_menu");
+    assert_eq!(event.presence["future"], 7);
 }
 
 #[test]
@@ -314,12 +314,12 @@ fn friend_added_accepts_missing_online_flag() {
     let with: FriendAdded =
         event_from_json(r#"["friend_added",{"username":"u","online":true,"inParty":false}]"#)
             .unwrap();
-    assert_eq!(with.data.username, "u");
-    assert_eq!(with.data.online, Some(true));
-    assert_eq!(with.data.in_party, Some(false));
+    assert_eq!(with.username, "u");
+    assert_eq!(with.online, Some(true));
+    assert_eq!(with.in_party, Some(false));
     let without: FriendAdded = event_from_json(r#"["friend_added",{"username":"u"}]"#).unwrap();
-    assert!(without.data.online.is_none());
-    assert!(without.data.in_party.is_none());
+    assert!(without.online.is_none());
+    assert!(without.in_party.is_none());
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn server_party_redaction_and_listing_shapes_match_consumers() {
     let joined: JoinedParty = event_from_json(r#"["joined_party","p",true]"#).unwrap();
     assert!(joined.is_host);
     let party: PartyUpdate = event_from_json(r#"["party_update",{"party_id":"p","host_username":"u","members":[{"username":"u","isHost":true}]}]"#).unwrap();
-    assert!(party.data.members[0].is_host);
+    assert!(party.members[0].is_host);
     let redaction: ChatRedaction =
         event_from_json(r#"["chat_redaction","r",{"redactUsername":true,"username":"u"}]"#)
             .unwrap();
@@ -394,7 +394,7 @@ fn game_payloads_preserve_clock_pings_and_loss_reasons() {
     assert!(!update.data.scores[0].has_kill);
     assert_eq!(update.data.pings.unwrap()[0].tile_index, 0);
     let lost: GameLost = event_from_json(r#"["game_lost",{"surrender":true,"afk":true}]"#).unwrap();
-    assert!(lost.data.afk);
-    assert!(!lost.data.no_general);
+    assert!(lost.afk);
+    assert!(!lost.no_general);
     event_from_json::<GameWon>(r#"["game_won"]"#).unwrap();
 }

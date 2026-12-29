@@ -19,8 +19,8 @@ shuai-server = { path = "./crates/shuai-server", version = "0.1.0" }
 shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
 shuai-store = { path = "./crates/shuai-store", version = "0.1.0" }
 
-# Socket.IO client, from Git until sioc 0.6 is on crates.io
-sioc = { git = "https://github.com/Stanley5249/sioc-rs", branch = "refactor/verus" }
+# Socket.IO client
+sioc = "0.6"
 
 # Async runtime
 tokio = { version = "1", default-features = false, features = [

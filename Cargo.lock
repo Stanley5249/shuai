@@ -3287,7 +3287,8 @@ dependencies = [
 [[package]]
 name = "sioc"
 version = "0.6.0"
-source = "git+https://github.com/Stanley5249/sioc-rs?branch=refactor%2Fverus#8d890540aebf21391d6d9292debade2a104fff6d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49d5e66ca9033bcef2f3c4dabb74c4969c9700087fd599194e2c178beb243a39"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3313,7 +3314,8 @@ dependencies = [
 [[package]]
 name = "sioc-macros"
 version = "0.6.0"
-source = "git+https://github.com/Stanley5249/sioc-rs?branch=refactor%2Fverus#8d890540aebf21391d6d9292debade2a104fff6d"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38add5cc0cba6f23a84242638777c83f9aa56b24dbbb6ae2998012724ebb1273"
 dependencies = [
  "darling",
  "heck",
@@ -3504,7 +3506,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -4062,7 +4064,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.10.5",
+ "rand 0.9.5",
 ]
 
 [[package]]
