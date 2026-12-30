@@ -15,8 +15,8 @@ use fastrand::Rng;
 use serde_json::json;
 use shuai_net::Network;
 use shuai_search::{
-    Backend, Branch, Client, Cores, Rollout, SHARPNESS, Searcher, Settings, Side, Team, Turn,
-    World, move_chances, requests, tick_with_moves,
+    Backend, Branch, Client, Cores, Rollout, SHARPNESS, Searcher, Settings, Side, Style, Team,
+    Turn, World, move_chances, requests, tick_with_moves,
 };
 use shuai_sim::prelude::*;
 
@@ -473,6 +473,7 @@ pub fn finish(
 pub fn compete(
     python: &str,
     [own, rival]: [&Network; 2],
+    styles: [Style; 2],
     worlds: &[World],
     repeats: usize,
     seed: u64,
@@ -506,12 +507,14 @@ pub fn compete(
         card.team.map(
             running.iter_mut().zip(boards),
             |((number, world, luck), (first, second))| {
-                let mut outputs = [first, second];
+                let mut outputs = [(first, styles[0]), (second, styles[1])];
                 outputs.rotate_left(*number % 2);
                 let moves = [0, 1].map(|player| {
                     let seat = &world.seats[player];
                     let actions = seat.actions();
-                    let chances = move_chances(outputs[player], &actions, SHARPNESS);
+                    let (outputs, style) = outputs[player];
+                    let mut chances = move_chances(outputs, &actions, SHARPNESS);
+                    style.bend(seat, &actions, &mut chances);
                     let mut rest = luck[player].f32();
                     let choice = chances.iter().position(|&chance| {
                         rest -= chance;
@@ -538,6 +541,36 @@ pub fn compete(
 }
 
 pub use trial::run as try_selectors;
+
+/// Plays full games between two networks with a [`Style`] each and prints one line per game.
+pub fn styles(
+    python: &str,
+    networks: [&Network; 2],
+    seed: u64,
+    maps: usize,
+    styles: [Style; 2],
+) -> Result<(), Box<dyn Error>> {
+    let worlds: Vec<World> = (0..maps)
+        .map(|map| {
+            let start = Start::new(seed + map as u64, 1.0, 0.0, networks[0].schema());
+            World {
+                game: start.game,
+                seats: start.seats,
+            }
+        })
+        .collect();
+    let endings = compete(python, networks, styles, &worlds, 1, seed)?;
+    let mut out = std::io::stdout().lock();
+    for (number, ending) in endings.iter().enumerate() {
+        let is_won = ending.winner.map(|player| player == number % 2);
+        writeln!(
+            out,
+            "{}",
+            json!({"map": seed + number as u64 / 2, "seat": number % 2, "won": is_won, "end": ending.turn})
+        )?;
+    }
+    Ok(())
+}
 
 /// Decides for live games over TCP, one connection each, until the process is stopped.
 ///

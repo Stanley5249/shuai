@@ -38,8 +38,9 @@ use crate::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::save;
 use crate::seat::{Labels, Seat};
 use crate::sparse::{Place, Sheet};
+use crate::study::{self, Study};
 use shuai_search::tick_with_moves;
-use shuai_search::{Cores, Team, World};
+use shuai_search::{Cores, SHARPNESS, Team, World, move_chances};
 use shuai_search::{mean_output, sigmoid};
 
 const TABLES: usize = BOARDS / 2;
@@ -149,6 +150,12 @@ struct Settings {
     /// The share of full games that restart from a position of `SHUAI_POSITIONS`.
     #[serde(default)]
     positions: f32,
+    /// The decisions of each round that are played forward to teach the policy.
+    #[serde(default)]
+    studies: usize,
+    /// The weight of what a study wants, next to an ordinary decision.
+    #[serde(default)]
+    study_weight: f32,
     /// Optional final entropy bonus for smooth cosine decay across training progress.
     #[serde(default)]
     entropy_end: Option<f32>,
@@ -198,6 +205,8 @@ impl Default for Settings {
             late_start: 0.0,
             cheap_cities: 0.0,
             positions: 0.0,
+            studies: 0,
+            study_weight: 0.0,
             entropy_end: None,
             last_round: usize::MAX,
         }
@@ -269,6 +278,12 @@ impl Settings {
         }
         if !(0.0..=1.0).contains(&self.positions) {
             return Err("positions must be in [0, 1]".into());
+        }
+        if !self.studies.is_multiple_of(self.ticks * HALVES)
+            || (self.studies > 0) != (self.study_weight > 0.0)
+            || !self.study_weight.is_finite()
+        {
+            return Err("studies need a share for each half of a tick and a study_weight".into());
         }
         if self.positions > 0.0 && self.small_maps > 0.0 {
             return Err("positions replace full games, so they need small_maps=0".into());
@@ -760,6 +775,8 @@ pub enum Source {
 pub struct Decision {
     pub actions: Vec<u16>,
     pub choice: usize,
+    /// The chances that a study wants instead, as a direction.
+    pub wanted: Option<Vec<f32>>,
     /// The chance of each action when it was played.
     pub chances: Vec<f32>,
     /// Exact log-probability of the chosen action when it was played.
@@ -839,6 +856,9 @@ struct Rollout {
     league: [usize; 2],
     games: Vec<GameRecord>,
     recording: bool,
+    /// Chooses the decisions to study, and keeps them.
+    chooser: Option<Rng>,
+    studies: Vec<Study>,
     timing: Option<PlayTiming>,
 }
 
@@ -1486,6 +1506,7 @@ pub fn train(
         let mut rollout = Rollout {
             recording: recorder.is_some(),
             timing: profile.then(PlayTiming::default),
+            chooser: (settings.studies > 0).then(|| rng.fork()),
             ..Rollout::default()
         };
         let mut batches = Vec::new();
@@ -1508,7 +1529,18 @@ pub fn train(
         judge(&mut decisions, &last, settings);
         let played = clock.elapsed().as_secs_f32();
 
-        let decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
+        let mut decisions: Vec<Decision> = decisions.into_iter().flatten().collect();
+        let studies = std::mem::take(&mut rollout.studies);
+        let findings = if studies.is_empty() {
+            Vec::new()
+        } else {
+            // The place of the observations after the round is free by now.
+            study::conduct(&mut stream, &mut team, settings.ticks, studies, &mut rng)?
+        };
+        let study_line = study::summary(&findings);
+        for finding in findings {
+            decisions[finding.decision].wanted = Some(finding.wanted);
+        }
         let (mean, deviation) = spread(&decisions, settings);
         let grader = Grader {
             settings: Settings {
@@ -1684,6 +1716,7 @@ pub fn train(
             "still_economy_mse": total.still_error.map(critic_mean),
             "dream": dreamt.iter().map(|one| one.show()).collect::<Vec<_>>(),
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
+            "studies": study_line,
             "stage": settings.gated_curriculum.then_some(state.gate.stage),
             "advantage_deviation": deviation,
             "value_explained": value_explained,
@@ -1886,6 +1919,11 @@ fn play(
             let answered = Instant::now();
             let (outputs, sheet) = stream.turn(half);
             let outputs = outputs.as_chunks::<{ 2 * BOARD_OUTPUTS }>().0;
+            if let Some(rng) = &mut rollout.chooser {
+                let first = tick * BOARDS + half * HALF;
+                let wanted = settings.studies / (settings.ticks * HALVES);
+                (rollout.studies).extend(choose_studies(tables, outputs, first, wanted, rng));
+            }
             let games = tables.iter_mut().zip(outputs).enumerate();
             let played = team.map(games, |(index, (table, outputs))| {
                 let (pair, finish) =
@@ -2068,6 +2106,7 @@ fn play_table(
             chances,
             old_log_prob,
             choice,
+            wanted: None,
             truth: seat.truth(&now.game, now.homes[1 - player]),
             turn: now.game.turn(),
             own_action: PASS,
@@ -2166,6 +2205,36 @@ fn play_table(
         }
     }
     (decisions, finish)
+}
+
+/// Draws decisions of the policy with a real choice. `first` is the number of the first one.
+fn choose_studies(
+    tables: &[Table],
+    outputs: &[[Bf16; 2 * BOARD_OUTPUTS]],
+    first: usize,
+    wanted: usize,
+    rng: &mut Rng,
+) -> Vec<Study> {
+    (0..4 * wanted)
+        .filter_map(|_| {
+            let index = rng.usize(..tables.len());
+            let table = &tables[index];
+            let player = if table.meets_rival { 0 } else { rng.usize(..2) };
+            let actions = table.now.seats[player].actions();
+            let outputs = &outputs[index][player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
+            let chances = move_chances(outputs, &actions, SHARPNESS);
+            let number = first + 2 * index + player;
+            Study::new(
+                number,
+                player,
+                &table.now.game,
+                &table.now.seats,
+                &actions,
+                &chances,
+            )
+        })
+        .take(wanted)
+        .collect()
 }
 
 /// Returns the land and army of both players.
@@ -2286,6 +2355,11 @@ fn training_pools(
             let keep = pool.len() / (100 / percent);
             let (mut policy, other): (Vec<u32>, Vec<u32>) =
                 (pool.iter()).partition(|&&i| is_active_policy(&decisions[i as usize], settings));
+            // Studies are rare, so they all stay.
+            let (studied, rest): (Vec<u32>, Vec<u32>) =
+                (policy.iter()).partition(|&&i| decisions[i as usize].wanted.is_some());
+            policy = rest;
+            let keep = keep.saturating_sub(studied.len());
             if keep < policy.len() {
                 let magnitude =
                     |i: u32| ((decisions[i as usize].advantage - mean) / deviation).abs();
@@ -2295,6 +2369,7 @@ fn training_pools(
             }
             policy.extend(other);
             policy.truncate(keep);
+            policy.extend(studied);
             *pool = policy;
         }
     }
@@ -2521,7 +2596,11 @@ impl Grader {
             } else {
                 chance - before
             };
-            let scaled = settings.sharpness * slope;
+            let study = match &decision.wanted {
+                Some(wanted) if teaches_policy => settings.study_weight * (chance - wanted[number]),
+                _ => 0.0,
+            };
+            let scaled = settings.sharpness * (slope + study);
             policy_gradient_sq += scaled * scaled;
             lesson.push_action(action.into(), scaled);
         }
@@ -2572,6 +2651,7 @@ mod tests {
         Decision {
             actions: vec![0, u16::try_from(PASS).unwrap()],
             choice: 0,
+            wanted: None,
             chances: vec![0.5; 2],
             old_log_prob: 0.5_f32.ln(),
             truth: Truth {

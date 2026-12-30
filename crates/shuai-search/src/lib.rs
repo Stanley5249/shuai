@@ -19,6 +19,7 @@ mod searcher;
 mod seat;
 mod settings;
 mod side;
+mod style;
 mod team;
 
 use shuai_net::{INPUTS, OUTPUTS, TOKENS};
@@ -33,6 +34,7 @@ pub use searcher::Searcher;
 pub use seat::Seat;
 pub use settings::Settings;
 pub use side::{Choice, Insight, Report, Side, Turn, Weighed};
+pub use style::Style;
 pub use team::{Cores, Team, run_when_idle};
 
 /// What PPO multiplies the logits by, so that the short games play like the policy it trained.
