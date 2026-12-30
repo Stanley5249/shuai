@@ -254,16 +254,16 @@ fn acknowledgements_decode_objects_maps_and_fractional_ratings() {
     let notifs: GetNotifsAck =
         ack_from_json(r#"[{"reset_ffa":true,"future":{"value":1}}]"#).unwrap();
     assert_eq!(notifs.notifications["reset_ffa"], true);
-    let social: LoadSocialDataAck = ack_from_json(r#"[{"blockedPlayers":[{"username":"blocked"}],"incomingRequests":[{"username":"requester"}]}]"#).unwrap();
+    let social: SocialData = ack_from_json(r#"[{"blockedPlayers":[{"username":"blocked"}],"incomingRequests":[{"username":"requester"}]}]"#).unwrap();
     assert_eq!(
-        social.data.blocked_players.as_ref().unwrap()[0].username,
+        social.blocked_players.as_ref().unwrap()[0].username,
         "blocked"
     );
-    let request: SendFriendRequestAck =
+    let request: SendFriendRequestResult =
         ack_from_json(r#"[{"success":false,"reason":"blocked"}]"#).unwrap();
-    assert_eq!(request.data.reason.as_deref(), Some("blocked"));
-    let party: GenericSuccessAck = ack_from_json(r#"[{"success":true,"party_id":"p"}]"#).unwrap();
-    assert_eq!(party.data.party_id.as_deref(), Some("p"));
+    assert_eq!(request.reason.as_deref(), Some("blocked"));
+    let party: ActionResult = ack_from_json(r#"[{"success":true,"party_id":"p"}]"#).unwrap();
+    assert_eq!(party.party_id.as_deref(), Some("p"));
     for payload in [json!([]), json!([null]), json!([{"reason":"denied"}])] {
         let ack: CustomActionAck = ack_from_json(&payload.to_string()).unwrap();
         assert_eq!(ack.values, payload.as_array().unwrap().as_slice());
@@ -287,18 +287,18 @@ fn acknowledgements_decode_objects_maps_and_fractional_ratings() {
 
 #[test]
 fn social_lists_and_presence_preserve_nullable_context() {
-    let empty: LoadSocialDataAck = ack_from_json(
+    let empty: SocialData = ack_from_json(
         r#"[{"onlineFriends":null,"offlineFriends":null,"incomingRequests":null,"outgoingRequests":null,"blockedPlayers":null}]"#,
     ).unwrap();
-    assert!(empty.data.online_friends.is_none());
-    assert!(empty.data.offline_friends.is_none());
-    assert!(empty.data.incoming_requests.is_none());
-    assert!(empty.data.outgoing_requests.is_none());
-    assert!(empty.data.blocked_players.is_none());
-    let social: LoadSocialDataAck =
+    assert!(empty.online_friends.is_none());
+    assert!(empty.offline_friends.is_none());
+    assert!(empty.incoming_requests.is_none());
+    assert!(empty.outgoing_requests.is_none());
+    assert!(empty.blocked_players.is_none());
+    let social: SocialData =
         ack_from_json(r#"[{"onlineFriends":[{"username":"u","presence":{"state":"main_menu"}}]}]"#)
             .unwrap();
-    let friend = &social.data.online_friends.as_ref().unwrap()[0];
+    let friend = &social.online_friends.as_ref().unwrap()[0];
     assert!(friend.online.is_none());
     assert_eq!(friend.presence.as_ref().unwrap()["state"], "main_menu");
     let event: FriendPresence = event_from_json(
@@ -357,25 +357,25 @@ fn server_party_redaction_and_listing_shapes_match_consumers() {
 #[test]
 fn queue_fields_use_wire_casing_and_string_wait_messages() {
     let update: QueueUpdate = event_from_json(r#"["queue_update",{"id":"g","numPlayers":2,"wait":"Waiting for players","kicks":["u"],"bans":[],"future":7}]"#).unwrap();
-    assert_eq!(update.data.num_players, Some(2));
-    assert_eq!(update.data.wait.as_deref(), Some("Waiting for players"));
-    assert_eq!(update.data.kicks.unwrap(), vec!["u"]);
-    assert_eq!(update.data.extra["future"], 7);
+    assert_eq!(update.num_players, Some(2));
+    assert_eq!(update.wait.as_deref(), Some("Waiting for players"));
+    assert_eq!(update.kicks.unwrap(), vec!["u"]);
+    assert_eq!(update.extra["future"], 7);
 }
 
 #[test]
 fn warning_notifications_accept_omitted_timings_and_ignored_arguments() {
     for (payload, expected) in [
-        (json!(["warn_popup", "warning"]), vec![]),
-        (json!(["warn_popup", "warning", 250]), vec![Some(250.0)]),
+        (json!(["warn_popup", "warning"]), (None, None)),
+        (json!(["warn_popup", "warning", 250]), (Some(250.0), None)),
         (
             json!(["warn_popup", "warning", null, 1500.5]),
-            vec![None, Some(1500.5)],
+            (None, Some(1500.5)),
         ),
     ] {
         let event: WarnPopup = event_from_json(&payload.to_string()).unwrap();
         assert_eq!(event.warn_message, "warning");
-        assert_eq!(event.timing_ms, expected);
+        assert_eq!((event.ping_block_ms, event.popup_ms), expected);
     }
     for payload in [
         r#"["moderation_warning"]"#,
@@ -388,11 +388,11 @@ fn warning_notifications_accept_omitted_timings_and_ignored_arguments() {
 #[test]
 fn game_payloads_preserve_clock_pings_and_loss_reasons() {
     let start: GameStart = event_from_json(r#"["game_start",{"playerIndex":0,"chat_room":"r","usernames":["u"],"game_type":"custom","options":{},"chessClockConfig":{"clockIncrement":1.5,"startingClock":30,"decayBufferMs":100,"dontLimitMoveSpeed":true},"chessClock":{"playerClocks":[29.5],"runningPlayers":[0],"decayStartsAt":1234}}]"#).unwrap();
-    assert_eq!(start.data.chess_clock.unwrap().player_clocks, vec![29.5]);
+    assert_eq!(start.chess_clock.unwrap().player_clocks, vec![29.5]);
     let update: GameUpdate = event_from_json(r#"["game_update",{"turn":1,"scores":[{"total":-1,"tiles":-1,"i":0,"color":0,"neutralize_in":0.25,"warn_afk":true}],"attackIndex":0,"generals":[0],"map_diff":[],"cities_diff":[],"stars":[1.25],"uncertainties":[0.5],"pings":[{"tileIndex":0,"playerColor":0,"playerIndex":0}]}]"#).unwrap();
-    assert_eq!(update.data.scores[0].neutralize_in, Some(0.25));
-    assert!(!update.data.scores[0].has_kill);
-    assert_eq!(update.data.pings.unwrap()[0].tile_index, 0);
+    assert_eq!(update.scores[0].neutralize_in, Some(0.25));
+    assert!(!update.scores[0].has_kill);
+    assert_eq!(update.pings.unwrap()[0].tile_index, 0);
     let lost: GameLost = event_from_json(r#"["game_lost",{"surrender":true,"afk":true}]"#).unwrap();
     assert!(lost.afk);
     assert!(!lost.no_general);

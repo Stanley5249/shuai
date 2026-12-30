@@ -103,12 +103,12 @@ impl Probe {
         match GeneralsIoMessage::from(event) {
             GeneralsIoMessage::Event(GeneralsIoEvent::GameStart(Event { payload, .. })) => {
                 self.state = GameState::default();
-                self.state.start(payload.data).into_diagnostic()?;
+                self.state.start(Box::new(payload)).into_diagnostic()?;
                 self.next_attack_index = 1;
                 Ok(None)
             }
             GeneralsIoMessage::Event(GeneralsIoEvent::GameUpdate(Event { payload, .. })) => {
-                self.state.update(payload.data).into_diagnostic()?;
+                self.state.update(payload).into_diagnostic()?;
                 Ok(None)
             }
             GeneralsIoMessage::Event(event) => Ok(Some(event)),

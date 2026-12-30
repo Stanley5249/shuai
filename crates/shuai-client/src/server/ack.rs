@@ -1,7 +1,7 @@
 //! Server acknowledgement arguments and their nested response objects.
 //!
-//! Named acknowledgement fields are positional Socket.IO arguments. Nested
-//! response types describe object keys within one argument. Primitive domains
+//! Fields are positional Socket.IO arguments, or the keys of one object argument
+//! in a type marked `#[sioc(object)]`. Primitive domains
 //! inferred from browser usage remain distinct from observed server packets in
 //! the protocol evidence ledger.
 
@@ -69,7 +69,8 @@ pub struct FriendRequest {
 ///
 /// Lists preserve omitted or null values. The browser normalizes either to an
 /// empty list before updating its social state.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, AckType, DeserializePayload)]
+#[sioc(object)]
 pub struct SocialData {
     #[serde(default, rename = "onlineFriends")]
     pub online_friends: Option<Vec<Friend>>,
@@ -84,14 +85,9 @@ pub struct SocialData {
     pub error: Option<String>,
 }
 
-/// Returns one social-data object.
-#[derive(Debug, AckType, DeserializePayload)]
-pub struct LoadSocialDataAck {
-    pub data: SocialData,
-}
-
 /// Reports a sent request or an immediately accepted reciprocal friendship.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, AckType, DeserializePayload)]
+#[sioc(object)]
 pub struct SendFriendRequestResult {
     #[serde(rename = "friendAdded")]
     pub friend_added: Option<Friend>,
@@ -101,14 +97,9 @@ pub struct SendFriendRequestResult {
     pub error: Option<String>,
 }
 
-/// Returns the result of sending a friend request.
-#[derive(Debug, AckType, DeserializePayload)]
-pub struct SendFriendRequestAck {
-    pub data: SendFriendRequestResult,
-}
-
 /// Reports acceptance and the resulting friend when successful.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, AckType, DeserializePayload)]
+#[sioc(object)]
 pub struct AcceptFriendRequestResult {
     pub success: Option<bool>,
     pub friend: Option<Friend>,
@@ -116,26 +107,15 @@ pub struct AcceptFriendRequestResult {
     pub error: Option<String>,
 }
 
-/// Returns the result of accepting a friend request.
-#[derive(Debug, AckType, DeserializePayload)]
-pub struct AcceptFriendRequestAck {
-    pub data: AcceptFriendRequestResult,
-}
-
 /// Reports a social or party action's success and optional rejection reason.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, AckType, DeserializePayload)]
+#[sioc(object)]
 pub struct ActionResult {
     pub success: Option<bool>,
     pub reason: Option<String>,
     pub error: Option<String>,
     /// Identifies the invited party when returned by `invite_to_party`.
     pub party_id: Option<String>,
-}
-
-/// Returns one result object for a social or party action.
-#[derive(Debug, AckType, DeserializePayload)]
-pub struct GenericSuccessAck {
-    pub data: ActionResult,
 }
 
 /// Contains a leaderboard's parallel user and rating arrays.

@@ -45,8 +45,9 @@ pub struct TilePingData {
 /// Describes the game, player slots, options, and optional clock state.
 ///
 /// Mixed casing follows the wire keys. Nullable username slots are preserved.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GameStartData {
+#[derive(Debug, Serialize, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct GameStart {
     /// Identifies the local player, or `INDEX_SPECTATOR` for a spectator.
     #[serde(rename = "playerIndex")]
     pub player_index: i32,
@@ -86,12 +87,6 @@ pub struct GameStartData {
 #[derive(Debug, EventType, DeserializePayload)]
 pub struct PreGameStart;
 
-/// Supplies the game's initial metadata.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct GameStart {
-    pub data: Box<GameStartData>,
-}
-
 /// Contains one player's score and elimination state.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Score {
@@ -117,8 +112,9 @@ pub struct Score {
 ///
 /// Rating arrays preserve null entries while account ratings are unavailable.
 /// Optional clock and ping data accompany ordinary and heartbeat updates.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct GameUpdateData {
+#[derive(Debug, Serialize, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct GameUpdate {
     /// Counts server ticks.
     pub turn: i64,
     pub scores: Vec<Score>,
@@ -143,12 +139,6 @@ pub struct GameUpdateData {
     pub pings: Option<Vec<TilePingData>>,
     #[serde(rename = "chessClock")]
     pub chess_clock: Option<ChessClockState>,
-}
-
-/// Supplies incremental map, score, and observation data.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct GameUpdate {
-    pub data: GameUpdateData,
 }
 
 /// Marks the end of the game without interpreting additional arguments.
@@ -194,12 +184,12 @@ pub struct AfkWarning;
 #[derive(Debug, EventType, DeserializePayload)]
 pub struct WarnPopup {
     pub warn_message: String,
-    /// Retains positional milliseconds: ping blocking, then popup duration.
-    ///
-    /// The browser defaults omitted slots to 0 and 10000 respectively. Null
-    /// stays distinct from omission through the retained slot count.
-    #[sioc(flatten)]
-    pub timing_ms: Vec<Option<f64>>,
+    /// Blocks pings for this many milliseconds. The browser uses 0 when omitted.
+    #[sioc(default)]
+    pub ping_block_ms: Option<f64>,
+    /// Shows the popup for this many milliseconds. The browser uses 10000 when omitted.
+    #[sioc(default)]
+    pub popup_ms: Option<f64>,
 }
 
 /// Highlights a tile with the supplied teammate color.
@@ -213,8 +203,9 @@ pub struct PingTileOn {
 // Queue and matchmaking
 
 /// Contains the queue and lobby fields consumed by the browser.
-#[derive(Debug, Clone, Deserialize)]
-pub struct QueueUpdateData {
+#[derive(Debug, Clone, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct QueueUpdate {
     /// Identifies the lobby represented by this update.
     pub id: Option<String>,
     #[serde(default, rename = "numPlayers")]
@@ -256,12 +247,6 @@ pub struct QueueUpdateData {
     /// Retains lobby extensions whose wire schemas are not yet established.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
-}
-
-/// Supplies a queue or lobby update object.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct QueueUpdate {
-    pub data: Box<QueueUpdateData>,
 }
 
 /// Updates the 2v2 team queue's player count.
@@ -463,24 +448,22 @@ pub struct PartyInviteRequest {
 
 // Friends
 
-/// Identifies a friend, optionally carrying party presence.
-#[derive(Debug, Clone, Deserialize)]
-pub struct UsernamePayload {
+/// Moves a friend into the online list.
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
+pub struct FriendOnline {
     pub username: String,
     #[serde(default, rename = "inParty")]
     pub in_party: Option<bool>,
 }
 
-/// Moves a friend into the online list.
-#[derive(Debug, EventType, DeserializePayload)]
-pub struct FriendOnline {
-    pub data: UsernamePayload,
-}
-
 /// Moves a friend into the offline list.
-#[derive(Debug, EventType, DeserializePayload)]
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
 pub struct FriendOffline {
-    pub data: UsernamePayload,
+    pub username: String,
+    #[serde(default, rename = "inParty")]
+    pub in_party: Option<bool>,
 }
 
 /// Adds a friend and removes matching pending requests.
@@ -495,15 +478,21 @@ pub struct FriendAdded {
 }
 
 /// Removes a friend from the client's social lists.
-#[derive(Debug, EventType, DeserializePayload)]
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
 pub struct FriendRemoved {
-    pub data: UsernamePayload,
+    pub username: String,
+    #[serde(default, rename = "inParty")]
+    pub in_party: Option<bool>,
 }
 
 /// Adds an incoming friend request.
-#[derive(Debug, EventType, DeserializePayload)]
+#[derive(Debug, Deserialize, EventType, DeserializePayload)]
+#[sioc(object)]
 pub struct FriendRequestReceived {
-    pub data: UsernamePayload,
+    pub username: String,
+    #[serde(default, rename = "inParty")]
+    pub in_party: Option<bool>,
 }
 
 /// Updates an online friend's contextual presence.
@@ -662,14 +651,11 @@ pub struct PartyJoinError {
 pub struct DisableStayParty;
 
 /// Reports the stay-party vote count, local preference, and optional team size.
-///
-/// The third argument is optional in the client consumer. Trailing values remain
-/// preserved until all server variants are established.
 #[derive(Debug, EventType, DeserializePayload)]
 pub struct StayPartyUpdate {
     pub num_stay_party: i32,
     pub is_staying: bool,
-    /// Preserves the optional team-player-count slot, including null.
-    #[sioc(flatten)]
-    pub team_player_count: Vec<Option<i32>>,
+    /// Counts the team's players, or `None` when omitted or null.
+    #[sioc(default)]
+    pub team_player_count: Option<i32>,
 }

@@ -45,9 +45,9 @@ fn check_moderation_ack_has_three_positional_fields() {
 #[test]
 fn stay_party_update_preserves_optional_team_size() {
     for (payload, expected) in [
-        (r#"["stay_party_update",1,true]"#, vec![]),
-        (r#"["stay_party_update",1,true,4]"#, vec![Some(4)]),
-        (r#"["stay_party_update",1,true,null]"#, vec![None]),
+        (r#"["stay_party_update",1,true]"#, None),
+        (r#"["stay_party_update",1,true,4]"#, Some(4)),
+        (r#"["stay_party_update",1,true,null]"#, None),
     ] {
         let event: StayPartyUpdate = event_from_json(payload).unwrap();
         assert_eq!(event.num_stay_party, 1);

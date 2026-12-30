@@ -421,14 +421,12 @@ impl GeneralsIoSender {
 
     /// Sends [`InviteToParty`] and waits for its acknowledgement within the configured timeout.
     pub async fn invite_to_party(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(InviteToParty { username }).await?;
-        Ok(ack.data)
+        self.request(InviteToParty { username }).await
     }
 
     /// Sends [`RequestPartyInvite`] and waits for its acknowledgement within the configured timeout.
     pub async fn request_party_invite(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(RequestPartyInvite { username }).await?;
-        Ok(ack.data)
+        self.request(RequestPartyInvite { username }).await
     }
 
     /// Sends [`RespondPartyInviteRequest`] and waits for its acknowledgement within the configured timeout.
@@ -445,8 +443,7 @@ impl GeneralsIoSender {
 
     /// Sends [`LoadSocialData`] and waits for its acknowledgement within the configured timeout.
     pub async fn load_social_data(&self, user_id: String) -> Result<SocialData> {
-        let ack = self.request(LoadSocialData { user_id }).await?;
-        Ok(ack.data)
+        self.request(LoadSocialData { user_id }).await
     }
 
     /// Sends [`SendFriendRequest`] and waits for its acknowledgement within the configured timeout.
@@ -455,10 +452,7 @@ impl GeneralsIoSender {
         user_id: String,
         username: String,
     ) -> Result<SendFriendRequestResult> {
-        let ack = self
-            .request(SendFriendRequest { user_id, username })
-            .await?;
-        Ok(ack.data)
+        self.request(SendFriendRequest { user_id, username }).await
     }
 
     /// Sends [`AcceptFriendRequest`] and waits for its acknowledgement within the configured timeout.
@@ -466,26 +460,22 @@ impl GeneralsIoSender {
         &self,
         username: String,
     ) -> Result<AcceptFriendRequestResult> {
-        let ack = self.request(AcceptFriendRequest { username }).await?;
-        Ok(ack.data)
+        self.request(AcceptFriendRequest { username }).await
     }
 
     /// Sends [`DeclineFriendRequest`] and waits for its acknowledgement within the configured timeout.
     pub async fn decline_friend_request(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(DeclineFriendRequest { username }).await?;
-        Ok(ack.data)
+        self.request(DeclineFriendRequest { username }).await
     }
 
     /// Sends [`CancelFriendRequest`] and waits for its acknowledgement within the configured timeout.
     pub async fn cancel_friend_request(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(CancelFriendRequest { username }).await?;
-        Ok(ack.data)
+        self.request(CancelFriendRequest { username }).await
     }
 
     /// Sends [`RemoveFriend`] and waits for its acknowledgement within the configured timeout.
     pub async fn remove_friend(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(RemoveFriend { username }).await?;
-        Ok(ack.data)
+        self.request(RemoveFriend { username }).await
     }
 
     /// Sends [`Get2v2Teammates`] using the configured connection.
@@ -556,20 +546,17 @@ impl GeneralsIoSender {
 
     /// Sends [`KickFromParty`] and waits for its acknowledgement within the configured timeout.
     pub async fn kick_from_party(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(KickFromParty { username }).await?;
-        Ok(ack.data)
+        self.request(KickFromParty { username }).await
     }
 
     /// Sends [`BlockSocial`] and waits for its acknowledgement within the configured timeout.
     pub async fn block_social(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(BlockSocial { username }).await?;
-        Ok(ack.data)
+        self.request(BlockSocial { username }).await
     }
 
     /// Sends [`UnblockSocial`] and waits for its acknowledgement within the configured timeout.
     pub async fn unblock_social(&self, username: String) -> Result<ActionResult> {
-        let ack = self.request(UnblockSocial { username }).await?;
-        Ok(ack.data)
+        self.request(UnblockSocial { username }).await
     }
 
     /// Sends [`StartHoldingClearMoves`] using the configured connection.

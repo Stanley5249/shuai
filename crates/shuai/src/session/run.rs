@@ -33,7 +33,7 @@ pub async fn cancel_on_ctrl_c(shutdown: CancellationToken) {
 /// What follows a settled match.
 enum Handoff {
     /// A `GameStart` that must reach the next gameplay call.
-    Rematch(Box<GameStartData>),
+    Rematch(Box<GameStart>),
     /// The match has been left, so join the configured queue.
     Queue,
     /// The session has nothing more to play.
@@ -216,7 +216,7 @@ impl Session {
     /// stays set, so that [`Session::close`] surrenders.
     async fn play_match(
         &mut self,
-        start: Box<GameStartData>,
+        start: Box<GameStart>,
         play: &mut impl AsyncFnMut(MatchContext<'_>) -> Result<(), MatchError>,
         last_match: bool,
     ) -> Result<Handoff> {
@@ -317,7 +317,7 @@ impl Session {
 
     /// Joins the configured queue and waits for `GameStart`. Returns `None` on shutdown.
     #[instrument(skip_all)]
-    async fn queue(&mut self) -> Result<Option<Box<GameStartData>>> {
+    async fn queue(&mut self) -> Result<Option<Box<GameStart>>> {
         if self.shutdown.is_cancelled() {
             return Ok(None);
         }
@@ -335,21 +335,21 @@ impl Session {
                 event = next_event(&mut self.rx) => match event? {
                     GeneralsIoEvent::GameStart(Event { payload, .. }) => {
                         tracing::info!(
-                            game_type = payload.data.game_type,
-                            usernames = ?payload.data.usernames,
+                            game_type = payload.game_type,
+                            usernames = ?payload.usernames,
                             "game started"
                         );
-                        return Ok(Some(payload.data));
+                        return Ok(Some(Box::new(payload)));
                     }
                     GeneralsIoEvent::QueueUpdate(Event { payload, .. }) => {
                         tracing::debug!(
-                            num_players = ?payload.data.num_players,
-                            is_forcing = ?payload.data.is_forcing,
+                            num_players = ?payload.num_players,
+                            is_forcing = ?payload.is_forcing,
                             "queue updated"
                         );
                         // Any player joining clears every force-start vote.
                         if let Some(room) = &private_room
-                            && payload.data.is_forcing == Some(false)
+                            && payload.is_forcing == Some(false)
                             && pending_vote.is_none()
                         {
                             pending_vote =
@@ -436,7 +436,7 @@ impl Session {
     /// A `disable_rematch` that gameplay consumed before `GameOver` is not replayed
     /// here, and costs only the wait until `rematch_timeout`.
     #[instrument(skip_all)]
-    async fn rematch(&mut self) -> Result<Option<Box<GameStartData>>> {
+    async fn rematch(&mut self) -> Result<Option<Box<GameStart>>> {
         let voted = self
             .shutdown
             .run_until_cancelled(self.tx.rematch(true))
@@ -452,7 +452,7 @@ impl Session {
                 event = next_event(&mut self.rx) => match event? {
                     GeneralsIoEvent::GameStart(Event { payload, .. }) => {
                         tracing::info!("rematch started");
-                        return Ok(Some(payload.data));
+                        return Ok(Some(Box::new(payload)));
                     }
                     GeneralsIoEvent::DisableRematch(_) => {
                         tracing::info!("rematch disabled");

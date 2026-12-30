@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shuai_client::server::event::{
-    ChessClockState, GameStartData, GameUpdateData, Score, TilePingData,
-};
+use shuai_client::server::event::{ChessClockState, GameStart, GameUpdate, Score, TilePingData};
 
 use thiserror::Error;
 
@@ -54,7 +52,7 @@ pub struct Observation {
 /// failed update leaves the previous state unchanged.
 #[derive(Debug, Default)]
 pub struct GameState {
-    start: Option<Box<GameStartData>>,
+    start: Option<Box<GameStart>>,
     map: Option<Map>,
     cities: Vec<i64>,
     deserts: Option<Vec<i64>>,
@@ -70,7 +68,7 @@ impl GameState {
     /// Returns an error for invalid player indices, special tile positions outside
     /// the supported nonnegative integer range, or nonfinite clock state or
     /// configuration values.
-    pub fn start(&mut self, data: Box<GameStartData>) -> Result<(), Error> {
+    pub fn start(&mut self, data: Box<GameStart>) -> Result<(), Error> {
         if data.player_index != shuai_client::constants::INDEX_SPECTATOR {
             PlayerId::try_from(data.player_index)?;
         }
@@ -115,7 +113,7 @@ impl GameState {
     /// # Errors
     /// Returns an error, naming the turn and the field, if the game has not started, a
     /// diff is malformed, or a resulting value violates the map or observation contract.
-    pub fn update(&mut self, data: GameUpdateData) -> Result<(), UpdateError> {
+    pub fn update(&mut self, data: GameUpdate) -> Result<(), UpdateError> {
         let turn = data.turn;
         let in_field = |field| {
             move |source| UpdateError {
@@ -187,7 +185,7 @@ impl GameState {
 
     /// Borrows the current game's metadata.
     #[must_use]
-    pub fn metadata(&self) -> Option<&GameStartData> {
+    pub fn metadata(&self) -> Option<&GameStart> {
         self.start.as_deref()
     }
 
@@ -218,7 +216,7 @@ impl GameState {
     }
 }
 
-fn validate_observation(data: &GameUpdateData, size: usize) -> Result<(), Error> {
+fn validate_observation(data: &GameUpdate, size: usize) -> Result<(), Error> {
     nonnegative(data.turn)?;
     if let Some(index) = data.attack_index {
         sentinel_integer(index)?;
