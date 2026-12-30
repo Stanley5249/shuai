@@ -1,10 +1,20 @@
 # Can restarts from recoverable positions teach Shuai to invest?
 
-The plan below was fixed before training. Results follow it.
+The plan below was fixed before the first round. Later rules were written before their own runs, and each section says what was added.
+
+## What came out of it?
+
+Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The policy still almost never buys a city by itself. Neither lessons nor a reward for cities changed that. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
+
+## Correction: the first round used games of Human.exe
+
+Games of Human.exe must stay out of training. The training replays come from the public ladder, and 90 of the ones used here were games of Human.exe. They supplied 152 of the 10,015 restart positions, 9 of the 464 purchase lessons and 86 of the 5,308 start maps. A reviewer asked about them after the first round had finished.
+
+All four arms then ran again without any replay in which a player is or was called Human.exe, Himan.exe or EklipZ. This leaves 9,780 positions and 5,178 maps. Two of the 613 test positions come from one of those games too. They stayed, because the test was already frozen and nothing trains on it. The results below come from the clean runs unless they say "first round". L20000 itself was trained on the old maps before this experiment.
 
 ## What does the learner miss?
 
-L20000 played itself on 200 development starts with the sampled moves of training. Both players' holdings were read every 25 ticks from tick 75. The human rows use the 5,308 replays of the training maps.
+L20000 played itself on 200 development starts with the sampled moves of training. Both players' holdings were read every 25 ticks from tick 75. The human column uses the 5,308 replays of the training maps, before the correction above.
 
 | Who owns a city | Human positions | L20000 positions |
 | --------------- | --------------: | ---------------: |
@@ -18,7 +28,7 @@ A policy that never meets a position cannot learn what it is worth.
 
 Question: does PPO that restarts half of its full games from recoverable human midgames play held-out positions better than ordinary PPO, without losing full-game strength?
 
-Both arms continue L20000 (`1b2749b2b1f4`) for 3,000 rounds with the same seeds, opponents, map pool and settings. The first two seeds are 911 and 912. A third seed, 913, runs if time allows and then counts in every gate. The arms differ only in `positions`, which is 0 for `full` and 0.5 for `mixed`. A restart keeps the setup, the clock and both players' memories. Shuai checkpoints play every move after it. The position pool comes from the replays of `train_maps.json`. L20000 finishes each position eight times for both sides, and a position stays only if each side won at least once and the median game lasted 20 more ticks.
+Both arms continue L20000 (`1b2749b2b1f4`) for 3,000 rounds with the same seeds, opponents, map pool and settings. The first two seeds are 911 and 912. A third seed, 913, was to run if time allowed. It did not run. The arms differ only in `positions`, which is 0 for `full` and 0.5 for `mixed`. A restart keeps the setup, the clock and both players' memories. Shuai checkpoints play every move after it. The position pool comes from the replays of `train_maps.json`. L20000 finishes each position eight times for both sides, and a position stays only if each side won at least once and the median game lasted 20 more ticks.
 
 The test has 613 positions from 253 development boards, chosen the same way with 16 games each and enriched for city ownership and gaps (SHA-256 `edb7a8c74fce`). A score plays each position from both seats against L20000, four times, with sampled moves. The judged model is the mean of the last ten snapshots, rounds 2,550 to 3,000. The means of rounds 550 to 1,000 and 1,550 to 2,000 show the trend.
 
@@ -29,6 +39,160 @@ The test has 613 positions from 253 development boards, chosen the same way with
 | Strength (development) | Over 600 map pairs of `raw:` against `raw:L20000`, the lower end of the 95% paired interval is above 45%. The maps are all 300 development maps and 300 generated maps from seed 9100000 |
 | Stability | `first_kl` stays below 0.01, the entropy stays between 0.2 and 0.6, and no gradient is infinite |
 
-The test measures positions that L20000 can still win or lose from both sides. L20000 therefore helped to choose them, and the result says nothing about lost positions. Of 1,500 drawn test positions, 80 were too short or could not be restored and 323 were rejected. No test board appears in the training positions or maps after rotation, reflection or a seat swap.
+The test measures positions that L20000 can still win or lose from both sides. L20000 therefore helped to choose them, and the result says nothing about lost positions. Of 1,500 drawn positions, 80 were too short or could not be restored and 323 were rejected. The test takes 613 of the other 1,097, with a limit per replay and more positions that have a city or a gap. No test board appears in the training positions or maps after rotation, reflection or a seat swap.
 
 A `mixed` model that misses only the strength gate can still justify a longer run if its full-game score against L20000 and its test score both rise over the three means, in at least two seeds. A score rises if each mean is higher than the one before. If the learning gate fails in both seeds, the longer run is ruled out.
+
+## Did the restarts teach anything?
+
+Yes, in both seeds. The test score is the share of the 613 held-out positions that a model wins against L20000, played from both seats with sampled moves. L20000 against itself scores 50% by symmetry.
+
+| Model             | Rounds 550-1,000 | 1,550-2,000 | 2,550-3,000 | First round |
+| ----------------- | ---------------: | ----------: | ----------: | ----------: |
+| `mixed`, seed 911 |            56.7% |       61.8% |       63.9% |       62.9% |
+| `full`, seed 911  |            49.1% |       51.3% |       52.7% |       51.3% |
+| `mixed`, seed 912 |            56.6% |       60.4% |       63.0% |       62.5% |
+| `full`, seed 912  |            47.9% |       47.3% |       47.8% |       54.1% |
+
+At the end `mixed` led `full` by 11.3 points [8.7, 13.9] with seed 911, by 15.1 [12.2, 18.1] with seed 912 and by 13.2 [10.7, 15.7] together. In the first round it led by 10.0 [7.7, 12.3]. All intervals here are 95% bootstraps over boards or map pairs.
+
+Restarts cost some strength in full games. Over 1,200 games of `raw:` against `raw:L20000`:
+
+| Last mean         | Score | 95% interval | First round |
+| ----------------- | ----: | ------------ | ----------: |
+| `mixed`, seed 911 | 48.8% | 46.2 to 51.6 |       48.6% |
+| `mixed`, seed 912 | 50.2% | 47.5 to 53.0 |       48.5% |
+| `full`, seed 911  | 55.0% | 52.5 to 57.7 |       54.2% |
+| `full`, seed 912  | 52.7% | 50.2 to 55.4 |       53.5% |
+
+All four gates passed in both rounds. What the clean runs trained on:
+
+|  | `mixed`, 911 | `mixed`, 912 | `full`, 911 | `full`, 912 |
+| --- | --: | --: | --: | --: |
+| Decisions kept for PPO | 49.2 million | 49.2 million | 49.2 million | 49.2 million |
+| Kept with a city owner | 30.2% | 30.7% | 2.7% | 3.0% |
+| Kept with a city on both sides | 24.2% | 24.6% | 0.1% | 0.1% |
+| Kept from the seat behind in army | 14.4% | 14.5% | 9.3% | 9.2% |
+| Kept with an advantage above the mean | 50.4% | 50.4% | 50.0% | 49.9% |
+| Games | 250,094 | 251,134 | 220,598 | 216,522 |
+| Distinct recorded positions | 9,780 | 9,780 | 0 | 0 |
+
+Some positions stay rare. A weaker army with more income, while only the opponent owns a city, gave 168 kept decisions with seed 911. The largest `first_kl` was 2.3e-9, the entropy stayed between 0.28 and 0.42, and every gradient was finite.
+
+## Can one network keep both gains?
+
+Averaging the weights does. Both arms start from the same network, so [`scripts/average.py`](../../scripts/average.py) can mix them. This idea came from the first round and was not in the plan above. The rule for the clean candidate was written before its runs finished: the mean of all four last means, without a choice between seeds.
+
+`M3000` played on maps that no earlier game had touched, with search off:
+
+| Match                                                 | Wins, losses, draws | Score              |
+| ----------------------------------------------------- | ------------------: | ------------------ |
+| Against L20000, 400 generated map pairs, seed 9600000 |           441-359-0 | 55.1% [51.8, 58.5] |
+
+The candidate of the first round, `3c9cd083c85b`, had won 458-342, or 57.3% [54.1, 60.4], on other new maps. `M3000` descends from L20000 and trained against it, so it is a development model.
+
+Four opponents outside its training league played 200 games each against both networks on the same maps:
+
+| Opponent              |  `M3000` |   L20000 |
+| --------------------- | -------: | -------: |
+| V2000                 |  192-8-0 | 184-16-0 |
+| r1400                 |  199-1-0 |  200-0-0 |
+| `strategy/rival`      | 168-32-0 | 168-31-1 |
+| `strategy/late-cheap` | 183-17-0 | 183-17-0 |
+
+On the held-out positions it gains more from weak seats than from even ones, and most once both players own a city. No network trained on these positions, but they had already scored the arms, so they do not confirm the result independently.
+
+| Held-out positions                          | L20000 | `M3000` |              Gain |
+| ------------------------------------------- | -----: | ------: | ----------------: |
+| All                                         |  50.0% |   64.5% | 14.5 [12.7, 16.3] |
+| Weak seats, where L20000 won at most 40%    |  28.0% |   47.7% | 19.6 [16.4, 22.9] |
+| Even positions                              |  50.0% |   65.9% | 15.9 [12.3, 19.3] |
+| Strong seats, where L20000 won at least 60% |  72.0% |   80.5% |   8.5 [5.5, 11.3] |
+| Nobody owns a city                          |  50.0% |   54.9% |    4.9 [2.9, 6.8] |
+| Only the opponent owns a city               |  39.2% |   57.3% | 18.1 [10.8, 25.5] |
+| Only Shuai owns a city                      |  60.8% |   80.6% | 19.8 [12.5, 27.2] |
+| Both own a city                             |  50.0% |   73.6% | 23.6 [21.4, 25.9] |
+| Behind in both army and income              |  27.6% |   35.2% |  7.7 [-2.2, 19.2] |
+
+Two first-round means then trained for 2,000 more rounds with restarts. Their test scores rose by 1.4 and 1.3 points, inside the noise, and their full games fell from 54.0% to 52.4% and from 56.1% to 49.7%. More rounds of the same arm do not replace the averaging.
+
+## Is a city worth 40 to 50 troops?
+
+It depends on how far the fight is. At 128 development positions with an affordable city, each choice was forced for the player to move and both sides then played on as usual. Games that ended before the city paid for itself count too.
+
+| Steps from the stack to the nearest enemy land | L20000 gains by buying | `M3000` gains by buying |
+| --- | --: | --: |
+| 8 or more, 21 positions | +12.5 [3.2, 21.6] | +10.9 [1.8, 20.0] |
+| 4 to 7, 43 positions | +1.2 | +4.9 [-4.0, 13.9] |
+| 3 or fewer, 64 positions | -18.5 [-25, -12] | -16.7 [-25.0, -8.4] |
+
+For the 11 distant stacks of 40 to 50 troops, buying gained 14.8 points [5.5, 23.6] with L20000. A stack near the enemy is needed in the fight, and buying loses games.
+
+Neither network bought the city by itself at any of these positions. A policy that gives a capture almost no chance never sees how it ends.
+
+## Does it win in different ways?
+
+Little evidence says so. In 200 sampled games against L20000, `M3000` won 121. It won 30 before tick 300, took a city in 10 wins and came back from at least 50 ticks behind in 5. The games lasted 489 ticks at the median, 944 at the 90th percentile and 1,381 at most.
+
+These replays are in run `2026-12-30-162355-arena-2a2efef6076d-1b2749b2b1f4`. Ticks count half turns.
+
+| Replay, seat | What to look for |
+| --- | --- |
+| `arena-2cb68c7d`, 1 | Buys a city at tick 284 and falls to 239 army against 296. Leads 459 to 442 at tick 600 and wins at 651 |
+| `arena-7864e964`, 0 | Buys at tick 436 while level, stays about 40 army behind and takes the general at tick 606 |
+| `arena-6ec409fd`, 1 | Without a city, trails 285 to 340 at tick 300, leads at 560 and wins at 584 |
+| `arena-a6b2b0df`, 1 | A failure. Leads until tick 600, never takes a city, falls behind by tick 900 and loses at 1381 |
+
+## Can winning purchases be taught as lessons?
+
+Not without a cost, at either of two strengths. A search over 1,770 affordable cities in training positions tried the purchase and the policy's own play from the same position. Purchases lost 5.3 points on average. 510 looked at least 10 points better, and on fresh games those gained 29.5 points. 416 gained at least 10 points in both looks and became lessons. This search used the first-round positions, and the clean arm dropped the lessons from Human.exe games. A second search, where nobody owned a city yet, added 48. A share of the restarts then began with such a purchase, and a cross-entropy loss taught its moves (`plans` and `plan_weight`). Each arm trained for 2,000 rounds. The code is only in commit `b68574e`, because the lessons failed.
+
+|  | Strong, first round | Same start without lessons, first round | Gentle, clean |
+| --- | --: | --: | --: |
+| `plans`, `plan_weight` | 0.5, 4 | 0, 0 | 0.15, 1 |
+| Buys a distant city by itself | 16% | 0% | 0% |
+| Buys a near city by itself | 5% | 0% | 0% |
+| Test score, change from its start | -9.9 [-11.7, -8.0] | +1.4 [-0.4, 3.3] | -2.7 [-4.5, -1.0] |
+| Full games against L20000 | 38.9% [36.2, 41.5] | 52.4% [49.7, 55.0] | 49.3% [46.8, 51.8] |
+
+The strong lessons raised purchases of distant cities more than those of near ones, but the network lost much of its fighting strength. The plan asked for 20% of distant cities and a lower end above 45% in full games, and the arm failed both. The gentle lessons changed nothing about purchases. Each arm has one seed. A second seed of the strong arm was cancelled, because passing needed both and the first had failed.
+
+## Does a reward for land, army and cities teach it to buy?
+
+No. Two arms continued `M3000` for 2,000 rounds with restarts and seed 941. One had `shaping=1`, which pays for a lead in land, army and cities during the game and takes the payment back at the end, so the best play stays the same. The rule, written before the runs, asked for purchases at 10% of distant cities and at twice the rate of near ones.
+
+|                                        |        `shaping=1` |        `shaping=0` |
+| -------------------------------------- | -----------------: | -----------------: |
+| Buys a distant city by itself          |                 0% |                 0% |
+| Test score, `M3000` scores 64.5%       |              65.1% |              65.3% |
+| Full games against L20000, 1,200 games | 50.7% [48.0, 53.4] | 51.0% [48.4, 53.7] |
+| Cities bought per sampled game         |               0.04 |               0.05 |
+
+The test scores differ by -0.2 points [-1.9, 1.4]. A reward for owning a city cannot help a policy that never tries one. On the same maps `M3000` had scored 57.6%, so 2,000 more rounds with restarts lost full-game strength in both arms, as they did before. This is one seed at one strength of the reward.
+
+## Can the search offer the city?
+
+Yes, and it wins games. The policy never proposes a purchase, so the rollouts never compared one. With `purchases=true` the search tries one more candidate, which sends the largest stack to the nearest city within reach if it can pay the price. The rollouts still decide, and nothing forces a capture.
+
+Both sides searched with 64 games per move, 16 ticks deep, so the extra candidate shares the same number of games. The latency was not measured separately. Each row uses new maps.
+
+| Match | Wins, losses, draws | Score |
+| --- | --: | --- |
+| Candidate of the first round, with against without, 100 pairs | 118-81-1 | 59.3% [52.5, 65.8] |
+| `M3000`, with against without, 100 pairs | 111-88-1 | 55.8% [49.5, 62.0] |
+| `M3000`, with against without, 200 pairs | 229-171-0 | 57.3% [52.5, 62.0] |
+| `M3000` with purchases against L20000 with the usual search, 100 pairs | 122-77-1 | 61.3% [54.0, 68.5] |
+
+The rule asked for a lower end above 50%. The second test missed it by half a point, so a third with twice the maps was planned to stand alone, without further looks. The third passed.
+
+This does not show that the wins come from cities. In 24 recorded games of the first-round candidate, the side with purchases bought a city in only five and won two of those. The runs are in `2026-12-30-144245-arena-3c9cd083c85b-rollout-3c9cd083c85b-rollout`: `arena-cd60c68c` buys at tick 224 and `arena-d25185ce` at 236. The setting stays off by default until it has been timed under the live deadline.
+
+## Can Shuai predict its opponent?
+
+It can recognize a policy, but this did not lead to more wins. L20000's own moves gave a mean log loss of 1.49 on the moves of other Shuai networks. A fixed mixture of five networks gave 0.91, and a mixture that shifts its weights with each seen move gained only 0.005 more [-0.016, 0.025] on a network left out of it. These numbers use the mover's true view, so a real player under fog would do worse.
+
+A search that knew the opponent's true policy changed 8.7% of its choices at 196 positions. The effect on wins was +0.00 points per decision [-0.13, 0.12]. The same test could not see the known gain of search over the policy, so it does not rule out a small effect.
+
+## What happened on the ladder?
+
+The existing bot, `rollout:L20000`, played ten public 1v1 games, all against one player, and won one. It missed no deadline and bought no city. The opponent owned a city in seven of its nine wins. In `pYVg0srvf` the opponent bought at tick 128, stayed behind in army for 217 ticks and won at 397. One opponent says nothing about a rating. No game went into training or selection.

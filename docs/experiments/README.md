@@ -4,6 +4,7 @@ Start with the question you want to answer. The [evaluation protocol](../evaluat
 
 | Question | Evidence |
 | --- | --- |
+| Can restarts from midgames teach recovery and investment? When is a city worth its price? | [Restarts, averaged networks, purchase lessons and purchases in the search](2026-12-30-recoverable-starts.md) |
 | Does Shuai miss cities or take too long to finish? | [L20000 self-play and Alpine Army custom games](2026-12-30-play.md) |
 | Can V4800 learn to recover, take cities and find its way? Which rules cost games? | [A longer run, a defense check that lost games, forced captures and a route test](2026-12-29-strategy.md) |
 | Can V4800 win from behind? | [Checkpoint results and limits of the city count](2026-12-29-v4800.md) |

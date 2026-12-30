@@ -28,7 +28,7 @@ Still open is a week-long run, where long defensive games may return. A game can
 
 ## Can the bot learn the value of a city?
 
-**Open.** Forced city captures [lowered the win rate](../experiments/2026-12-29-strategy.md#did-the-bot-decline-useful-cities) of V4800 and of a stronger successor, so do not add a bonus for cities yet. Spending 40 troops can buy production or expose the general. Predict changes in both players' land and army over short, medium and long horizons. The current heads use discounted targets at scales of 10, 50 and 200 ticks. Compare them with no change and a line fitted to scoreboard history. A forecast under one policy cannot tell us what a different move would have done.
+**Partly answered.** Restarts from recorded midgames [taught Shuai to play once cities are owned, but not to buy the first one](../experiments/2026-12-30-recoverable-starts.md). Forced captures without regard to distance [lowered the win rate](../experiments/2026-12-29-strategy.md#did-the-bot-decline-useful-cities), so do not add a bonus for cities. A returned reward for land, army and cities [did not lead to purchases either](../experiments/2026-12-30-recoverable-starts.md#does-a-reward-for-land-army-and-cities-teach-it-to-buy), and the policy never tried one. That was one seed. Spending 40 troops can buy production or expose the general. Predict changes in both players' land and army over short, medium and long horizons. The current heads use discounted targets at scales of 10, 50 and 200 ticks. Compare them with no change and a line fitted to scoreboard history. A forecast under one policy cannot tell us what a different move would have done.
 
 Branch a position into buying the city, gathering and expanding. Share hidden samples and compare subsequent resources, survival and outcomes. Try city production and elimination as separate targets only if they explain errors. Keep victory as the objective. In a free-for-all, inheritance and survival can change resource value even when a win is distant.
 
@@ -55,6 +55,8 @@ Compare short and long return estimates, randomly sampled moves and the most lik
 Measure whether policy, value and belief gradients point in opposing directions on the shared layers. Compare separate heads, a separate critic and a training-only critic that uses simulator labels. Never feed hidden information to the actor or the critic used for live search. Averaging 20 snapshots [helped early in a run](../experiments/2026-12-29-strategy.md#does-averaging-weights-help), while the learning rate was high, and no longer helped halfway through the schedule.
 
 ## Does longer training erase an earlier skill?
+
+Restarts from midgames cost two to six points of full-game score against ordinary training, and [averaging with a network trained on full games](../experiments/2026-12-30-recoverable-starts.md#can-one-network-keep-both-gains) kept both skills. Further training of an average with restarts lost the full-game gain again.
 
 **Open.** One [run of 20,000 rounds](../experiments/2026-12-29-strategy.md#did-a-longer-run-help) kept beating its earlier averages, V4800 and V2000. Use fixed evaluation windows across one continuous schedule. Compare the latest, best development and moving-average checkpoints against older strengths, including a rush and a patient defense. Tag the first metric to regress, then replay the same positions. Shortening the schedule for a quick baseline also changes learning rate and curriculum. Compare against snapshots from the same planned budget.
 

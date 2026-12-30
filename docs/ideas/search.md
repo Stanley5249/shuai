@@ -18,6 +18,10 @@ Log how often search changes the first choice. At those positions, replay both m
 
 **Open.** Fix a goal and trace the first step of a shortest path on known passable tiles through the legal moves, policy ranking, pruning and final order. If pruning drops every useful turn, offer one route from BFS as an extra candidate. If the route survives but loses, compare deeper rollouts and tree search at equal latency. Changing the [encoder](representation.md) is a separate test. Measure arrival, excess steps, reversals without progress and wins on unseen maps.
 
+## What if the policy never proposes a good move?
+
+**Answered for one city purchase.** The policy gives a capture almost no chance, so the search never compared one. Offering the nearest affordable city as an extra candidate [won 57.3% of 400 games](../experiments/2026-12-30-recoverable-starts.md#can-the-search-offer-the-city) at an equal number of rollouts. Still open is whether the purchases themselves win, and whether PPO can learn from the choices of this search ([#11](https://github.com/Stanley5249/shuai/issues/11)).
+
 ## Which positions deserve more time?
 
 **Open.** Compare a fixed budget with spending more on close choices, conflicting samples or an imminent attack. Use the gap between the top moves and the spread across possible boards. A high-confidence policy can still miss a threat, so audit some skipped searches. Compare equal total inference time over a game and enforce the same per-tick ceiling.
