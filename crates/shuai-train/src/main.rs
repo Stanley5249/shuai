@@ -12,7 +12,6 @@
 //! shuai-train positions pool <maps.json> <replay folder> <model> <output.json> <seed> <positions per replay> <games per position> [maps to avoid...]
 //! shuai-train positions score <positions.json> <model> <baseline> <repeats> <seed>
 //! shuai-train positions trade <positions.json> <model> <games per plan> <seed>
-//! shuai-train positions plan <positions.json> <model> <output.json> <games per plan> <seed>
 //! ```
 //!
 //! `SHUAI_PYTHON` is the command that runs Python with TTNN.
@@ -209,7 +208,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Builds, scores and searches pools of recorded positions.
+/// Builds and scores pools of recorded positions.
 fn positions_command(python: &str, arguments: &[&str]) -> Result<(), Box<dyn Error>> {
     match arguments {
         ["scan", folder, output, every] => {
@@ -245,14 +244,6 @@ fn positions_command(python: &str, arguments: &[&str]) -> Result<(), Box<dyn Err
             repeats.parse()?,
             seed.parse()?,
         ),
-        ["plan", pool, weights, output, games, seed] => positions::plan(
-            python,
-            &positions::load(Path::new(pool))?,
-            &load_answers(weights)?,
-            Path::new(output),
-            games.parse()?,
-            seed.parse()?,
-        ),
         ["trade", pool, weights, games, seed] => positions::trade(
             python,
             &positions::load(Path::new(pool))?,
@@ -260,7 +251,7 @@ fn positions_command(python: &str, arguments: &[&str]) -> Result<(), Box<dyn Err
             games.parse()?,
             seed.parse()?,
         ),
-        _ => Err("use positions scan, pool, score, trade or plan".into()),
+        _ => Err("use positions scan, pool, score or trade".into()),
     }
 }
 

@@ -33,7 +33,7 @@ use crate::device::{
 };
 use crate::dream;
 use crate::loss::{Economy, Lesson, Truth};
-use crate::positions::{Holdings, Plan, Position, STATES};
+use crate::positions::{Holdings, Position, STATES};
 use crate::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::save;
 use crate::seat::{Labels, Seat};
@@ -149,12 +149,6 @@ struct Settings {
     /// The share of full games that restart from a position of `SHUAI_POSITIONS`.
     #[serde(default)]
     positions: f32,
-    /// The share of those restarts that begin with a [`Plan`](crate::positions::Plan).
-    #[serde(default)]
-    plans: f32,
-    /// The weight of repeating the moves of a plan.
-    #[serde(default)]
-    plan_weight: f32,
     /// Optional final entropy bonus for smooth cosine decay across training progress.
     #[serde(default)]
     entropy_end: Option<f32>,
@@ -204,8 +198,6 @@ impl Default for Settings {
             late_start: 0.0,
             cheap_cities: 0.0,
             positions: 0.0,
-            plans: 0.0,
-            plan_weight: 0.0,
             entropy_end: None,
             last_round: usize::MAX,
         }
@@ -275,17 +267,8 @@ impl Settings {
         if !(0.0..=1.0).contains(&self.late_start) || !(0.0..=1.0).contains(&self.cheap_cities) {
             return Err("late_start and cheap_cities must be in [0, 1]".into());
         }
-        if !(0.0..=1.0).contains(&self.positions) || !(0.0..=1.0).contains(&self.plans) {
-            return Err("positions and plans must be in [0, 1]".into());
-        }
-        if self.plans > 0.0 && self.positions == 0.0 {
-            return Err("plans start from recorded positions, so they need positions".into());
-        }
-        if self.plan_weight < 0.0
-            || !self.plan_weight.is_finite()
-            || (self.plans > 0.0) != (self.plan_weight > 0.0)
-        {
-            return Err("plans need a positive and finite plan_weight".into());
+        if !(0.0..=1.0).contains(&self.positions) {
+            return Err("positions must be in [0, 1]".into());
         }
         if self.positions > 0.0 && self.small_maps > 0.0 {
             return Err("positions replace full games, so they need small_maps=0".into());
@@ -366,8 +349,6 @@ pub struct Start {
     homes: [usize; 2],
     /// The place in the pool of the position that the game restarted from.
     position: Option<usize>,
-    /// The first turn of a plan, and its moves.
-    plan: Option<(u32, Plan)>,
 
     pub seats: [Seat; 2],
     pub limit: u32,
@@ -390,7 +371,7 @@ impl Start {
         if let Some(pool) = &rules.positions
             && rng.f32() < rules.position_share
         {
-            return Self::from_position(seed, pool, rules.plan_share, &mut rng);
+            return Self::from_position(seed, pool, &mut rng);
         }
         let mut planned = None;
         let (tier, mut setup, mut game, homes, limit, min_dist) = if rules.distance_curriculum {
@@ -456,20 +437,14 @@ impl Start {
             game,
             homes,
             position: None,
-            plan: None,
             seats,
             limit,
         }
     }
 
     /// Continues a recorded game with fresh moves. Both players keep the memory they had.
-    fn from_position(seed: u64, pool: &PositionPool, plan_share: f32, rng: &mut Rng) -> Self {
-        let is_planned = plan_share > 0.0 && rng.f32() < plan_share;
-        let index = if is_planned {
-            pool.plans[rng.usize(..pool.plans.len())]
-        } else {
-            rng.usize(..pool.positions.len())
-        };
+    fn from_position(seed: u64, pool: &PositionPool, rng: &mut Rng) -> Self {
+        let index = rng.usize(..pool.positions.len());
         let World { game, seats } = pool.worlds[index].clone();
         let setup = pool.positions[index].setup.clone();
         let frames = [0, 1].map(|_| Frame::random(setup.grid, rng));
@@ -484,29 +459,11 @@ impl Start {
             log: None,
             homes: [setup.generals[0], setup.generals[1]],
             limit: (game.turn() + RESTART_TICKS).min(crate::positions::LIMIT),
-            plan: (pool.positions[index].plan.clone())
-                .filter(|_| is_planned)
-                .map(|plan| (game.turn(), plan)),
             setup,
             game,
             position: Some(index),
             seats,
         }
-    }
-
-    /// Returns the next move of the plan of `player`, if the stack can still make it.
-    fn taught(&self, player: usize) -> Option<Attack> {
-        let (first, plan) = self.plan.as_ref()?;
-        let step = (self.game.turn() - first) as usize;
-        let &[start, end] = plan.tiles.get(step..step + 2)? else {
-            return None;
-        };
-        let can_move = self.game.owner(start) == Some(player) && self.game.army(start) > 1;
-        (plan.player == player && can_move).then_some(Attack {
-            start,
-            end,
-            half: false,
-        })
     }
 
     /// Measures the lead of player 0 in land, army and cities.
@@ -641,8 +598,6 @@ impl MapPool {
 struct PositionPool {
     positions: Vec<Position>,
     worlds: Vec<World>,
-    /// The places of the positions that have a plan.
-    plans: Vec<usize>,
 }
 
 impl PositionPool {
@@ -656,14 +611,7 @@ impl PositionPool {
                 (position.restore(schema, &mut Rng::with_seed(0))).map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let plans = (0..positions.len())
-            .filter(|&index| positions[index].plan.is_some())
-            .collect();
-        Ok((!positions.is_empty()).then_some(Self {
-            positions,
-            worlds,
-            plans,
-        }))
+        Ok((!positions.is_empty()).then_some(Self { positions, worlds }))
     }
 }
 
@@ -673,7 +621,6 @@ struct StartRules {
     pool: Option<MapPool>,
     positions: Option<PositionPool>,
     position_share: f32,
-    plan_share: f32,
     distance_curriculum: bool,
     skip_opening: bool,
     late_start: f32,
@@ -756,7 +703,6 @@ impl StartSource {
                 pool: MapPool::new(train_maps),
                 positions,
                 position_share: settings.positions,
-                plan_share: settings.plans,
                 distance_curriculum: settings.distance_curriculum,
                 skip_opening: settings.skip_opening,
                 late_start: settings.late_start,
@@ -806,8 +752,6 @@ impl StartSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Policy,
-    /// A plan, whose move the policy should repeat.
-    Plan,
     /// An earlier snapshot, whose move is no lesson.
     Rival,
 }
@@ -955,9 +899,6 @@ struct Score {
     logit_span: f32,
     policy_gradient_sq: f32,
     hidden_nll: f32,
-    /// The moves of plans, and how unlikely the policy found them.
-    plans: f32,
-    plan_nll: f32,
 }
 
 impl Score {
@@ -979,8 +920,6 @@ impl Score {
             logit_span: self.logit_span + other.logit_span,
             policy_gradient_sq: self.policy_gradient_sq + other.policy_gradient_sq,
             hidden_nll: self.hidden_nll + other.hidden_nll,
-            plans: self.plans + other.plans,
-            plan_nll: self.plan_nll + other.plan_nll,
         }
     }
 }
@@ -1434,9 +1373,6 @@ pub fn train(
     if positions.is_some() != (settings.positions > 0.0) {
         return Err("use SHUAI_POSITIONS and the positions setting together".into());
     }
-    if settings.plans > 0.0 && positions.as_ref().is_some_and(|pool| pool.plans.is_empty()) {
-        return Err("no position of SHUAI_POSITIONS has a plan".into());
-    }
     let starts = StartSource::new(train_maps, positions, 0.0, settings, schema);
     starts.plan_openings();
     let cores = Cores::split(SPARE_CORES);
@@ -1748,7 +1684,6 @@ pub fn train(
             "still_economy_mse": total.still_error.map(critic_mean),
             "dream": dreamt.iter().map(|one| one.show()).collect::<Vec<_>>(),
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
-            "plans": {"moves": total.plans, "nll": total.plan_nll / total.plans.max(1.0)},
             "stage": settings.gated_curriculum.then_some(state.gate.stage),
             "advantage_deviation": deviation,
             "value_explained": value_explained,
@@ -2108,24 +2043,16 @@ fn play_table(
         let actions = seat.actions();
         let (chances, log_probs) = action_distribution(outputs, &actions, settings.sharpness);
         let mut rest = table.rng.f32();
-        let is_rival = table.meets_rival && player == 1;
-        let taught = (now.taught(player))
-            .filter(|_| !is_rival)
-            .and_then(|attack| seat.observer.frame().action(attack))
-            .and_then(|code| actions.iter().position(|&one| usize::from(one) == code));
-        let sampled = chances
+        let choice = chances
             .iter()
             .position(|&chance| {
                 rest -= chance;
                 rest < 0.0
             })
             .unwrap_or(actions.len() - 1);
-        let choice = taught.unwrap_or(sampled);
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
-        let source = if is_rival {
+        let source = if table.meets_rival && player == 1 {
             Source::Rival
-        } else if taught.is_some() {
-            Source::Plan
         } else {
             Source::Policy
         };
@@ -2359,10 +2286,6 @@ fn training_pools(
             let keep = pool.len() / (100 / percent);
             let (mut policy, other): (Vec<u32>, Vec<u32>) =
                 (pool.iter()).partition(|&&i| is_active_policy(&decisions[i as usize], settings));
-            // Plans are rare, so they all stay.
-            let (plans, other): (Vec<u32>, Vec<u32>) =
-                (other.iter()).partition(|&&i| decisions[i as usize].source == Source::Plan);
-            let keep = keep.saturating_sub(plans.len());
             if keep < policy.len() {
                 let magnitude =
                     |i: u32| ((decisions[i as usize].advantage - mean) / deviation).abs();
@@ -2372,7 +2295,6 @@ fn training_pools(
             }
             policy.extend(other);
             policy.truncate(keep);
-            policy.extend(plans);
             *pool = policy;
         }
     }
@@ -2533,7 +2455,6 @@ impl Grader {
     }
 
     /// Writes the gradient of the loss of one decision into `slopes`.
-    #[expect(clippy::too_many_lines, reason = "one loss reads best in one place")]
     fn grade_one(
         self,
         decision: &Decision,
@@ -2577,23 +2498,12 @@ impl Grader {
                 entropy -= chance * log;
             }
         }
-        let is_planned = decision.source == Source::Plan;
-        let advantage = if is_planned {
-            settings.plan_weight
-        } else {
-            (decision.advantage - mean) / deviation
-        };
+        let advantage = (decision.advantage - mean) / deviation;
         let change = scratch.logs[decision.choice] - decision.old_log_prob;
         let ratio = change.clamp(-10.0, 10.0).exp();
         let cut = ratio.clamp(1.0 - settings.clip, 1.0 + settings.clip);
         let is_clipped = cut * advantage < ratio * advantage;
-        let pull = if is_planned {
-            advantage
-        } else if is_clipped {
-            0.0
-        } else {
-            advantage * ratio
-        };
+        let pull = if is_clipped { 0.0 } else { advantage * ratio };
         let mut kl = 0.0;
         for (number, (&action, (&chance, &log))) in (decision
             .actions
@@ -2606,7 +2516,7 @@ impl Grader {
                 kl += before * (before.ln() - log);
             }
             let is_choice = f32::from(u8::from(number == decision.choice));
-            let slope = if teaches_policy || is_planned {
+            let slope = if teaches_policy {
                 pull * (chance - is_choice) + settings.entropy * chance * (log + entropy)
             } else {
                 chance - before
@@ -2633,11 +2543,7 @@ impl Grader {
             boards: 1.0,
             policy_boards: 1.0,
             critic_boards: 1.0,
-            policy_loss: if is_planned {
-                -advantage * scratch.logs[decision.choice]
-            } else {
-                -(ratio * advantage).min(cut * advantage)
-            },
+            policy_loss: -(ratio * advantage).min(cut * advantage),
             kl,
             clipped: f32::from(u8::from((ratio - 1.0).abs() > settings.clip)),
             entropy,
@@ -2650,12 +2556,6 @@ impl Grader {
             logit_span,
             policy_gradient_sq,
             hidden_nll: -is_hidden * found.max(1e-9).ln(),
-            plans: f32::from(u8::from(is_planned)),
-            plan_nll: if is_planned {
-                -scratch.logs[decision.choice]
-            } else {
-                0.0
-            },
         }
     }
 }
@@ -3296,51 +3196,6 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_replaces_the_moves_of_its_player_only() {
-        let setup = random_map(&[1, 2], 5);
-        let game = Game::new(&setup).unwrap();
-        let home = setup.generals[1];
-        let next = (setup.grid.neighbors(home))
-            .find(|&tile| game.view(1, true).terrain[tile] == Terrain::Empty)
-            .unwrap();
-        let position = Position {
-            replay: "test".into(),
-            turn: 60,
-            moves: Vec::new(),
-            holdings: Holdings::of(&game),
-            odds: 0.5,
-            plan: Some(Plan {
-                player: 1,
-                tiles: vec![home, next],
-            }),
-            setup,
-        };
-        let schema = ObservationSchema::default();
-        let settings = Settings {
-            small_maps: 0.0,
-            positions: 1.0,
-            plans: 1.0,
-            plan_weight: 1.0,
-            ..Settings::default()
-        };
-        let pool = PositionPool::new(vec![position], schema).unwrap();
-        let starts = StartSource::new(Vec::new(), pool, 0.0, settings, schema);
-        let outputs = vec![Bf16::from(0.0); 2 * BOARD_OUTPUTS];
-        for (is_rival, source) in [(false, Source::Plan), (true, Source::Rival)] {
-            let mut table = Table::new(&starts, settings, false, Rng::with_seed(4));
-            table.meets_rival = is_rival;
-            let (first, _) = play_table(&mut table, &outputs, &starts, settings, false);
-            assert_eq!([first[0].source, first[1].source], [Source::Policy, source]);
-            if !is_rival {
-                let step = table.now.game.moves().iter().find(|one| one.player == 1);
-                assert_eq!(step.map(|one| [one.start, one.end]), Some([home, next]));
-            }
-            let (later, _) = play_table(&mut table, &outputs, &starts, settings, false);
-            assert_ne!(later[1].source, Source::Plan);
-        }
-    }
-
-    #[test]
     fn a_restart_repeats_the_position_and_both_memories() {
         let setup = random_map(&[1, 2], 5);
         let mut rng = Rng::with_seed(8);
@@ -3366,7 +3221,6 @@ mod tests {
             moves: game.moves().to_vec(),
             holdings: Holdings::of(&game),
             odds: 0.5,
-            plan: None,
         };
         let rules = StartRules {
             positions: PositionPool::new(vec![position], schema).unwrap(),
