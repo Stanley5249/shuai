@@ -290,6 +290,12 @@ impl Observer {
         copy
     }
 
+    /// Returns the tile of the own general.
+    #[must_use]
+    pub fn home(&self) -> usize {
+        self.home
+    }
+
     /// Returns the opponent's general tile once seen.
     #[must_use]
     pub fn enemy_home(&self) -> Option<usize> {

@@ -423,6 +423,7 @@ pub fn finish(
                 game: world.game,
                 seats: world.seats,
                 forced: None,
+                route: Vec::new(),
                 luck: [rng.fork(), rng.fork()],
                 growth: (0.0, 0.0),
                 value: 0.0,

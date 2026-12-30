@@ -43,6 +43,9 @@ pub struct Settings {
     /// Number of D4-dihedral root viewpoints evaluated in one batch for prior & belief super-resolution.
     #[serde(default = "one_view")]
     pub views: usize,
+    /// Whether to also try to send the largest stack to a city that it can take.
+    #[serde(default)]
+    pub purchases: bool,
 }
 
 const fn one_view() -> usize {
@@ -65,6 +68,7 @@ impl Default for Settings {
             budget: 0,
             deadline: 0,
             views: 1,
+            purchases: false,
         }
     }
 }

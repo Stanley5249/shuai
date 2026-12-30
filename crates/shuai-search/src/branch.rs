@@ -65,6 +65,8 @@ pub struct Branch {
     pub seats: [Seat; 2],
     /// The side that searches, and the move it tries first.
     pub forced: Option<(usize, Option<Attack>)>,
+    /// The tiles that its stack visits after that move, last one first.
+    pub route: Vec<usize>,
     /// Each player has separate luck, so that games with the same seed differ by their moves only.
     pub luck: [Rng; 2],
     /// The weight of growth, and the lead of player 0 at the start.
@@ -82,6 +84,9 @@ impl Branch {
             return;
         }
         let forced = self.forced.take();
+        if let Some((side, attack)) = forced {
+            self.forced = self.follow(side, attack);
+        }
         let moves = [0, 1].map(|player| match forced {
             Some((side, attack)) if side == player => {
                 // The draw keeps the luck of candidates aligned.
@@ -107,6 +112,16 @@ impl Branch {
             seat.observer.moved(attack);
             seat.update(&self.game);
         }
+    }
+
+    /// Returns the move after `attack` on the route.
+    fn follow(&mut self, side: usize, attack: Option<Attack>) -> Option<(usize, Option<Attack>)> {
+        let next = Attack {
+            start: attack?.end,
+            end: self.route.pop()?,
+            half: false,
+        };
+        Some((side, Some(next)))
     }
 
     /// Reads the value of the final position.

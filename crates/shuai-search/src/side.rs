@@ -8,6 +8,7 @@ use shuai_sim::prelude::*;
 use crate::SHARPNESS;
 use crate::branch::{Branch, World, floats, lead};
 use crate::odds::{move_chances, softmax_in_place};
+use crate::purchase::purchase;
 use crate::seat::Seat;
 use crate::settings::Settings;
 
@@ -16,6 +17,8 @@ use crate::settings::Settings;
 pub struct Choice {
     pub attack: Option<Attack>,
     pub chance: f32,
+    /// The tiles that the stack visits after the move, last one first.
+    pub route: Vec<usize>,
     /// The win estimates of its games: how many, their sum, and the sum of their squares.
     pub games: f32,
     pub sum: f32,
@@ -27,6 +30,7 @@ impl Choice {
         Self {
             attack,
             chance,
+            route: Vec::new(),
             games: 0.0,
             sum: 0.0,
             squares: 0.0,
@@ -196,6 +200,24 @@ impl Side {
         let is_decided = self.seat.observer.is_decided();
         choices.truncate(if is_decided { 1 } else { settings.candidates });
         choices.retain(|choice| choice.chance >= most * settings.least);
+        if settings.purchases
+            && !is_decided
+            && let Some(mut route) = purchase(&self.seat)
+        {
+            route.reverse();
+            let (start, end) = (route.pop(), route.pop());
+            if let (Some(start), Some(end)) = (start, end) {
+                let attack = Attack {
+                    start,
+                    end,
+                    half: false,
+                };
+                // The policy hardly knows this move, so it starts with the least share.
+                let mut choice = Choice::new(Some(attack), most * settings.least);
+                choice.route = route;
+                choices.push(choice);
+            }
+        }
         choices
     }
 
@@ -291,6 +313,7 @@ impl Side {
                     game: world.game.clone(),
                     seats: world.seats.clone(),
                     forced: Some((player, choice.attack)),
+                    route: choice.route.clone(),
                     luck: seeds.map(Rng::with_seed),
                     growth: (self.settings.growth, lead(&world.game)),
                     value: 0.0,
