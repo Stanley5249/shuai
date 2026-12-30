@@ -33,7 +33,8 @@ Name a model after its run and round. `V4800` is round 4,800 of run V, and `V200
 
 | Name | What it is |
 | --- | --- |
-| `M3000` | The mean of rounds 2,550 to 3,000 of four runs from L20000, [two of them with restarts from midgames](experiments/2026-12-30-recoverable-starts.md#can-one-network-keep-both-gains). It is a mean across runs, so it has no run letter. The strongest network, in development games |
+| `M6000` | The mean of rounds 2,550 to 3,000 of four runs from `M3000`, made [the same way](experiments/2026-12-30-recoverable-starts.md#does-the-same-cycle-work-a-second-time). The strongest network, in development games |
+| `M3000` | The mean of rounds 2,550 to 3,000 of four runs from L20000, [two of them with restarts from midgames](experiments/2026-12-30-recoverable-starts.md#can-one-network-keep-both-gains). It is a mean across runs, so it has no run letter |
 | `L20000` | The mean of rounds 19,050 to 20,000 of run L, which [continued from V4800](experiments/2026-12-29-strategy.md#did-a-longer-run-help). The previous strongest network |
 | `V4800` | The strongest network before L20000 |
 | `V2000`, `r1400` | Older opponents |

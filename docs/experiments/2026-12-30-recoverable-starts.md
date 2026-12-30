@@ -4,7 +4,7 @@ The plan below was fixed before the first round. Later rules were written before
 
 ## What came out of it?
 
-Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The policy still almost never buys a city by itself. Neither lessons nor a reward for cities changed that. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
+Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The same cycle from `M3000` gave `M6000` (`5933ba4786d5`), which beats both. The policy still almost never buys a city by itself. Neither lessons nor a reward for cities changed that. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
 
 ## Correction: the first round used games of Human.exe
 
@@ -116,6 +116,28 @@ On the held-out positions it gains more from weak seats than from even ones, and
 
 Two first-round means then trained for 2,000 more rounds with restarts. Their test scores rose by 1.4 and 1.3 points, inside the noise, and their full games fell from 54.0% to 52.4% and from 56.1% to 49.7%. More rounds of the same arm do not replace the averaging.
 
+## Does the same cycle work a second time?
+
+Yes. The cycle started again from `M3000`: two arms with restarts and two without, 3,000 rounds each, seeds 951 and 952, then the mean of the four last means. The settings stayed the same and the rules were written before the runs. The result is `M6000` (`5933ba4786d5`).
+
+| Match, search off | Wins, losses, draws | Score |
+| --- | --: | --- |
+| `M6000` against `M3000`, 800 generated map pairs, seed 9800000 | 884-716-0 | 55.3% [53.1, 57.4] |
+| `M6000` against L20000, 400 generated map pairs, seed 9810000 | 478-321-1 | 59.8% [56.4, 63.0] |
+
+The gain comes from the averaging. On the held-out positions, where `M3000` scores 64.5%, no single arm clearly beats it:
+
+| Network                             |                     Change from `M3000` |
+| ----------------------------------- | --------------------------------------: |
+| `mixed`, seeds 951 and 952          |   +1.2 [-0.4, 2.8] and +1.3 [-0.4, 3.1] |
+| `full`, seeds 951 and 952           | -5.3 [-7.0, -3.5] and -5.8 [-7.7, -4.0] |
+| Mean of the pair, seeds 951 and 952 |     +2.8 [1.1, 4.3] and +3.1 [1.5, 4.6] |
+| Mean of all four, `M6000`           |                         +3.4 [1.8, 4.9] |
+
+`mixed` beat `full` in both seeds again, and 29.7% and 29.5% of its kept decisions had a city owner, against 2.8% and 2.6%. The runs are `08e5918b5462ad95` and `a0e57650e3253530` (`mixed`) and `dd5c6ea56d93c704` and `51bc595e9aecbda9` (`full`). A cycle takes 2.8 hours of the card.
+
+Averages of arms with the same starts were not tested in full games, so this does not tell whether the mix of starts or the number of networks matters more. `M6000` descends from L20000 and `M3000`, which also played in its league, so it stays a development model.
+
 ## Is a city worth 40 to 50 troops?
 
 It depends on how far the fight is. At 128 development positions with an affordable city, each choice was forced for the player to move and both sides then played on as usual. Games that ended before the city paid for itself count too.
@@ -196,3 +218,7 @@ A search that knew the opponent's true policy changed 8.7% of its choices at 196
 ## What happened on the ladder?
 
 The existing bot, `rollout:L20000`, played ten public 1v1 games, all against one player, and won one. It missed no deadline and bought no city. The opponent owned a city in seven of its nine wins. In `pYVg0srvf` the opponent bought at tick 128, stayed behind in army for 217 ticks and won at 397. One opponent says nothing about a rating. No game went into training or selection.
+
+Over all its games of that day L20000 won 16 and lost 29 against this player. `rollout[purchases=true]:M3000` then played it ten times and won six, with decisions of at most 314 ms and no missed deadline. Ten games cannot show an improvement.
+
+The rest of that session is invalid. A training run started on the same computer after the tenth game. The bot then skipped 32% of the ticks, missed 63 deadlines and lost 21 of 22 games. Never train while the bot plays live.

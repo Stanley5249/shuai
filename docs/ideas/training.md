@@ -56,7 +56,7 @@ Measure whether policy, value and belief gradients point in opposing directions 
 
 ## Does longer training erase an earlier skill?
 
-Restarts from midgames cost two to six points of full-game score against ordinary training, and [averaging with a network trained on full games](../experiments/2026-12-30-recoverable-starts.md#can-one-network-keep-both-gains) kept both skills. Further training of an average with restarts lost the full-game gain again.
+Restarts from midgames cost two to six points of full-game score against ordinary training, and [averaging with a network trained on full games](../experiments/2026-12-30-recoverable-starts.md#can-one-network-keep-both-gains) kept both skills. [A second cycle](../experiments/2026-12-30-recoverable-starts.md#does-the-same-cycle-work-a-second-time) of separate arms and averaging improved full games again. Further training of an average with restarts lost the full-game gain again.
 
 **Open.** One [run of 20,000 rounds](../experiments/2026-12-29-strategy.md#did-a-longer-run-help) kept beating its earlier averages, V4800 and V2000. Use fixed evaluation windows across one continuous schedule. Compare the latest, best development and moving-average checkpoints against older strengths, including a rush and a patient defense. Tag the first metric to regress, then replay the same positions. Shortening the schedule for a quick baseline also changes learning rate and curriculum. Compare against snapshots from the same planned budget.
 
