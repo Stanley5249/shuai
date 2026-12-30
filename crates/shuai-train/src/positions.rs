@@ -374,14 +374,7 @@ pub fn score(
                 .map_err(|error| error.to_string())
         })
         .collect::<std::result::Result<Vec<World>, String>>()?;
-    let endings = crate::rollout::compete(
-        python,
-        networks,
-        [shuai_search::Style::default(); 2],
-        &worlds,
-        repeats,
-        seed,
-    )?;
+    let endings = crate::rollout::compete(python, networks, &worlds, repeats, seed)?;
     let mut out = std::io::stdout().lock();
     for (number, ending) in endings.iter().enumerate() {
         let index = number / (2 * repeats);

@@ -7,7 +7,6 @@
 //! shuai-train ppo <seed> <output> <rounds> [first model]
 //! shuai-train rollout <model> <seed> <pairs> [settings] [settings of the opponent] [its model]
 //! shuai-train trial <width | depth | games> <model> <seed> <games> <positions of each player>
-//! shuai-train styles <model> <its rival> <seed> <maps> <style> <style of the rival>
 //! shuai-train serve <model> <address> [settings]
 //! shuai-train positions scan <replay folder> <output.csv> <ticks between rows>
 //! shuai-train positions pool <maps.json> <replay folder> <model> <output.json> <seed> <positions per replay> <games per position> [maps to avoid...]
@@ -31,7 +30,6 @@ mod recording;
 mod rollout;
 mod seat;
 mod sparse;
-mod study;
 
 use std::error::Error;
 use std::fs;
@@ -197,16 +195,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             positions.parse()?,
             question,
         ),
-        ["styles", weights, rival, seed, maps, own, other] => rollout::styles(
-            &python,
-            [&load_answers(weights)?, &load_answers(rival)?],
-            seed.parse()?,
-            maps.parse()?,
-            [
-                shuai_search::Style::parse(own)?,
-                shuai_search::Style::parse(other)?,
-            ],
-        ),
         ["serve", weights, address, settings @ ..] => rollout::serve(
             &python,
             &load_answers(weights)?,
@@ -214,10 +202,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             shuai_search::Settings::parse(settings.first().unwrap_or(&""))?,
         ),
         ["positions", rest @ ..] => positions_command(&python, rest),
-        _ => Err(
-            "use start, resume, export-replay, ppo, rollout, trial, styles, serve or positions"
-                .into(),
-        ),
+        _ => {
+            Err("use start, resume, export-replay, ppo, rollout, trial, serve or positions".into())
+        }
     }
 }
 
