@@ -40,7 +40,7 @@ The [economy-only comparison](../experiments/2026-12-27-search-controls.md#did-p
 
 ## Can a stronger search teach a cheaper policy?
 
-**Open.** Save the move distribution from a larger development search and the difference in estimated value between candidates. Compare learning its visits, learning its favorite move and using only self-play outcomes. Include uncertain roots where the teacher changed its mind. A cheap student must beat its original policy with search off. Charge the teacher's time to training.
+**Open, after one failed form.** Short games from the true board, added to PPO as a second signal, [made the policy weaker](../experiments/2026-12-30-recoverable-starts.md#can-the-search-teach-the-policy). Labels from the search itself, without PPO, are untested. Save the move distribution from a larger development search and the difference in estimated value between candidates. Compare learning its visits, learning its favorite move and using only self-play outcomes. Include uncertain roots where the teacher changed its mind. A cheap student must beat its original policy with search off. Charge the teacher's time to training.
 
 With [L20000 on both sides](../experiments/2026-12-29-strategy.md), rollout won 138, lost 61 and drew once against planned play. To test whether PPO can learn those choices, compare an auxiliary loss on fresh search scores with PPO alone. Compare labeling disagreements with labeling random decisions. Keep the spread of scores when candidates are close.
 
@@ -64,7 +64,7 @@ The [early PPO study](../experiments/2026-12-26-ppo.md) found a weak critic at o
 
 ## Can different opponents teach different plans?
 
-**Open.** Compare a league drawn from one run with an equally large league of Shuai models trained to finish early, invest or recover. Check [which plans they play](strategy.md#does-shuai-choose-different-effective-plans) before training a common policy against them. Keep a separate panel of fixed opponents and report each matchup. An average can hide a cycle where each style beats one other style and loses to another.
+**Open.** Simple habits added to `M3000` [did not beat it](../experiments/2026-12-30-recoverable-starts.md#do-other-styles-beat-it). Compare a league drawn from one run with an equally large league of Shuai models trained to finish early, invest or recover. Check [which plans they play](strategy.md#does-shuai-choose-different-effective-plans) before training a common policy against them. Keep a separate panel of fixed opponents and report each matchup. An average can hide a cycle where each style beats one other style and loses to another.
 
 ## Can the bot beat several generations of itself?
 

@@ -138,6 +138,60 @@ The gain comes from the averaging. On the held-out positions, where `M3000` scor
 
 Averages of arms with the same starts were not tested in full games, so this does not tell whether the mix of starts or the number of networks matters more. `M6000` descends from L20000 and `M3000`, which also played in its league, so it stays a development model.
 
+### Where does the gain come from?
+
+Mostly from the mean. Each part of `M6000` played `M3000` on the same 200 generated map pairs. This check came after `M6000` had passed and chose nothing.
+
+| Network                    | Score against `M3000`                     |
+| -------------------------- | ----------------------------------------- |
+| `full`, seeds 951 and 952  | 51.3% [46.5, 56.0] and 51.5% [46.5, 56.2] |
+| Mean of both `full` arms   | 52.5% [47.5, 57.5]                        |
+| `mixed`, seeds 951 and 952 | 43.5% [39.0, 48.0] and 47.6% [42.8, 52.2] |
+| Mean of all four, `M6000`  | 54.3% [49.8, 58.8]                        |
+
+The restarted arms are weaker alone, yet the mean with them scored highest. The intervals overlap, so 400 games cannot show that the restarted arms add strength to the mean.
+
+## Does longer training lead to purchases?
+
+Not so far. Each network played itself for 200 games on development maps with sampled moves. A loop is a move taken back at least eight times in a row.
+
+| Network                        | Players who bought a city | Players in a loop |
+| ------------------------------ | ------------------------: | ----------------: |
+| V4800                          |                      3.0% |              2.0% |
+| Run L, mean up to round 5,300  |                      4.0% |              0.5% |
+| Run L, mean up to round 10,450 |                      2.0% |              2.0% |
+| Run L, mean up to round 13,000 |                      5.5% |              0.5% |
+| L20000, 400 games              |                      4.0% |              1.8% |
+| `M6000`                        |                      4.0% |              2.0% |
+
+These are few events, so a slow rise could hide in them. Run L was still learning when it stopped. Its win rate against its league rose from 61% in the first 2,000 rounds to 79% by round 18,000, then stayed level while the learning rate fell to its end. The gradient norm was above the clip of 0.5 throughout and says little about progress.
+
+## Can the search teach the policy?
+
+Not in this form. The search with 512 games improves the value of a decision of `M3000` by 4.6 thousandths [1.8, 7.6] and repeats its pick 96% of the time, over 2,159 positions. So a second learning signal was added to PPO: 256 decisions per round were played forward, eight games of 16 ticks for each likely move, from the true board. The policy then moved toward the better moves.
+
+| Arm from `M3000`, seed 961, mean of rounds 250 to 600 | Score against the same rounds without studies |
+| --- | --- |
+| Weight 64, a purchase route as one more candidate | 63-337, 15.8% |
+| Weight 16, no purchase route | 41.0% [37.0, 45.5] |
+
+The first arm had a mistake. The first step of a purchase is often an ordinary move, and that move received the value of the whole forced purchase. Its entropy fell below 0.2 and the run stopped at round 646. The second arm had no such problem and stayed stable, but missed the 53% that was set before it ran, so it stopped too. The cause of its loss is unknown. Each arm has one seed. The code is only in commit `ee14a31`.
+
+## Do other styles beat it?
+
+No. `M3000` played itself with one habit added to the other side, 400 generated maps from both seats. An opponent worth training against would hold it below 47%.
+
+| Habit of the opponent                                     | Score of `M3000`          |
+| --------------------------------------------------------- | ------------------------- |
+| Attacks enemy land more, or much more                     | 50.1%, 53.0%              |
+| Attacks enemy land less, or much less                     | 49.3%, 48.8% [45.8, 51.8] |
+| Takes neutral land more, or less                          | 49.8%, 51.0%              |
+| Passes more                                               | 50.6%                     |
+| Always buys an affordable city                            | 84.1%                     |
+| Buys with no known enemy land within 4 steps, or within 8 | 50.6%, 49.1% [47.9, 50.5] |
+
+These habits are small changes to one policy. A trained network with another plan could still find a weakness.
+
 ## Is a city worth 40 to 50 troops?
 
 It depends on how far the fight is. At 128 development positions with an affordable city, each choice was forced for the player to move and both sides then played on as usual. Games that ended before the city paid for itself count too.
