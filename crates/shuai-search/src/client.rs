@@ -1,6 +1,8 @@
 //! Lets games on other threads share one searcher.
 
 use std::error::Error;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
@@ -17,15 +19,69 @@ pub struct Request {
     answer: Sender<(Side, Option<Attack>)>,
 }
 
+/// How much shorter than the setting a decision has to be so that its move arrives in time.
+///
+/// The way to the server and other work on the computer take time that nobody knows in advance. A
+/// move that arrives late costs a whole turn, but thinking a little less costs almost nothing.
+#[derive(Debug, Default)]
+struct Pace {
+    /// Microseconds to take off the deadline.
+    cut: AtomicU32,
+}
+
+impl Pace {
+    /// One late move in 200 keeps the cut where it is.
+    const LATE: u32 = 20_000;
+    const IN_TIME: u32 = 100;
+    /// The search needs some time to be of use, in milliseconds.
+    const LEAST: u32 = 80;
+
+    fn note(&self, is_late: bool, deadline: u32) {
+        let most = deadline.saturating_sub(Self::LEAST) * 1000;
+        let change = |cut: u32| {
+            Some(if is_late {
+                (cut + Self::LATE).min(most)
+            } else {
+                cut.saturating_sub(Self::IN_TIME)
+            })
+        };
+        // The closure always returns a value.
+        let _ = (self.cut).try_update(Ordering::Relaxed, Ordering::Relaxed, change);
+    }
+
+    fn adjust(&self, settings: Settings) -> Settings {
+        if settings.deadline == 0 {
+            return settings;
+        }
+        let deadline = (settings.deadline)
+            .saturating_sub(self.cut.load(Ordering::Relaxed) / 1000)
+            .max(Self::LEAST.min(settings.deadline));
+        Settings {
+            deadline,
+            budget: settings.budget.min(deadline),
+            ..settings
+        }
+    }
+}
+
 /// Asks the [`Searcher`] that reads the other end of [`requests`].
+///
+/// All clones share how much time a decision may take.
 #[derive(Clone)]
-pub struct Client(Sender<Request>);
+pub struct Client {
+    requests: Sender<Request>,
+    pace: Arc<Pace>,
+}
 
 /// Returns a client, and the requests for [`Searcher::serve`].
 #[must_use]
 pub fn requests() -> (Client, Receiver<Request>) {
     let (sender, receiver) = channel();
-    (Client(sender), receiver)
+    let client = Client {
+        requests: sender,
+        pace: Arc::default(),
+    };
+    (client, receiver)
 }
 
 impl<B: Backend> Searcher<B> {
@@ -64,6 +120,7 @@ impl<B: Backend> Searcher<B> {
 /// Plays one game with the moves of a shared [`Searcher`].
 pub struct Rollout {
     client: Client,
+    settings: Settings,
     /// The searcher holds it during a decision.
     side: Option<Side>,
 }
@@ -85,6 +142,7 @@ impl Rollout {
         side.explains = true;
         Some(Self {
             client,
+            settings,
             side: Some(side),
         })
     }
@@ -118,16 +176,18 @@ impl Bot for Rollout {
         let mut side = self.side.take().expect(RETURNED);
         side.seat.watch(view);
         side.insight = None;
+        side.settings = self.client.pace.adjust(self.settings);
         let (answer, answered) = channel();
         let request = Request {
             side,
             view: view.clone(),
             answer,
         };
-        assert!(self.client.0.send(request).is_ok(), "{GONE}");
+        assert!(self.client.requests.send(request).is_ok(), "{GONE}");
         let (mut side, attack) = answered.recv().expect(GONE);
         side.seat.observer.moved(attack);
         self.side = Some(side);
+        self.client.pace.note(false, self.settings.deadline);
         attack
     }
 
@@ -139,5 +199,43 @@ impl Bot for Rollout {
             side.opening = None;
         }
         side.report.late += 1;
+        if played.is_none() {
+            self.client.pace.note(true, self.settings.deadline);
+            tracing::debug!(
+                deadline = self.client.pace.adjust(self.settings).deadline,
+                "the last move is late"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_moves_shorten_the_next_decisions() {
+        let settings = Settings::live();
+        let pace = Pace::default();
+        assert_eq!(pace.adjust(settings), settings);
+        for _ in 0..3 {
+            pace.note(true, settings.deadline);
+        }
+        assert_eq!(pace.adjust(settings).deadline, settings.deadline - 60);
+        for _ in 0..200 {
+            pace.note(false, settings.deadline);
+        }
+        assert_eq!(pace.adjust(settings).deadline, settings.deadline - 40);
+        // It never leaves too little time to search, and the budget follows the deadline.
+        for _ in 0..100 {
+            pace.note(true, settings.deadline);
+        }
+        let shortest = pace.adjust(settings);
+        assert_eq!(
+            (shortest.deadline, shortest.budget),
+            (Pace::LEAST, Pace::LEAST)
+        );
+        // Games without a clock keep their settings.
+        assert_eq!(pace.adjust(Settings::default()), Settings::default());
     }
 }
