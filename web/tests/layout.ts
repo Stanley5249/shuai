@@ -250,6 +250,8 @@ try {
       const blurred = await page.locator("canvas").evaluate(async (canvas) => {
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         if (!(canvas instanceof HTMLCanvasElement)) throw new Error("Expected a map canvas");
+        // A new map gets its size after the first layout.
+        while (!canvas.width) await new Promise(requestAnimationFrame);
         const area = document.querySelector(".stage")?.getBoundingClientRect();
         if (!area) throw new Error("Expected a stage");
         // Just under the line in the middle of the map, above the numbers of the blue tiles.
