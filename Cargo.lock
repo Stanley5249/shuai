@@ -3166,6 +3166,7 @@ dependencies = [
 name = "shuai-train"
 version = "0.2.0"
 dependencies = [
+ "clap",
  "digest-io",
  "fastrand",
  "getrandom 0.4.4",

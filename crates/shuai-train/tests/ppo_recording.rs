@@ -5,11 +5,10 @@
 )]
 
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use serde_json::Value;
 
 fn rows(path: &Path) -> i64 {
     SerializedFileReader::new(File::open(path).unwrap())
@@ -17,6 +16,11 @@ fn rows(path: &Path) -> i64 {
         .metadata()
         .file_metadata()
         .num_rows()
+}
+
+fn only_run(data: &Path) -> PathBuf {
+    let mut runs = fs::read_dir(data.join("training")).unwrap();
+    runs.next().unwrap().unwrap().path()
 }
 
 #[test]
@@ -29,6 +33,7 @@ while read -r command; do
     echo "$command" >> commands
     case "$command" in
         'backward 1'*) ;;
+        'save_checkpoint '*) printf '\010\000\000\000\000\000\000\000{}      ' > "${command#* }"; echo done;;
         'update '*' stats '*) echo 'done 1 [{"matrix":"answer","gradient_l2":1,"max_abs":1,"zero_ratio":0,"update_ratio":null}]';;
         'update '*) echo 'done 1';;
         *) echo done;;
@@ -40,13 +45,11 @@ done
         .env_clear()
         .env("SHUAI_DATA", root.join("data"))
         .env("SHUAI_PYTHON", "/bin/sh worker")
-        .env("SHUAI_RECORD", root)
-        .env("SHUAI_GRADIENT_INTERVAL", "2")
-        .env("SHUAI_SHAPE", "tiny")
-        .env("SHUAI_PPO", "ticks=2,epochs=2,burn_in=1,small_maps=2.5")
         .env("TT_METAL_FLIGHT_RECORDER", "1")
         .env("RAYON_NUM_THREADS", "2")
-        .args(["ppo", "731", "model.safetensors", "1"])
+        .args(["start", "731", "1", "--shape", "tiny"])
+        .args(["--gradient-interval", "2"])
+        .args(["--ppo", "ticks=2,epochs=2,burn_in=1,small_maps=2.5"])
         .output()
         .unwrap();
     assert!(
@@ -54,13 +57,8 @@ done
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let (manifest, _, _) = shuai_store::research::read(
-        &root.join("data"),
-        &root.canonicalize().unwrap().to_string_lossy(),
-    )
-    .unwrap();
-    let manifest: Value = serde_json::from_str(&manifest.unwrap()).unwrap();
-    let id = manifest["run_id"].as_str().unwrap();
+    let run = only_run(&root.join("data"));
+    let id = run.file_name().unwrap().to_str().unwrap();
     let commands = fs::read_to_string(root.join("commands")).unwrap();
     assert_eq!(
         commands
@@ -81,7 +79,7 @@ done
             .unwrap();
         assert_eq!(call.contains(" stats "), step % 2 == 0);
     }
-    let round = root.join("rounds/000001");
+    let round = run.join("rounds/000001");
     assert_eq!(rows(&round.join("updates.parquet")), 4);
     assert_eq!(rows(&round.join("gradients.parquet")), 2);
     assert_eq!(rows(&round.join("rounds.parquet")), 1);
@@ -115,23 +113,16 @@ done
         .env("SHUAI_DATA", &data)
         .env("TT_PILOT_FLIGHT", &flight)
         .env("SHUAI_PYTHON", "/bin/sh worker")
-        .env("SHUAI_SHAPE", "tiny")
-        .env("SHUAI_LEAGUE", "league")
-        .env("SHUAI_PPO", "ticks=2,epochs=1,burn_in=1,small_maps=2.5")
         .env("RAYON_NUM_THREADS", "2")
-        .args(["start", "731", "1"]);
+        .args(["start", "731", "1", "--shape", "tiny", "--league", "league"])
+        .args(["--ppo", "ticks=2,epochs=1,burn_in=1,small_maps=2.5"]);
     let result = cmd.output().unwrap();
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let run = fs::read_dir(data.join("training"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let run = only_run(&data);
     let id = run.file_name().unwrap().to_str().unwrap();
     assert!(run.join("state.safetensors").is_file());
     let model = fs::read(run.join("model.safetensors")).unwrap();

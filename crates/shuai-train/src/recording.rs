@@ -11,7 +11,7 @@ use parquet::file::writer::SerializedFileWriter;
 use parquet::record::RecordWriter;
 use parquet_derive::ParquetRecordWriter;
 use serde_json::{Value, json};
-use shuai_sim::prelude::{Attack, Game, Setup};
+use shuai_sim::prelude::{Attack, Game, Replay, Setup};
 
 use crate::curriculum::Tier;
 use crate::ppo::Coverage;
@@ -262,8 +262,25 @@ pub(crate) struct Round {
     pub advantage_deviation: Option<f32>,
 }
 
+/// Turns a replay of the arena into the format of generals.io.
+pub fn export(input: &Path, output: &Path) -> Result<()> {
+    use std::io::Write;
+    let (replay, end) = Replay::from_self_play(&fs::read(input)?)?;
+    if end > replay.finish().turn() {
+        eprintln!("Keep the JSON to preserve trailing waits through tick {end}.");
+    }
+    File::create_new(output)?.write_all(&replay.encode())?;
+    Ok(())
+}
+
 impl Recorder {
-    pub(crate) fn open(root: PathBuf, start: usize, config: &Value) -> Result<Self> {
+    pub(crate) fn open(
+        root: PathBuf,
+        start: usize,
+        config: &Value,
+        id: &str,
+        launch: &Value,
+    ) -> Result<Self> {
         let rounds = root.join("rounds");
         fs::create_dir_all(&rounds)?;
         let git = |args: &[&str]| {
@@ -293,24 +310,15 @@ impl Recorder {
         let mut run = if let Some(previous) = previous {
             let old: Value = serde_json::from_str(&previous)?;
             if start == 1 || old["config"] != *config {
-                return Err("choose a fresh SHUAI_RECORD directory or resume the same run".into());
+                return Err("the folder holds another run".into());
             }
             old
         } else {
             if fs::read_dir(&rounds)?.next().is_some() {
                 return Err("missing database record for existing rounds".into());
             }
-            json!({"config": config, "attempts": []})
+            json!({"config": config, "attempts": [], "run_id": id, "launch": launch})
         };
-        if run.get("run_id").is_none() {
-            run["run_id"] = json!(std::env::var("SHUAI_RUN_ID").unwrap_or(format!(
-                "{:016x}",
-                getrandom::u64().map_err(std::io::Error::other)?
-            )));
-            if let Ok(launch) = std::env::var("SHUAI_LAUNCH") {
-                run["launch"] = serde_json::from_str(&launch)?;
-            }
-        }
         let run_id = run["run_id"]
             .as_str()
             .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -517,6 +525,11 @@ mod tests {
             .num_rows()
     }
 
+    fn open(root: &Path, start: usize, config: &Value) -> Result<Recorder> {
+        let id = "0123456789abcdef";
+        Recorder::open(root.to_owned(), start, config, id, &Value::Null)
+    }
+
     fn publish(writer: &mut Recorder, id: usize, games: Vec<GameRecord>) {
         let round = Round {
             id,
@@ -568,17 +581,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_owned();
         let config = json!({"seed": 731});
-        let mut writer = Recorder::open(root.clone(), 1, &config).unwrap();
-        assert!(Recorder::open(root.clone(), 2, &config).is_err());
+        let mut writer = open(&root, 1, &config).unwrap();
+        assert!(open(&root, 2, &config).is_err());
         publish(&mut writer, 1, vec![]);
         assert_eq!(rows(&root.join("rounds/000001/games.parquet")), 0);
         publish(&mut writer, 2, vec![]);
         let run_id = writer.run_id.clone();
         assert_eq!(writer.attempt_id, 1);
         drop(writer);
-        assert!(Recorder::open(root.clone(), 1, &config).is_err());
-        assert!(Recorder::open(root.clone(), 2, &json!({})).is_err());
-        let mut writer = Recorder::open(root.clone(), 2, &config).unwrap();
+        assert!(open(&root, 1, &config).is_err());
+        assert!(open(&root, 2, &json!({})).is_err());
+        let mut writer = open(&root, 2, &config).unwrap();
         assert_eq!(writer.run_id, run_id);
         assert_eq!(writer.attempt_id, 2);
         assert!(root.join("rounds/000001").exists());
@@ -592,7 +605,7 @@ mod tests {
     fn records_games_that_nobody_wins() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_owned();
-        let mut writer = Recorder::open(root.clone(), 1, &json!({})).unwrap();
+        let mut writer = open(&root, 1, &json!({})).unwrap();
         let (setup, mut game, mut seats, limit) = tactical_game();
         let mut log = GameLog::new(Tier::Tactical, 32, None, game.turn());
         let ticks = limit - game.turn();

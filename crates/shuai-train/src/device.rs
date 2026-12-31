@@ -8,6 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
 use memmap2::MmapMut;
+use serde_json::json;
 use shuai_net::{Answer, CELLS, FORESIGHT, INPUTS, OUTPUTS, Shape, TOKENS};
 
 use crate::bf16::Bf16;
@@ -129,6 +130,7 @@ impl Device {
         ticks: usize,
         dreams: Option<Dreams>,
         has_rival: bool,
+        has_samples: bool,
     ) -> Result<Self, Box<dyn Error>> {
         if (shape.dynamics > 0) != dreams.is_some() {
             return Err("a network with dynamics learns from dreams, and only that one".into());
@@ -139,7 +141,11 @@ impl Device {
             end += bytes;
             start..end
         };
-        let Dreams { steps, boards, .. } = dreams.unwrap_or(Dreams {
+        let Dreams {
+            steps,
+            boards,
+            latent,
+        } = dreams.unwrap_or(Dreams {
             steps: 0,
             boards: 0,
             latent: 0.0,
@@ -202,33 +208,25 @@ impl Device {
         if std::env::var_os("TT_METAL_LOGS_PATH").is_none() {
             command.env("TT_METAL_LOGS_PATH", "/tmp/tt-shuai/logs");
         }
-        command.env("SHUAI_SPATIAL", if shape.spatial { "1" } else { "0" });
+        // `main` in worker.py reads this.
+        let job = json!({
+            "boards": BOARDS,
+            "shape": {
+                "width": shape.width,
+                "layers": shape.layers,
+                "heads": shape.heads,
+                "hidden": shape.hidden,
+                "dynamics": shape.dynamics,
+                "spatial": shape.spatial,
+            },
+            "ticks": ticks,
+            "dreams": {"steps": steps, "boards": boards, "latent": latent},
+            "has_rival": has_rival,
+            "has_samples": has_samples,
+        });
         let mut child = command
             .arg(&path)
-            .args(
-                [BOARDS, shape.width, shape.layers, shape.heads, shape.hidden]
-                    .map(|size| size.to_string()),
-            )
-            .arg(shape.dynamics.to_string())
-            .arg(ticks.to_string())
-            .args(
-                dreams
-                    .iter()
-                    .copied()
-                    .chain((has_rival && dreams.is_none()).then_some(Dreams {
-                        steps: 0,
-                        boards: 0,
-                        latent: 0.0,
-                    }))
-                    .flat_map(|one| {
-                        [
-                            one.steps.to_string(),
-                            one.boards.to_string(),
-                            one.latent.to_string(),
-                        ]
-                    }),
-            )
-            .args(has_rival.then_some("1"))
+            .arg(job.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -411,12 +409,21 @@ impl Stream {
         ticks: usize,
         dreams: Option<Dreams>,
         has_rival: bool,
+        has_samples: bool,
     ) -> Result<Self, Box<dyn Error>> {
         // The order of a round uses the space of the gradient.
         if ticks * BOARDS > shape.size() {
             return Err("the network is too small for the order of a round".into());
         }
-        let device = Device::start(python, shape, weights, ticks, dreams, has_rival)?;
+        let device = Device::start(
+            python,
+            shape,
+            weights,
+            ticks,
+            dreams,
+            has_rival,
+            has_samples,
+        )?;
         never_block(device.replies.get_ref())?;
         Ok(Self(device, dreams))
     }

@@ -8,7 +8,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use fastrand::Rng;
@@ -245,7 +245,7 @@ pub struct Wanted {
 /// Returns an error if the pool or a file is damaged.
 pub fn collect(
     maps: &Path,
-    excluded: &[&str],
+    excluded: &[PathBuf],
     folder: &Path,
     python: &str,
     network: &Network,
@@ -258,7 +258,7 @@ pub fn collect(
     let ids: HashSet<String> = read(maps)?.into_iter().map(|map| map.id).collect();
     let mut banned = HashSet::new();
     for path in excluded {
-        for map in read(Path::new(path))? {
+        for map in read(path)? {
             banned.insert(canonical_board_key(&map.text.parse()?));
         }
     }

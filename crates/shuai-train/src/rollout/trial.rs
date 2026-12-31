@@ -123,13 +123,22 @@ impl Selector {
     }
 }
 
-/// Returns the selectors for a question, and the worlds that each move needs.
-fn settle(question: &str) -> Result<(&'static [Selector], usize), Box<dyn Error>> {
-    match question {
-        "width" => Ok((&WIDTH, 768)),
-        "depth" => Ok((&DEPTH, 512)),
-        "games" => Ok((&GAMES, 768)),
-        _ => Err("the question must be width, depth or games".into()),
+/// What a trial compares.
+#[derive(Debug, Clone, Copy)]
+pub enum Question {
+    Width,
+    Depth,
+    Games,
+}
+
+impl Question {
+    /// Returns the selectors, and the worlds that each move needs.
+    fn settle(self) -> (&'static [Selector], usize) {
+        match self {
+            Self::Width => (&WIDTH, 768),
+            Self::Depth => (&DEPTH, 512),
+            Self::Games => (&GAMES, 768),
+        }
     }
 }
 
@@ -142,9 +151,9 @@ pub fn run(
     seed: u64,
     games: usize,
     positions: usize,
-    question: &str,
+    question: Question,
 ) -> Result<(), Box<dyn Error>> {
-    let (selectors, worlds) = settle(question)?;
+    let (selectors, worlds) = question.settle();
     let most = |value: fn(&Selector) -> usize| selectors.iter().map(value).max().unwrap_or(0);
     let least = (selectors.iter().map(|one| one.least)).fold(1.0, f32::min);
     let limits = Sizes {

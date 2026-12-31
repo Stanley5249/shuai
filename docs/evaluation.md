@@ -52,7 +52,7 @@ Use generated maps for training, arena games and smoke tests. A new generator se
 
 Proximal policy optimization learns from games between copies of one policy and against `league`. Each decision needs one forward pass, so a round of 65,536 decisions takes about five seconds. The rewards read true land, army and cities from the simulator. The policy reads only its own observations. Full maps start where the planned opening ends, so judge the weights with `planned:`.
 
-A model name or path after the round count starts a new run from those weights. `SHUAI_PPO="rate=1e-4,entropy=0.001"` overrides the settings recorded in the first metrics event. Read these fields before trusting a run.
+A model name or path after the round count starts a new run from those weights. `--ppo rate=1e-4,entropy=0.001` changes the default settings, and the first metrics event records all of them. Read these fields before trusting a run. `shuai-train start --help` lists the other options.
 
 - `value_explained` compares the critic with the shaped, bootstrapped return target. Check match results separately.
 - `entropy` close to `uniform_entropy` means random play.
@@ -64,17 +64,17 @@ Judge a run by the average of its last snapshots. A single snapshot carries the 
 uv run scripts/average.py "$scratch/average.safetensors" "$out"/snaps/round-0{25,26,27,28,29,30,31,32,33,34}*.safetensors
 ```
 
-Set `keep_percent` in `SHUAI_PPO` to 25, 50 or 100 (default). PPO normalizes advantages across the full rollout and keeps the largest absolute values before shuffling. Ties favor earlier decisions. With 64 ticks and one epoch this gives 16, 32 or 64 optimizer updates. Choose a tick count that keeps whole batches.
+Set `keep_percent` in `--ppo` to 25, 50 or 100 (default). PPO normalizes advantages across the full rollout and keeps the largest absolute values before shuffling. Ties favor earlier decisions. With 64 ticks and one epoch this gives 16, 32 or 64 optimizer updates. Choose a tick count that keeps whole batches.
 
 `resume` restores the optimizer, the running games, the random streams and the league, and repeats the uninterrupted run bit for bit. A run that was killed loses at most the ten rounds since the last checkpoint.
 
 These settings matter for a run from random weights.
 
-- `SHUAI_TRAIN_MAPS` names a pool of replay maps for the starts, such as `$data/pools/train_maps.json`. Without it the generator makes them.
-- `SHUAI_ARCH=geovit` picks the spatial network and `SHUAI_SHAPE` its size.
+- `--maps` names a pool of replay maps for the starts, such as `$data/pools/train_maps.json`. Without it the generator makes them.
+- `--shape` picks the size of the network, and `--geovit` its spatial form.
 - `skip_opening=true` starts at turn zero. The default plays the proved opening first. With a map pool the trainer plans every opening at startup, which takes about 25 seconds for 5,308 maps. Without a pool each game plans its own while the card waits, so use a pool for long runs.
 - `late_start=0.3` lets one player of 30% of the full games start its opening 2 to 20 ticks late, so it begins behind in land and army. `cheap_cities=0.3` lowers the price of all neutral cities by one random factor in 30% of them.
-- `positions=0.5` restarts half of the full games from the pool in `SHUAI_POSITIONS`, with the clock and both memories of the recorded game. It needs `small_maps=0`. Build a pool with `shuai-train positions pool`, which drops positions that one side has already lost. The replays and `train_maps.json` include [games of Human.exe](experiments/2026-12-30-recoverable-starts.md#correction-the-first-round-used-games-of-humanexe). Drop those by player name first.
+- `positions=0.5` restarts half of the full games from the pool in `--positions`, with the clock and both memories of the recorded game. It needs `small_maps=0`. Build a pool with `shuai-train positions pool`, which drops positions that one side has already lost. The replays and `train_maps.json` include [games of Human.exe](experiments/2026-12-30-recoverable-starts.md#correction-the-first-round-used-games-of-humanexe). Drop those by player name first.
 - `distance_curriculum=true` moves both generals on a full-size map, first 2 to 6 steps apart and at last 17 to 28. Each distance gets a fifth of the run.
 - `gated_curriculum=true` replaces that schedule. The distance grows when 75% of recent games have a winner, and shrinks at 35%. `stage` in the log is the current distance.
 - `entropy` falls to `entropy_end` over the run.
@@ -84,18 +84,17 @@ Watch the share of `full.decided` games. When it falls to zero while `entropy` f
 
 ### Learn dynamics and the economy
 
-A network with dynamics also predicts the position after both players move. `SHUAI_DYNAMICS=1` adds one layer for that to the first weights. The run then needs `dreams`, because nothing else trains the layer.
+A network with dynamics also predicts the position after both players move. `--dynamics 1` adds one layer for that to the first weights. The run then needs `dreams`, because nothing else trains the layer.
 
 ```sh
-export SHUAI_DYNAMICS=1 SHUAI_LEAGUE="$guests"
-export SHUAI_PPO="sharpness=4,small_maps=0,shaping=0,keep_percent=25,rate=1e-4,critic_rounds=5,league=0.5,economy=1,dreams=256,dream_critic=20,dream_latent=4"
-tt-pilot run target/release/shuai-train start 51 10000 "$first"
+settings="sharpness=4,small_maps=0,shaping=0,keep_percent=25,rate=1e-4,critic_rounds=5,league=0.5,economy=1,dreams=256,dream_critic=20,dream_latent=4"
+tt-pilot run target/release/shuai-train start 51 10000 "$first" --dynamics 1 --league "$guests" --ppo "$settings"
 ```
 
 - `shaping=0` rewards only the result of a game.
 - `economy` weighs the prediction of both players' land and army over 10, 50 and 200 ticks.
 - `dreams` boards of each batch follow the recorded moves for `dream_steps` ticks without a new observation. They learn the true board, the economy and the result. `dream_critic` also matches the critic at the real position that followed, and `dream_latent` its latent position.
-- `league` lets earlier snapshots play in a share of every second table's games. `SHUAI_LEAGUE` names a folder of frozen networks that join them.
+- `league` lets earlier snapshots play in a share of every second table's games. `--league` names a folder of frozen networks that join them.
 
 Load [dream_history.sql](../scripts/dream_history.sql) to query these runs. `dreams` compares each depth with expecting no change, `economy` does so for each horizon and `league` counts wins against earlier snapshots. `first_kl` must stay near zero. A larger value means that the policy learns from moves that another network made.
 
@@ -159,7 +158,7 @@ The trainer publishes each complete directory under `rounds/` by rename. The dat
 
 Run [diagnostics.sql](../scripts/diagnostics.sql) after loading the views. The query groups PPO updates by round and epoch. Compare `max_kl` with `mean_kl` and inspect the actual learning rate in `updates`. Missing fields stay null. `policy_behavior` counts passes, half moves and immediate reversals in sampled decisions by ending round and map tier. Use the [fixed CPU benchmark](experiments/2026-12-26-belief.md) to isolate the general loss.
 
-The TT optimizer samples every 64th update across restarts. Set `SHUAI_GRADIENT_INTERVAL=1` for a short probe or `0` to disable it. After loading the views, query runs that contain `gradients.parquet`.
+The TT optimizer samples every 64th update across restarts. Set `--gradient-interval 1` for a short probe or `0` to disable it. After loading the views, query runs that contain `gradients.parquet`.
 
 ```sql
 FROM matrix_diagnostics() ORDER BY run, epoch, median_update;
@@ -185,7 +184,7 @@ Use `RUST_LOG=shuai_train=debug` for one log event per optimizer update. The run
 Replace `42` with the flight number.
 
 ```sh
-SHUAI_SHAPE=small SHUAI_PPO="burn_in=0" tt-pilot run --record ops -- target/release/shuai-train start 731 2
+tt-pilot run --record ops -- target/release/shuai-train start 731 2 --shape small --ppo burn_in=0
 tt-pilot query 42 --json "SELECT name, text AS run_id, c AS attempt_id, a AS round_id, b AS optimizer_step, end_ns - start_ns AS host_ns FROM events WHERE name LIKE 'shuai.%'" > "$scratch/spans.json"
 ```
 
@@ -236,7 +235,7 @@ If all games hit the turn limit, report the lack of decisive results. Check whet
 - `planned:` adds the opening planner and tactical checks to `raw:`. Before 2026-12-29 its home defense [overrode the network too often](experiments/2026-12-29-strategy.md#which-hand-written-rules-cost-games). Compare `planned:` scores only within one version of the check.
 - `planned[views=24]:<model>` averages the policy over turned and shifted views of the map.
 - `rollout[games=64,depth=16]:<model>` searches with these settings on `--device`. On `tt` it starts `shuai-train serve` and asks it for each move, and no other bot can share the card. `purchases=true` also tries to buy the nearest affordable city, which [won more games](experiments/2026-12-30-recoverable-starts.md#can-the-search-offer-the-city). `served:<address>` asks one that already runs.
-- `cargo run --release -p shuai-train -- rollout <model> <seed> <pairs> [settings] [opponent settings]` compares rollout searches on the card. `serve <model> <address> [settings]` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms.
+- `cargo run --release -p shuai-train -- rollout <model> <seed> <pairs> --settings <settings> --opponent-settings <settings>` compares rollout searches on the card. `serve <model> <address> --settings <settings>` answers live games. `budget=180` keeps playing batches of games until the next one would pass 180 ms.
 - `cargo run --release -p shuai-train -- trial <width | depth | games> <model> <seed> <games> <positions>` judges fixed searches on the same positions, without matches. Use it to [reject a search idea](experiments/2026-12-27-search-budget.md#how-did-we-judge-a-move) before a match.
 
 ### Promote a model

@@ -1,64 +1,63 @@
-use std::process::Command;
+#![expect(
+    clippy::unwrap_used,
+    reason = "Clippy does not see that these helpers are tests"
+)]
+
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use safetensors::SafeTensors;
+
+/// Runs the trainer, and calls `watch` with each line that it prints.
+fn train(folder: &Path, arguments: &[&str], mut watch: impl FnMut(&str)) {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_shuai-train"))
+        .env("SHUAI_DATA", folder.join("data"))
+        .env("TT_METAL_LOGS_PATH", folder.join("logs"))
+        .args(arguments)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for line in BufReader::new(run.stdout.take().unwrap()).lines() {
+        watch(&line.unwrap());
+    }
+    assert!(run.wait().unwrap().success());
+}
 
 #[test]
 #[ignore = "requires an idle N300d and a release build"]
 fn resumed_ppo_matches_an_uninterrupted_run_bit_for_bit() {
-    use safetensors::SafeTensors;
-    use std::fs;
-    use std::io::{BufRead, BufReader};
-    use std::process::Stdio;
+    let folder = tempfile::tempdir().unwrap();
+    let run = || {
+        let mut runs = fs::read_dir(folder.path().join("data/training")).unwrap();
+        runs.next().unwrap().unwrap().path()
+    };
+    let first = folder.path().join("first");
+    let start = ["start", "731", "3", "--shape", "tiny", "--geovit", "--ppo"];
+    let settings = "ticks=4,epochs=1,burn_in=2,critic_rounds=1,keep_percent=50";
+    train(folder.path(), &[&start[..], &[settings]].concat(), |line| {
+        if line.contains("\"round\":2,") {
+            // Round 1 has its checkpoint by now, and round 3 will replace the file.
+            fs::hard_link(run().join("state.safetensors"), &first).unwrap();
+        }
+    });
+    let run = run();
+    let files = ["state.safetensors", "model.safetensors"].map(|name| run.join(name));
+    let expected = files.each_ref().map(|file| fs::read(file).unwrap());
 
-    let dir = tempfile::tempdir().unwrap();
-    let first = dir.path().join("first.ppo.state");
-    let record_dir = dir.path().join("record");
-    for name in ["continuous", "resumed"] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_shuai-train"));
-        command
-            .current_dir(dir.path())
-            .env("SHUAI_DATA", dir.path().join("data"))
-            .env("TT_METAL_LOGS_PATH", dir.path().join("logs"))
-            .env("SHUAI_SHAPE", "tiny")
-            .env("SHUAI_ARCH", "geovit")
-            .env(
-                "SHUAI_PPO",
-                "ticks=4,epochs=1,burn_in=2,critic_rounds=1,keep_percent=50",
-            )
-            .env_remove("SHUAI_SNAPSHOTS")
-            .env_remove("SHUAI_RECORD")
-            .env_remove("SHUAI_RESUME")
-            .env("SHUAI_CHECKPOINT", format!("{name}.ppo.state"))
-            .args(["ppo", "731", name, "3"])
-            .stdout(Stdio::piped());
-        if name == "continuous" {
-            // Resume in place to exercise rollback.
-            command.env("SHUAI_RECORD", &record_dir);
-        }
-        if name == "resumed" {
-            // Leave a stale .pending artifact next to the checkpoint to prove recovery ignores it.
-            fs::write(
-                dir.path().join("first.ppo.state.pending.999999"),
-                b"corrupt",
-            )
-            .unwrap();
-            command
-                .env("SHUAI_RESUME", &first)
-                .env("SHUAI_RECORD", &record_dir);
-        }
-        let mut run = command.spawn().unwrap();
-        for line in BufReader::new(run.stdout.take().unwrap()).lines() {
-            let line = line.unwrap();
-            if name == "continuous" && line.contains("\"round\":2,") {
-                // Round 1 checkpoint is committed by now; round 3 will replace the file.
-                fs::hard_link(dir.path().join("continuous.ppo.state"), &first).unwrap();
-            }
-        }
-        assert!(run.wait().unwrap().success());
-    }
+    fs::rename(&first, &files[0]).unwrap();
+    // Recovery ignores what a killed run left beside its checkpoint.
+    fs::write(run.join("state.safetensors.pending.999999"), b"corrupt").unwrap();
+    train(
+        folder.path(),
+        &["resume", run.file_name().unwrap().to_str().unwrap()],
+        |_| {},
+    );
     for round in ["000002", "000003"] {
         for parent in ["rounds", "superseded/1"] {
             assert!(
-                record_dir
-                    .join(parent)
+                run.join(parent)
                     .join(round)
                     .join("metrics.parquet")
                     .is_file()
@@ -66,12 +65,9 @@ fn resumed_ppo_matches_an_uninterrupted_run_bit_for_bit() {
         }
     }
 
-    // Verify both weights AND full optimizer/PPO checkpoint tensors match bit-for-bit!
-    for suffix in [".ppo.state", ""] {
-        let read = |name: &str| fs::read(dir.path().join(format!("{name}{suffix}"))).unwrap();
-        let expected = read("continuous");
-        let actual = read("resumed");
-        let baseline = SafeTensors::deserialize(&expected).unwrap();
+    for (expected, file) in expected.iter().zip(&files) {
+        let actual = fs::read(file).unwrap();
+        let baseline = SafeTensors::deserialize(expected).unwrap();
         let restarted = SafeTensors::deserialize(&actual).unwrap();
         assert_eq!(baseline.len(), restarted.len());
         for (name, tensor) in baseline.tensors() {
@@ -81,7 +77,7 @@ fn resumed_ppo_matches_an_uninterrupted_run_bit_for_bit() {
             assert!(tensor.data() == other.data(), "different tensor: {name}");
         }
         assert_eq!(
-            SafeTensors::read_metadata(&expected).unwrap().1.metadata(),
+            SafeTensors::read_metadata(expected).unwrap().1.metadata(),
             SafeTensors::read_metadata(&actual).unwrap().1.metadata()
         );
     }

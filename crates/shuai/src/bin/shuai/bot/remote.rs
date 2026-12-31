@@ -81,7 +81,7 @@ impl Process {
         let mut child = Command::new(&program)
             .arg("serve")
             .arg(model)
-            .args(["127.0.0.1:0", &settings])
+            .args(["127.0.0.1:0", "--settings", &settings])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()

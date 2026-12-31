@@ -171,7 +171,7 @@ Runs from before 2026-12-30 keep only merged tables of rounds, updates, gradient
 
 | Pool | Holds |
 | --- | --- |
-| `pools/dev_maps.json`, `pools/train_maps.json` | Replay maps for development games and for `SHUAI_TRAIN_MAPS` |
+| `pools/dev_maps.json`, `pools/train_maps.json` | Replay maps for development games and for the starts of training |
 | `pools/ladder/` | Ladder maps for formal duels, with their replays. Never train on them |
 | `pools/training/` | The replays for training and their index |
 

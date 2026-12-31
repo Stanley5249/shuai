@@ -7,7 +7,7 @@
 use std::error::Error;
 use std::fs;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
@@ -33,14 +33,16 @@ use crate::device::{
 };
 use crate::dream;
 use crate::loss::{Economy, Lesson, Truth};
+use crate::managed::Options;
+use crate::networks::save;
 use crate::positions::{Holdings, Position, STATES};
 use crate::recording::{GameLog, GameRecord, Recorder, Round};
-use crate::save;
 use crate::seat::{Labels, Seat};
 use crate::sparse::{Place, Sheet};
 use shuai_search::tick_with_moves;
 use shuai_search::{Cores, Team, World};
 use shuai_search::{mean_output, sigmoid};
+use shuai_store::layout::Training;
 
 const TABLES: usize = BOARDS / 2;
 const HALF_TABLES: usize = HALF / 2;
@@ -60,13 +62,13 @@ pub const SPARE_CORES: usize = 8;
 /// Decisions that a thread grades at a time.
 const GRADED: usize = 8;
 
-/// What one run may change. `SHUAI_PPO="gamma=0.999,epochs=2"` overrides the defaults.
+/// How a run learns. A text such as `gamma=0.999,epochs=2` changes the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each switch is one independent choice of a run"
 )]
-struct Settings {
+pub struct Settings {
     /// Ticks that all games play between two learning rounds.
     ticks: usize,
     /// How often a round learns from each decision.
@@ -146,7 +148,7 @@ struct Settings {
     /// The share of full games whose neutral cities cost only a part of their army.
     #[serde(default)]
     cheap_cities: f32,
-    /// The share of full games that restart from a position of `SHUAI_POSITIONS`.
+    /// The share of full games that restart from a recorded position.
     #[serde(default)]
     positions: f32,
     /// Optional final entropy bonus for smooth cosine decay across training progress.
@@ -205,14 +207,11 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn from_env() -> Result<Self, Box<dyn Error>> {
-        Self::parse(std::env::var("SHUAI_PPO").ok().as_deref().unwrap_or(""))
-    }
-
-    fn parse(text: &str) -> Result<Self, Box<dyn Error>> {
+    /// Changes the defaults by a list of `key=value`.
+    pub fn parse(text: &str) -> Result<Self, Box<dyn Error>> {
         let mut settings = serde_json::to_value(Self::default())?;
         for item in text.split(',').filter(|item| !item.is_empty()) {
-            let (key, number) = item.split_once('=').ok_or("SHUAI_PPO needs key=number")?;
+            let (key, number) = item.split_once('=').ok_or("PPO settings need key=value")?;
             let known = settings
                 .get_mut(key)
                 .ok_or_else(|| format!("unknown PPO setting {key}"))?;
@@ -1285,32 +1284,36 @@ impl Drop for BackgroundRecorder {
     }
 }
 
-/// Trains from `first` for a fixed number of rounds.
-///
-/// `SHUAI_CHECKPOINT` stores an atomic single-file checkpoint (`ppo_v2` + optimizer tensors).
-/// Resuming with `SHUAI_RESUME` restores the exact optimizer, RNGs, active games, and schedule.
-/// `SHUAI_RECORD` receives Parquet rounds and measurements.
+/// One run, or its continuation.
+pub struct Run<'a> {
+    pub id: &'a str,
+    /// What the database keeps to restart the run.
+    pub launch: &'a serde_json::Value,
+    pub options: &'a Options,
+    pub rounds: NonZeroUsize,
+    pub first: &'a Network,
+    /// Where the weights come from, for the archive.
+    pub origin: &'a serde_json::Value,
+    /// The checkpoint is one atomic file with the optimizer, the games and the random streams.
+    pub files: &'a Training,
+    pub is_resuming: bool,
+    /// Prints how long each part of a round takes.
+    pub has_profile: bool,
+}
+
+/// Trains for a fixed number of rounds. A continued run repeats the uninterrupted one exactly.
 #[expect(clippy::too_many_lines, reason = "keeps the training loop together")]
-pub fn train(
-    python: &str,
-    first: &Network,
-    output: &Path,
-    rounds: NonZeroUsize,
-    mut rng: Rng,
-    origin: &serde_json::Value,
-) -> Result<(), Box<dyn Error>> {
-    let settings = Settings::from_env()?;
-    let path = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let (checkpoint, resume) = (path("SHUAI_CHECKPOINT"), path("SHUAI_RESUME"));
-    if checkpoint.as_deref() == Some(output) || resume.as_deref() == Some(output) {
-        return Err("use separate paths for inference weights and PPO checkpoints".into());
-    }
-    let (snapshots, record) = (path("SHUAI_SNAPSHOTS"), path("SHUAI_RECORD"));
-    for folder in [&snapshots, &record].into_iter().flatten() {
-        fs::create_dir_all(folder)?;
-    }
-    let gradient_interval =
-        std::env::var("SHUAI_GRADIENT_INTERVAL").map_or(Ok(64_usize), |value| value.parse())?;
+pub fn train(run: &Run<'_>, python: &str, mut rng: Rng) -> Result<(), Box<dyn Error>> {
+    let Run {
+        options,
+        rounds,
+        first,
+        files,
+        ..
+    } = *run;
+    let settings = options.ppo;
+    fs::create_dir_all(&files.snapshots)?;
+    let guests = options.league.as_deref();
     let shape = first.shape();
     let schema = first.schema();
     let last_round = rounds.get().min(settings.last_round);
@@ -1332,10 +1335,9 @@ pub fn train(
         rng: rng.get_seed(),
         gate: Gate::default(),
     };
-    let train_maps: Vec<Setup> = match path("SHUAI_TRAIN_MAPS") {
+    let train_maps: Vec<Setup> = match &options.maps {
         Some(pool_path) => {
-            let entries: Vec<shuai_sim::pool::Map> =
-                serde_json::from_slice(&fs::read(&pool_path)?)?;
+            let entries: Vec<shuai_sim::pool::Map> = serde_json::from_slice(&fs::read(pool_path)?)?;
             entries
                 .iter()
                 .map(|m| m.text.parse::<Setup>())
@@ -1343,8 +1345,8 @@ pub fn train(
         }
         None => Vec::new(),
     };
-    let loaded_checkpoint = if let Some(path) = &resume {
-        let (ckpt, rival_weights) = PpoCheckpoint::load(path)?;
+    let loaded_checkpoint = if run.is_resuming {
+        let (ckpt, rival_weights) = PpoCheckpoint::load(&files.state)?;
         let saved = &ckpt.progress;
         if saved.shape != state.shape
             || saved.spatial != state.spatial
@@ -1366,12 +1368,12 @@ pub fn train(
         None
     };
 
-    let positions = match path("SHUAI_POSITIONS") {
-        Some(path) => PositionPool::new(crate::positions::load(&path)?, schema)?,
+    let positions = match &options.positions {
+        Some(path) => PositionPool::new(crate::positions::load(path)?, schema)?,
         None => None,
     };
     if positions.is_some() != (settings.positions > 0.0) {
-        return Err("use SHUAI_POSITIONS and the positions setting together".into());
+        return Err("use a pool of positions and the positions setting together".into());
     }
     let starts = StartSource::new(train_maps, positions, 0.0, settings, schema);
     starts.plan_openings();
@@ -1384,12 +1386,11 @@ pub fn train(
         settings.ticks,
         settings.dreams(),
         settings.league > 0.0,
+        options.gradient_interval > 0,
     )?;
-    let mut league = League::open(snapshots.as_deref(), 0, first)?;
-    let (mut tables, resumed) = if let (Some(path), Some((ckpt, rival_weights))) =
-        (&resume, loaded_checkpoint)
-    {
-        let opt_steps = stream.device().load_checkpoint(path)?;
+    let mut league = League::open(&files.snapshots, 0, first, guests)?;
+    let (mut tables, resumed) = if let Some((ckpt, rival_weights)) = loaded_checkpoint {
+        let opt_steps = stream.device().load_checkpoint(&files.state)?;
         if opt_steps != ckpt.progress.updates {
             return Err("PPO optimizer step mismatch between checkpoint tensors and state".into());
         }
@@ -1399,7 +1400,7 @@ pub fn train(
             ..saved_progress
         };
         rng = Rng::with_seed(state.rng);
-        league = League::open(snapshots.as_deref(), state.round, first)?;
+        league = League::open(&files.snapshots, state.round, first, guests)?;
         league.now = saved_league.now;
         if let Some(weights) = rival_weights {
             if settings.league > 0.0 {
@@ -1421,28 +1422,24 @@ pub fn train(
             .collect();
         (tables, false)
     };
-    let recorder = record
-        .map(|root| {
-            let config = json!({
-                "schema": 2,
-                "trainer": "ppo",
-                "seed": state.seed,
-                "rounds": state.rounds,
-                "shape": state.shape,
-                "spatial": state.spatial,
-                "obs": state.obs,
-                "tables": TABLES,
-            });
-            Recorder::open(root, state.round + 1, &config).map(BackgroundRecorder::start)
-        })
-        .transpose()?;
-    if let Some(writer) = &recorder {
-        writer.send(RecordJob::Metrics(json!({
-            "run": &state,
-            "run_id": writer.run_id,
-            "attempt_id": writer.attempt_id,
-        })));
-    }
+    let config = json!({
+        "schema": 2,
+        "trainer": "ppo",
+        "seed": state.seed,
+        "rounds": state.rounds,
+        "shape": state.shape,
+        "spatial": state.spatial,
+        "obs": state.obs,
+        "tables": TABLES,
+    });
+    let root = files.root.clone();
+    let writer = Recorder::open(root, state.round + 1, &config, run.id, run.launch)?;
+    let writer = BackgroundRecorder::start(writer);
+    writer.send(RecordJob::Metrics(json!({
+        "run": &state,
+        "run_id": run.id,
+        "attempt_id": writer.attempt_id,
+    })));
 
     let mut team = Team::on(&cores);
     if !resumed {
@@ -1463,7 +1460,6 @@ pub fn train(
             )?;
         }
     }
-    let profile = std::env::var("SHUAI_PROFILE").as_deref() == Ok("1");
     let started = Instant::now();
     while state.round < last_round {
         let progress = state.round as f32 / state.rounds as f32;
@@ -1479,13 +1475,19 @@ pub fn train(
         }
         state.round += 1;
         let clock = Instant::now();
-        let _span = recorder.as_ref().map(|writer| {
-            stream.device().trace_round(&writer.run_id, writer.attempt_id, state.round);
-            tracing::info_span!("ppo", run_id=%writer.run_id, attempt_id=writer.attempt_id, round_id=state.round).entered()
-        });
+        stream
+            .device()
+            .trace_round(run.id, writer.attempt_id, state.round);
+        let _span = tracing::info_span!(
+            "ppo",
+            run_id = run.id,
+            attempt_id = writer.attempt_id,
+            round_id = state.round
+        )
+        .entered();
         let mut rollout = Rollout {
-            recording: recorder.is_some(),
-            timing: profile.then(PlayTiming::default),
+            recording: true,
+            timing: run.has_profile.then(PlayTiming::default),
             ..Rollout::default()
         };
         let mut batches = Vec::new();
@@ -1580,9 +1582,8 @@ pub fn train(
                 state.updates += 1;
                 let warmup = (state.updates as f32 / WARMUP_STEPS).min(1.0);
                 let fall = 0.1 + 0.9 * (0.5 + 0.5 * (std::f32::consts::PI * progress).cos());
-                let sample = recorder.is_some()
-                    && gradient_interval != 0
-                    && state.updates.is_multiple_of(gradient_interval);
+                let sample = options.gradient_interval != 0
+                    && state.updates.is_multiple_of(options.gradient_interval);
                 let learning_rate = settings.rate * warmup * fall;
                 let stepping = Instant::now();
                 stream.update(learning_rate, settings.grad_clip, AVERAGE_KEEP, sample)?;
@@ -1596,50 +1597,48 @@ pub fn train(
                     return Err(format!("gradient norm {norm} in round {}", state.round).into());
                 }
                 norms += norm;
-                if let Some(writer) = &recorder {
-                    tracing::debug!(
-                        optimizer_step = state.updates,
-                        epoch,
-                        gradient_norm = norm,
-                        learning_rate,
-                        "optimizer update"
-                    );
-                    batches.push(PpoUpdate {
-                        run_id: writer.run_id.clone(),
-                        attempt_id: writer.attempt_id,
-                        round_id: state.round,
-                        optimizer_step: state.updates,
-                        epoch,
-                        learning_rate,
-                        gradient_norm: norm,
-                        grad_clip: settings.grad_clip,
-                        samples: part.policy_boards,
-                        policy_loss: part.policy_loss / policy_denom,
-                        entropy: part.entropy / policy_denom,
-                        uniform_entropy: part.uniform_entropy / policy_denom,
-                        kl: part.kl / policy_denom,
-                        ratio_outside_clip: part.clipped / policy_denom,
-                        value_mse: part.value_error / critic_denom,
-                        win_mse: part.win_error / critic_denom,
-                        hidden_samples: part.hidden,
-                        policy_logit_span: part.logit_span / policy_denom,
-                        policy_grad_rms: (part.policy_gradient_sq / policy_denom).sqrt(),
-                        hidden_nll_sum: part.hidden_nll,
-                        critic_only: !teaches_policy,
-                        learn_ms: waited.as_secs_f32() * 1000.0,
-                        grade_ms: grading.as_secs_f32() * 1000.0,
-                        step_ms: stepping.elapsed().as_secs_f32() * 1000.0,
-                    });
-                    if sample {
-                        let line = json!({"round": state.round, "step": state.updates, "gradients": rows,
+                tracing::debug!(
+                    optimizer_step = state.updates,
+                    epoch,
+                    gradient_norm = norm,
+                    learning_rate,
+                    "optimizer update"
+                );
+                batches.push(PpoUpdate {
+                    run_id: run.id.to_owned(),
+                    attempt_id: writer.attempt_id,
+                    round_id: state.round,
+                    optimizer_step: state.updates,
+                    epoch,
+                    learning_rate,
+                    gradient_norm: norm,
+                    grad_clip: settings.grad_clip,
+                    samples: part.policy_boards,
+                    policy_loss: part.policy_loss / policy_denom,
+                    entropy: part.entropy / policy_denom,
+                    uniform_entropy: part.uniform_entropy / policy_denom,
+                    kl: part.kl / policy_denom,
+                    ratio_outside_clip: part.clipped / policy_denom,
+                    value_mse: part.value_error / critic_denom,
+                    win_mse: part.win_error / critic_denom,
+                    hidden_samples: part.hidden,
+                    policy_logit_span: part.logit_span / policy_denom,
+                    policy_grad_rms: (part.policy_gradient_sq / policy_denom).sqrt(),
+                    hidden_nll_sum: part.hidden_nll,
+                    critic_only: !teaches_policy,
+                    learn_ms: waited.as_secs_f32() * 1000.0,
+                    grade_ms: grading.as_secs_f32() * 1000.0,
+                    step_ms: stepping.elapsed().as_secs_f32() * 1000.0,
+                });
+                if sample {
+                    let line = json!({"round": state.round, "step": state.updates, "gradients": rows,
                             "run_id": writer.run_id, "attempt_id": writer.attempt_id});
-                        writer.send(RecordJob::Gradients {
-                            round: state.round,
-                            step: state.updates,
-                            rows,
-                            line,
-                        });
-                    }
+                    writer.send(RecordJob::Gradients {
+                        round: state.round,
+                        step: state.updates,
+                        rows,
+                        line,
+                    });
                 }
             }
         }
@@ -1663,8 +1662,8 @@ pub fn train(
         let learned = clock.elapsed().as_secs_f32() - played;
         let value_explained = explained(&decisions, settings);
         let line = json!({
-            "run_id": recorder.as_ref().map(|w| &w.run_id),
-            "attempt_id": recorder.as_ref().map(|w| w.attempt_id),
+            "run_id": run.id,
+            "attempt_id": writer.attempt_id,
             "round": state.round,
             "seconds": started.elapsed().as_secs_f32(),
             "played_s": played,
@@ -1695,61 +1694,55 @@ pub fn train(
             "league": {"rival_round": league.now, "games": rollout.league[0], "won": rollout.league[1]},
         });
         println!("{line}");
-        if let Some(writer) = &recorder {
-            let round = Round {
-                id: state.round,
-                played_s: played,
-                learned_s: learned,
-                environment_steps: TABLES * settings.ticks,
-                value_explained: Some(value_explained),
-                advantage_deviation: Some(deviation),
-            };
-            writer.send(RecordJob::Publish {
-                round,
-                batches,
-                coverage,
-                games: rollout.games,
-                line,
-            });
-        }
+        let round = Round {
+            id: state.round,
+            played_s: played,
+            learned_s: learned,
+            environment_steps: TABLES * settings.ticks,
+            value_explained: Some(value_explained),
+            advantage_deviation: Some(deviation),
+        };
+        writer.send(RecordJob::Publish {
+            round,
+            batches,
+            coverage,
+            games: rollout.games,
+            line,
+        });
 
         if state.round == 1 || state.round.is_multiple_of(SAVE) || state.round == last_round {
-            if let Some(writer) = &recorder {
-                writer.flush();
-            }
+            writer.flush();
             let average = stream.device().export_average()?.to_vec();
-            let mut origin = origin.clone();
+            let mut origin = run.origin.clone();
             origin["settings"] = serde_json::json!(settings);
             origin["round"] = serde_json::json!(state.round);
-            origin["run_id"] = serde_json::json!(recorder.as_ref().map(|writer| &writer.run_id));
+            origin["run_id"] = serde_json::json!(run.id);
             let snapshot = state.round.is_multiple_of(5 * SAVE);
-            let retain = state.round == last_round || (snapshot && snapshots.is_some());
-            save(output, shape, schema, &average, origin, retain)?;
+            let retain = state.round == last_round || snapshot;
+            save(&files.output, shape, schema, &average, origin, retain)?;
             if snapshot {
                 league.past.push((state.round, average));
             }
-            if let Some(folder) = &snapshots
-                && (state.round.is_multiple_of(5 * SAVE) || state.round == last_round)
-            {
-                let path = folder.join(format!("round-{:05}.safetensors", state.round));
+            if retain {
+                let path = files
+                    .snapshots
+                    .join(format!("round-{:05}.safetensors", state.round));
                 shuai_store::models::link_output(
                     &shuai_store::directory().map_err(|e| e.to_string())?,
-                    output,
+                    &files.output,
                     &path,
                 )
                 .map_err(|e| e.to_string())?;
             }
-            if let Some(path) = &checkpoint {
-                state.rng = rng.get_seed();
-                let ckpt = PpoCheckpoint::capture(&state, &tables, &league);
-                ckpt.save_atomic(path, &mut stream, league.current_weights.as_deref())?;
-            }
+            state.rng = rng.get_seed();
+            let ckpt = PpoCheckpoint::capture(&state, &tables, &league);
+            ckpt.save_atomic(&files.state, &mut stream, league.current_weights.as_deref())?;
         }
-        if profile {
+        if run.has_profile {
             eprintln!("[ppo {}] through save={:?}", state.round, clock.elapsed());
         }
     }
-    drop(recorder);
+    drop(writer);
     Ok(())
 }
 
@@ -1757,7 +1750,7 @@ pub fn train(
 /// what it beat before.
 struct League {
     past: Vec<(usize, Vec<f32>)>,
-    /// Frozen networks from `SHUAI_LEAGUE`, which may play in other ways than this run.
+    /// Frozen networks of a folder, which may play in other ways than this run.
     guests: Vec<(String, Vec<f32>)>,
     /// The round of the snapshot that plays, or the name of the guest.
     now: serde_json::Value,
@@ -1769,12 +1762,16 @@ impl League {
     /// Rounds that a snapshot plays before another one takes its seats.
     const ROUNDS: usize = 10;
 
-    fn open(folder: Option<&Path>, round: usize, first: &Network) -> Result<Self, Box<dyn Error>> {
+    /// Reads the snapshots up to `round` and the guests in a folder.
+    fn open(
+        folder: &Path,
+        round: usize,
+        first: &Network,
+        guest_folder: Option<&Path>,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut past = vec![(0, first.weights().to_vec())];
         for number in (5 * SAVE..=round).step_by(5 * SAVE) {
-            if let Some(folder) = folder
-                && let Ok(file) = fs::read(folder.join(format!("round-{number:05}.safetensors")))
-            {
+            if let Ok(file) = fs::read(folder.join(format!("round-{number:05}.safetensors"))) {
                 let net = Network::decode(&file)?;
                 if net.schema() != first.schema() {
                     return Err(
@@ -1785,7 +1782,7 @@ impl League {
             }
         }
         let mut guests = Vec::new();
-        if let Some(folder) = std::env::var_os("SHUAI_LEAGUE") {
+        if let Some(folder) = guest_folder {
             let mut paths = (fs::read_dir(folder)?)
                 .map(|file| file.map(|file| file.path()))
                 .collect::<Result<Vec<_>, _>>()?;

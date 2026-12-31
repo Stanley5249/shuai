@@ -7,7 +7,6 @@ zero weights or gradients across PCIe.
 
 from collections.abc import Callable
 import json
-import os
 from pathlib import Path
 import queue
 import sys
@@ -159,11 +158,9 @@ def _serve_stream(
     *,
     dream: DreamMemory | None,
     rival: tuple[ShuaiModel, torch.Tensor] | None,
+    samples: bool,
     **shared: torch.Tensor,
 ) -> None:
-    samples = (
-        "SHUAI_RECORD" in os.environ and os.getenv("SHUAI_GRADIENT_INTERVAL") != "0"
-    )
     stream = Stream(
         mesh,
         model,
@@ -224,16 +221,13 @@ def _serve_stream(
 
 
 def main() -> None:
-    path_str, boards_str, *sizes = sys.argv[1:]
-    boards = int(boards_str)
-    # The sixth size is the ticks of a round. Three more give the ticks to imagine, the boards of
-    # each batch that do and the weight of their latent positions, and the last one asks for a rival.
-    shape = Shape(
-        *map(int, sizes[:5]),
-        spatial=os.environ.get("SHUAI_SPATIAL") == "1",
-    )
-    ticks, steps, dreamers, latent, has_rival = (*map(float, sizes[5:]), *[0.0] * 5)[:5]
-    ticks, steps, dreamers = int(ticks), int(steps), int(dreamers)
+    path_str, job_str = sys.argv[1:]
+    # `Device::start` in device.rs writes this.
+    job = json.loads(job_str)
+    boards, ticks = job["boards"], job["ticks"]
+    shape = Shape(**job["shape"])
+    dreams = job["dreams"]
+    steps, dreamers, latent = dreams["steps"], dreams["boards"], dreams["latent"]
     size = shape.size()
     rows = boards * TOKENS
 
@@ -267,7 +261,7 @@ def main() -> None:
             latent=latent,
         )
     rival_outputs = None
-    if has_rival:
+    if job["has_rival"]:
         rival_outputs = part(torch.bfloat16, rows // RIVAL_STRIDE, OUTPUTS)
     assert offset == mem.size
 
@@ -287,6 +281,7 @@ def main() -> None:
             gradient,
             dream=dream,
             rival=rival,
+            samples=job["has_samples"],
             inputs=inputs,
             outputs=outputs,
             slopes=slopes,

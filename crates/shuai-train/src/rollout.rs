@@ -55,6 +55,7 @@ impl Card {
             SLOTS,
             None,
             false,
+            false,
         )?;
         stream.device().init_optimizer(network.weights(), 0.998)?;
         Ok(Self {
@@ -278,8 +279,8 @@ fn check_rival(
 
 /// Plays `pairs` maps twice between two ways to decide with the same weights.
 ///
-/// Games start after the planned opening, as in training. `SHUAI_TURNS` stops them early, to
-/// compare how the sides grow.
+/// Games start after the planned opening, as in training. `most` updates end them early,
+/// to compare how the sides grow.
 #[expect(
     clippy::too_many_lines,
     reason = "keeps the paired rollout match loop together"
@@ -291,8 +292,8 @@ pub fn measure(
     pairs: usize,
     settings: [Settings; 2],
     rival: Option<&Network>,
+    most: u32,
 ) -> Result<(), Box<dyn Error>> {
-    let limit = std::env::var("SHUAI_TURNS").map_or(Ok(u32::MAX), |turns| turns.parse())?;
     let mut searcher = Card::searcher(python, network)?;
     if let Some(rival) = rival {
         check_rival(&mut searcher.backend, network, rival, seed)?;
@@ -319,7 +320,7 @@ pub fn measure(
                     seats: start.seats,
                 },
                 sides,
-                limit: start.limit.min(limit),
+                limit: start.limit.min(most),
             }
         })
         .collect();
@@ -537,7 +538,7 @@ pub fn compete(
     }
 }
 
-pub use trial::run as try_selectors;
+pub use trial::{Question, run as try_selectors};
 
 /// Decides for live games over TCP, one connection each, until the process is stopped.
 ///

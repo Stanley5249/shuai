@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+clap = { workspace = true, features = ["env"] }
 digest-io.workspace = true
 fastrand.workspace = true
 getrandom.workspace = true
