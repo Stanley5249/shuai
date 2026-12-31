@@ -8,6 +8,8 @@ A card can process many games per second and still return one move too late. Mea
 
 **Open.** Measure from receiving the update to sending the order. Record server arrival evidence separately. Include queueing, encoding, inference, simulation, scheduling and transport. Start near a 300 ms local budget and reserve time for observed jitter. A client-side timer cannot prove server acceptance.
 
+One part is answered. The bot now [shortens its own deadline](../experiments/2026-12-30-recoverable-starts.md#how-much-time-may-a-live-decision-take) when moves arrive late, and slowly takes the time back when they do not.
+
 Use the slowest recent batch plus a margin to decide if another fits. Keep a policy fallback even if the first batch stalls. Log p50, p95, p99, worst time, deadline misses and actual late orders. Test one game before filling both chips with concurrent matches. Keep other CPU work off the live host. [Earlier timing](../experiments/2026-12-27-rollout-search.md) changed with concurrency.
 
 ## Can simulation overlap inference?
@@ -33,6 +35,15 @@ OpenVINO [replaced the custom CPU math](../experiments/2026-12-30-one-runtime.md
 ## Should the card own more of a game?
 
 **Parked.** Reopen when a trace shows that moving expanded features or simulation dominates the tick. First send compact board data and expand observations on device. Then consider keeping many games resident, applying movements, fog and production there. Match the Rust simulator tick by tick, including ties, hidden views and terminal states. Measure transfer savings after synchronization and host decisions.
+
+Two smaller steps come first. Neither has been built, and the savings are estimates.
+
+1. Draw the move on the card. Return only the move, its probability and the values instead of a score for every move. This may save up to 15% of a round. The probability must match the one that learning computes later.
+2. Send the raw state of each tile, about 5 KB per board instead of 22 KB, and build the features on the card. Alone this may save 4%, because the card already computes while the next boards arrive.
+
+Patches between turns, as the game server sends them, are smaller still. But learning reads the boards in random order, so a board would need up to 64 patches to rebuild. Patches fit play and not learning.
+
+Remembering work between turns, like the key-value cache of a language model, promises little. In 75,810 boards of 60 games of `N21000` against itself, 95% of the nonzero inputs were the same as one turn before. But every token also contains numbers that all tokens share, such as the turn and the army totals, so no token was unchanged. Without those numbers 35% would be, and attention then mixes the changed tokens into all others after one layer. The first layers could be at most 1.2 times as fast.
 
 The [optimizer already lives on the card](../decisions.md#keep-optimizer-state-on-the-tenstorrent-card). Compare fused reduction, clipping, AdamW and moving-average updates with `python/src/tt_shuai/reference.py`. Before writing custom kernels for attention or gradients, identify the expensive operation, tensor shapes, layout conversions and device idle gaps. Check precision on multiple seeds, forward scores and backward gradients. A faster kernel can still slow a full round.
 

@@ -345,7 +345,7 @@ The existing bot, `rollout:L20000`, played ten public 1v1 games, all against one
 
 Over all its games of that day L20000 won 16 and lost 29 against this player. `rollout[purchases=true]:M3000` then played it ten times and won six, with decisions of at most 314 ms and no missed deadline. Ten games cannot show an improvement.
 
-The rest of that session is invalid. A training run started on the same computer after the tenth game. The bot then skipped 32% of the ticks, missed 63 deadlines and lost 21 of 22 games. Never train while the bot plays live.
+The rest of that session is invalid. A training run started on the same computer after the tenth game. The bot then skipped 32% of the ticks, missed 63 deadlines and lost 21 of 22 games. Training beside a live game needs the limits [below](#how-much-time-may-a-live-decision-take).
 
 `rollout[purchases=true]:N21000` played alone on December 31 for almost two hours. It won 13 and lost 7, or 65% [43, 82]. It missed no deadline, took at most 309 ms for a decision and skipped 0.3% of the ticks.
 
@@ -359,3 +359,13 @@ The rest of that session is invalid. A training run started on the same computer
 The seventh loss is `k827_au5T`. The bot had rated its chances at about 2% since tick 516, but the opponent had not finished by tick 2,345. The session was over its time, so the bot surrendered. The account stood at rank 20 with 80.2 stars, after 22 at the end of the invalid session and 15 before it. The opponents differ from those of the earlier sessions, so this does not show that `N21000` is stronger on the ladder.
 
 In one of the 19 finished games the bot moved a stack back and forth ten times, and it won that game. Purchases are unknown. The public replay files now refuse all downloads, and the bot does not record cities itself.
+
+## How much time may a live decision take?
+
+About 300 ms, and the bot now finds the limit itself. A tick lasts 500 ms and a message to generals.io and back takes about 195 ms. A move that arrives late costs a whole turn.
+
+In the evening of December 31 the bot played while a training run used the card. Its network ran on the graphics unit of the processor, with eight threads on cores 12 to 19. Decisions took up to 344 ms and the first session skipped 5.6% of the ticks. A test in a local room had shown no problem, because a local room has no delay. With `deadline=200` instead of 240 the bot skipped about 0.4%.
+
+Less time costs little. Eight times as many short games raised the gain of a decision only from 4.41 to 4.62 points in a thousand, on 2,159 positions.
+
+Each late move now takes 20 ms off the deadline, down to 80 ms. Each decision in time gives 0.1 ms back, up to the setting. A local room behind a proxy that delays every message showed the effect. With a round trip of 320 ms, seven moves were late while the deadline fell from 240 to 105 ms. After that the bot skipped one of 40 ticks. Each start of the program begins again at the setting.
