@@ -38,8 +38,9 @@ use crate::recording::{GameLog, GameRecord, Recorder, Round};
 use crate::save;
 use crate::seat::{Labels, Seat};
 use crate::sparse::{Place, Sheet};
+use shuai_search::tick_with_moves;
 use shuai_search::{Cores, Team, World};
-use shuai_search::{mean_output, purchase, sigmoid, tick_with_moves};
+use shuai_search::{mean_output, sigmoid};
 
 const TABLES: usize = BOARDS / 2;
 const HALF_TABLES: usize = HALF / 2;
@@ -148,9 +149,6 @@ struct Settings {
     /// The share of full games that restart from a position of `SHUAI_POSITIONS`.
     #[serde(default)]
     positions: f32,
-    /// The chance per tick that a player who can afford a city sets out to buy it.
-    #[serde(default)]
-    explore: f32,
     /// Optional final entropy bonus for smooth cosine decay across training progress.
     #[serde(default)]
     entropy_end: Option<f32>,
@@ -200,7 +198,6 @@ impl Default for Settings {
             late_start: 0.0,
             cheap_cities: 0.0,
             positions: 0.0,
-            explore: 0.0,
             entropy_end: None,
             last_round: usize::MAX,
         }
@@ -272,9 +269,6 @@ impl Settings {
         }
         if !(0.0..=1.0).contains(&self.positions) {
             return Err("positions must be in [0, 1]".into());
-        }
-        if !(0.0..=1.0).contains(&self.explore) {
-            return Err("explore must be in [0, 1]".into());
         }
         if self.positions > 0.0 && self.small_maps > 0.0 {
             return Err("positions replace full games, so they need small_maps=0".into());
@@ -644,8 +638,6 @@ struct Table {
     origin: TableOrigin,
     now: Start,
     moves: [Vec<Option<Attack>>; 2],
-    /// The tiles that each player still has to walk to the city it is buying, last tile first.
-    routes: [Vec<usize>; 2],
     rng: Rng,
     potential: f32,
     /// Land of both seats at the turns of [`GROWTH`], and how many seats that sums.
@@ -666,7 +658,6 @@ impl Table {
             potential: now.potential(),
             growth: Default::default(),
             moves: [Vec::new(), Vec::new()],
-            routes: [Vec::new(), Vec::new()],
             now,
             rng,
         }
@@ -683,7 +674,6 @@ impl Table {
         self.now = now;
         self.moves[0].clear();
         self.moves[1].clear();
-        self.routes = [Vec::new(), Vec::new()];
         self.potential = self.now.potential();
         self.growth = Default::default();
         self.meets_rival = self.has_rival && self.rng.f32() < settings.league;
@@ -766,14 +756,6 @@ pub enum Source {
     Rival,
 }
 
-/// A move of a purchase that the policy did not choose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Explored {
-    Approach,
-    /// The attack on the city itself.
-    Capture,
-}
-
 /// One decision, with what the critic thought of it.
 pub struct Decision {
     pub actions: Vec<u16>,
@@ -802,7 +784,6 @@ pub struct Decision {
     /// True when the game hit its turn limit without a winner on this tick.
     pub is_truncated: bool,
     pub source: Source,
-    explored: Option<Explored>,
     /// The code of [`Coverage`] for the true position.
     situation: usize,
     advantage: f32,
@@ -1026,8 +1007,6 @@ fn default_legacy_obs() -> String {
 struct SavedTable {
     origin: TableOrigin,
     moves: [Vec<Option<Attack>>; 2],
-    #[serde(default)]
-    routes: [Vec<usize>; 2],
     rng: u64,
     potential: f32,
     growth: [[f32; 2]; GROWTH.len()],
@@ -1070,7 +1049,6 @@ impl PpoCheckpoint {
                 .map(|table| SavedTable {
                     origin: table.origin,
                     moves: table.moves.clone(),
-                    routes: table.routes.clone(),
                     rng: table.rng.get_seed(),
                     potential: table.potential,
                     growth: table.growth,
@@ -1168,7 +1146,6 @@ impl PpoCheckpoint {
                     origin: saved.origin,
                     now,
                     moves: saved.moves,
-                    routes: saved.routes,
                     rng: Rng::with_seed(saved.rng),
                     potential: saved.potential,
                     growth: saved.growth,
@@ -1685,12 +1662,6 @@ pub fn train(
         stream.device().end_round();
         let learned = clock.elapsed().as_secs_f32() - played;
         let value_explained = explained(&decisions, settings);
-        let captures: Vec<&Decision> = (decisions.iter())
-            .filter(|one| one.explored == Some(Explored::Capture))
-            .collect();
-        let capture_mean = |value: &dyn Fn(&Decision) -> f32| {
-            captures.iter().map(|one| value(one)).sum::<f32>() / captures.len().max(1) as f32
-        };
         let line = json!({
             "run_id": recorder.as_ref().map(|w| &w.run_id),
             "attempt_id": recorder.as_ref().map(|w| w.attempt_id),
@@ -1713,13 +1684,6 @@ pub fn train(
             "still_economy_mse": total.still_error.map(critic_mean),
             "dream": dreamt.iter().map(|one| one.show()).collect::<Vec<_>>(),
             "hidden_nll": total.hidden_nll / total.hidden.max(1) as f32,
-            "explored": {
-                "moves": decisions.iter().filter(|one| one.explored.is_some()).count(),
-                "captures": captures.len(),
-                "chance": capture_mean(&|one| one.old_log_prob.exp()),
-                "advantage": capture_mean(&|one| one.advantage),
-                "good": capture_mean(&|one| f32::from(u8::from(one.advantage > 0.0))),
-            },
             "stage": settings.gated_curriculum.then_some(state.gate.stage),
             "advantage_deviation": deviation,
             "value_explained": value_explained,
@@ -2078,31 +2042,20 @@ fn play_table(
         let outputs = &outputs[player * BOARD_OUTPUTS..][..BOARD_OUTPUTS];
         let actions = seat.actions();
         let (chances, log_probs) = action_distribution(outputs, &actions, settings.sharpness);
-        let source = if table.meets_rival && player == 1 {
-            Source::Rival
-        } else {
-            Source::Policy
-        };
         let mut rest = table.rng.f32();
-        let sampled = chances
+        let choice = chances
             .iter()
             .position(|&chance| {
                 rest -= chance;
                 rest < 0.0
             })
             .unwrap_or(actions.len() - 1);
-        let explored = (settings.explore > 0.0 && source == Source::Policy)
-            .then(|| {
-                let route = &mut table.routes[player];
-                if route.is_empty() && table.rng.f32() < settings.explore {
-                    *route = purchase(seat).unwrap_or_default();
-                    route.reverse();
-                }
-                next_step(route, seat, &actions)
-            })
-            .flatten();
-        let choice = explored.unwrap_or(sampled);
         chosen[player] = seat.observer.frame().attack(actions[choice].into());
+        let source = if table.meets_rival && player == 1 {
+            Source::Rival
+        } else {
+            Source::Policy
+        };
         if let Some(log) = &mut now.log {
             log.choose(now.game.turn(), player, chosen[player], actions.len());
         }
@@ -2133,13 +2086,6 @@ fn play_table(
             is_terminated: false,
             is_truncated: false,
             source,
-            explored: explored.map(|_| {
-                if table.routes[player].is_empty() {
-                    Explored::Capture
-                } else {
-                    Explored::Approach
-                }
-            }),
             situation: Coverage::code(now.position.is_some(), holdings.state(player)),
             advantage: 0.0,
             value_target: 0.0,
@@ -2222,23 +2168,6 @@ fn play_table(
     (decisions, finish)
 }
 
-/// Takes the next step of a purchase and returns its place in `actions`. Gives the purchase up if
-/// the stack can no longer move there.
-fn next_step(route: &mut Vec<usize>, seat: &Seat, actions: &[u16]) -> Option<usize> {
-    let start = route.pop()?;
-    let attack = Attack {
-        start,
-        end: *route.last()?,
-        half: false,
-    };
-    let code = seat.observer.frame().action(attack);
-    let place = code.and_then(|code| actions.iter().position(|&one| usize::from(one) == code));
-    if place.is_none() || route.len() == 1 {
-        route.clear();
-    }
-    place
-}
-
 /// Returns the land and army of both players.
 fn count_resources(game: &Game) -> ([u32; 2], [i64; 2]) {
     let (mut lands, mut armies) = ([0; 2], [0; 2]);
@@ -2270,19 +2199,11 @@ fn judge(
     let mut next: Vec<[f32; 2]> = last.iter().map(|one| one.0).collect();
     foresee_economy(rounds, last);
     let mut advantages = vec![[0.0_f32; 2]; last.len()];
-    let mut is_explored = vec![false; last.len()];
     for decisions in rounds.iter_mut().rev() {
-        for (((decision, next), advantages), is_explored) in (decisions.iter_mut().zip(&mut next))
-            .zip(&mut advantages)
-            .zip(&mut is_explored)
+        for ((decision, next), advantages) in
+            decisions.iter_mut().zip(&mut next).zip(&mut advantages)
         {
             let now = [decision.value, decision.win];
-            // The policy did not choose the purchase, so its earlier moves answer only for the
-            // position before it.
-            if *is_explored && decision.explored.is_none() {
-                *advantages = [0.0; 2];
-            }
-            *is_explored = decision.explored.is_some();
             if decision.is_truncated && !settings.truncate_as_terminal {
                 // Masked truncation boundary (Average Joe convention): do not bootstrap from
                 // the restarted game's state and do not treat timeout as a 0-value terminal.
@@ -2341,13 +2262,8 @@ fn foresee_economy(rounds: &mut [Vec<Decision>], last: &[([f32; 2], [f32; RESOUR
 }
 
 /// Returns whether a decision is eligible for on-policy PPO updates and advantage stats.
-///
-/// An explored move teaches the policy only if it did well. The policy almost never plays the
-/// others, so pushing them down would only disturb the weights that it shares.
 fn is_active_policy(decision: &Decision, settings: Settings) -> bool {
-    decision.source == Source::Policy
-        && (decision.explored.is_none() || decision.advantage > 0.0)
-        && (!decision.is_truncated || settings.truncate_as_terminal)
+    decision.source == Source::Policy && (!decision.is_truncated || settings.truncate_as_terminal)
 }
 
 /// Returns the decisions to learn from, apart for each chip that keeps their observations.
@@ -2554,7 +2470,9 @@ impl Grader {
         } = self;
         let lesson = &mut scratch.lesson;
         lesson.reset(outputs);
-        if !is_active_policy(decision, settings) {
+        if decision.source == Source::Rival
+            || (decision.is_truncated && !settings.truncate_as_terminal)
+        {
             lesson.finish(0.0, slopes);
             return Score {
                 boards: 1.0,
@@ -2676,7 +2594,6 @@ mod tests {
             is_terminated: is_last,
             is_truncated: false,
             source: Source::Policy,
-            explored: None,
             situation: 0,
             advantage: 0.0,
             value_target: 0.0,
@@ -2887,52 +2804,6 @@ mod tests {
     }
 
     #[test]
-    fn an_explored_purchase_answers_for_itself_only() {
-        let settings = Settings {
-            gamma: 1.0,
-            lambda: 0.5,
-            ..Settings::default()
-        };
-        let mut rounds = [
-            vec![decision(0.2, 0.0, false)],
-            vec![decision(0.4, 0.0, false)],
-            vec![decision(0.4, 1.0, true)],
-        ];
-        rounds[1][0].explored = Some(Explored::Approach);
-        rounds[2][0].explored = Some(Explored::Capture);
-        let last = [([0.0; 2], [0.0; RESOURCES], Economy::default())];
-        judge(&mut rounds, &last, settings);
-        let close = |a: f32, b: f32| assert!((a - b).abs() < 1e-6, "{a} {b}");
-        close(rounds[2][0].advantage, 0.6);
-        close(rounds[1][0].advantage, 0.5 * 0.6);
-        close(rounds[0][0].advantage, 0.2);
-    }
-
-    #[test]
-    fn a_purchase_follows_its_route_and_stops_when_blocked() {
-        let mut setup = random_map(&[1, 2], 5);
-        let size = setup.grid.size();
-        setup.mountains.clear();
-        setup.neutrals.clear();
-        setup.cities.clear();
-        setup.generals = vec![0, size - 1];
-        let mut game = Game::new(&setup).unwrap();
-        while game.army(0) < 9 {
-            game.tick();
-        }
-        let seat = Seat::new(&game, 0, &mut Rng::with_seed(1));
-        let actions = seat.actions();
-        let mut route = vec![2, 1, 0];
-        let place = next_step(&mut route, &seat, &actions).unwrap();
-        let attack = seat.observer.frame().attack(actions[place].into()).unwrap();
-        assert_eq!((attack.start, attack.end, attack.half), (0, 1, false));
-        assert_eq!(route, [2, 1]);
-        // Nobody of this player stands on tile 1 yet.
-        assert!(next_step(&mut route, &seat, &actions).is_none());
-        assert_eq!(route, [0; 0]);
-    }
-
-    #[test]
     fn shaping_sums_to_the_start_of_the_game_only() {
         for gamma in [1.0, 0.99] {
             let settings = Settings {
@@ -3004,12 +2875,6 @@ mod tests {
         };
         assert_eq!(slope_from(Source::Rival), 0.0);
         assert!(slope_from(Source::Policy) > 0.0);
-        let mut explored = decision(0.0, 0.0, false);
-        explored.explored = Some(Explored::Capture);
-        for (advantage, teaches) in [(0.5, true), (-0.5, false)] {
-            explored.advantage = advantage;
-            assert_eq!(is_active_policy(&explored, Settings::default()), teaches);
-        }
     }
 
     #[test]
@@ -3299,7 +3164,6 @@ mod tests {
         let saved = SavedTable {
             origin: table.origin,
             moves: table.moves.clone(),
-            routes: table.routes.clone(),
             rng: table.rng.get_seed(),
             potential: table.potential,
             growth: table.growth,
