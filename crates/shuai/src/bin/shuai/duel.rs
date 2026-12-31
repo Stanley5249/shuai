@@ -1,6 +1,4 @@
-//! Formal games between separate processes on a private server, with an audit.
-
-mod audit;
+//! Formal games between separate processes on a private server.
 
 use std::fmt;
 use std::fs;
@@ -19,7 +17,7 @@ use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 
 use crate::device::{Compute, ComputeArgs, Device};
-use crate::runs::{self, Finish, Game, Input, Kind, Outcome, Run, Schedule};
+use crate::runs::{self, Finish, Game, Input, Kind, Outcome, Run, Schedule, print_paired_summary};
 use crate::spec::{Policy, Spec};
 
 const MAX_TURNS: u32 = 2000;
@@ -135,9 +133,34 @@ fn hash([first, second]: &[Contender; 2], device: Device) -> Result<Vec<Input>> 
     Ok(files)
 }
 
-/// Checks a finished run again and prints its score.
-pub fn audit(folder: &Path) -> Result<()> {
-    audit::run(folder).map_err(|error| miette!("the audit failed: {error}"))
+/// Prints the score of the first contender. A run with an invalid game has none.
+fn report(games: &[(usize, Outcome)], pairs: usize) -> Result<()> {
+    let mut counts = [0_u32; 3];
+    let (mut wins, mut losses) = (vec![0; pairs], vec![0; pairs]);
+    for &(pair, outcome) in games {
+        match outcome {
+            Outcome::Win => {
+                counts[0] += 1;
+                wins[pair] += 1;
+            }
+            Outcome::Loss => {
+                counts[1] += 1;
+                losses[pair] += 1;
+            }
+            Outcome::Draw => counts[2] += 1,
+            Outcome::Invalid => return Err(miette!("the run has an invalid game, so no score")),
+        }
+    }
+    let [won, lost, drawn] = counts;
+    let total = f64::from(won + lost + drawn);
+    println!("Wins {won}, losses {lost}, draws {drawn}, map pairs {pairs}");
+    println!(
+        "Win rate {:.1}%, non-loss rate {:.1}%",
+        100.0 * f64::from(won) / total,
+        100.0 * f64::from(won + drawn) / total
+    );
+    print_paired_summary(&wins, &losses, total);
+    Ok(())
 }
 
 pub async fn run(args: Args) -> Result<()> {
@@ -209,18 +232,24 @@ pub async fn run(args: Args) -> Result<()> {
                     game.error.as_deref().unwrap_or("")
                 );
                 drop(permit);
+                let result = (number as usize, game.outcome);
                 tokio::task::spawn_blocking(move || run.add_game(&game))
                     .await
-                    .into_diagnostic()?
+                    .into_diagnostic()??;
+                Ok::<_, miette::Report>(result)
             });
         }
     }
+    let mut results = Vec::new();
     while let Some(game) = games.join_next().await {
-        game.into_diagnostic()??;
+        results.push(game.into_diagnostic()??);
     }
     let inputs_changed = hash(&contenders, compute.device)? != files;
     run.finish(&Finish { inputs_changed })?;
-    audit(&run.folder)
+    if inputs_changed {
+        return Err(miette!("a program or its model changed during the run"));
+    }
+    report(&results, args.pairs as usize)
 }
 
 fn record(
@@ -239,7 +268,7 @@ fn record(
         error: None,
     };
     match played {
-        Ok(played) if played.attacks.contains(&0) => {
+        Ok(played) if played.moves.contains(&0) => {
             game.turns = Some(played.turns);
             game.replay = Some(played.replay.clone());
             game.error = Some(format!("a player never moved in {}", played.replay));
@@ -312,7 +341,12 @@ async fn play(
     for child in &mut children {
         child.stop().await;
     }
-    result
+    let outcome = result?;
+    let replay = folder.join(format!("replays/{}.gior", outcome.replay));
+    if !replay.is_file() {
+        return Err(miette!("the server did not save {}", replay.display()));
+    }
+    Ok(outcome)
 }
 
 /// Returns an ID that nobody else can guess.

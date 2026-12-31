@@ -22,8 +22,8 @@ pub struct Outcome {
     pub winner: Option<usize>,
     /// How many turns the game took.
     pub turns: u32,
-    /// How many attacks each seat sent.
-    pub attacks: Vec<u32>,
+    /// How many moves of each seat the game executed.
+    pub moves: Vec<usize>,
 }
 
 /// A client that follows a game, as a player or a spectator.
@@ -51,7 +51,6 @@ pub struct Match {
     game: Game,
     usernames: Vec<String>,
     viewers: Vec<Viewer>,
-    attacks: Vec<u32>,
     max_turns: u32,
     /// What the bots think, for the replay, or `None` if they should keep it to themselves.
     thoughts: Option<String>,
@@ -81,7 +80,6 @@ impl Match {
             id: format!("{:08x}", fastrand::u32(..)),
             game: Game::new(&setup).expect("a room only starts valid games"),
             setup,
-            attacks: vec![0; usernames.len()],
             usernames,
             viewers,
             max_turns,
@@ -154,7 +152,6 @@ impl Match {
                 if let (Some(start), Some(end), Some(half), Some(index)) =
                     (event.read(0), event.read(1), event.read(2), event.read(3))
                 {
-                    self.attacks[player] += 1;
                     (self.game).push_attack(player, Attack { start, end, half }, index);
                 }
             }
@@ -216,7 +213,15 @@ impl Match {
             winner: (self.game.winning_team())
                 .and_then(|winner| self.setup.teams.iter().position(|team| *team == winner)),
             turns: self.game.turn(),
-            attacks: self.attacks.clone(),
+            moves: (0..self.usernames.len())
+                .map(|seat| {
+                    self.game
+                        .moves()
+                        .iter()
+                        .filter(|it| it.player == seat)
+                        .count()
+                })
+                .collect(),
         }
     }
 

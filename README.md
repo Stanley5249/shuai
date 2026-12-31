@@ -27,7 +27,7 @@ This starts a server on your computer and opens the page in your browser, where 
 | `cargo shuai play 1v1 [bot]` | Let a bot queue for the 1v1 of generals.io |
 | `cargo shuai serve` | Run the server without opening the page |
 | `cargo shuai arena <bot> <bot>...` | Compare a bot with others at full speed, without a server |
-| `cargo shuai duel <bot> <bot> --seed <seed>` | Play [formal games](docs/evaluation.md#test-a-frozen-candidate) between processes and audit them |
+| `cargo shuai duel <bot> <bot> --seed <seed>` | Play [formal games](docs/evaluation.md#test-a-frozen-candidate) between processes |
 | `cargo shuai config` | Show the default account, bot and room, or change one |
 | `cargo shuai account` | Manage the generals.io accounts of the bots |
 

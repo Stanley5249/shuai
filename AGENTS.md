@@ -15,7 +15,7 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 - Use only a player's observations and memory for decisions. Keep hidden state in the simulator and training labels.
 - [Train](docs/evaluation.md#train) with `shuai-train start` and `resume` through tt-pilot. A development run may continue from a named model. A formal candidate starts from random weights.
 - Select changes on paired [development maps](docs/evaluation.md#select-on-development-games) with `cargo shuai arena`. Change either the weights or the search, not both. Stop an experiment if its gains depend on identifying an opponent or tuning against evaluation games.
-- Freeze the candidate and ladder pool before a [formal duel](docs/evaluation.md#test-a-frozen-candidate). Report audited wins, losses and draws per opponent, apart from invalid runs and smoke tests. Never substitute a different model for an unavailable opponent.
+- Freeze the candidate and ladder pool before a [formal duel](docs/evaluation.md#test-a-frozen-candidate). Report wins, losses and draws per opponent, apart from invalid runs and smoke tests. Never substitute a different model for an unavailable opponent.
 
 ## Running
 

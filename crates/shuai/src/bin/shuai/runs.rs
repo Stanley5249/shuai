@@ -246,22 +246,6 @@ pub fn replays() -> Result<PathBuf> {
     shuai_store::layout::replays()
 }
 
-/// Reads the schedule and every result of a finished duel.
-pub fn read(folder: &Path) -> Result<(Info, Vec<Game>, Finish)> {
-    let path = folder.canonicalize().into_diagnostic()?;
-    let (info, rows, finish) = research::read(&shuai_store::directory()?, &path.to_string_lossy())?;
-    let info = info.ok_or_else(|| miette!("unknown run {}", folder.display()))?;
-    let finish = finish.ok_or_else(|| miette!("the run did not finish"))?;
-    Ok((
-        serde_json::from_str(&info).into_diagnostic()?,
-        rows.iter()
-            .map(|s| serde_json::from_str(s))
-            .collect::<Result<_, _>>()
-            .into_diagnostic()?,
-        serde_json::from_str(&finish).into_diagnostic()?,
-    ))
-}
-
 /// Paired bootstrap 95% confidence interval on total wins across paired maps (`pair_wins[i]` in `0..=2`).
 #[must_use]
 pub fn paired_bootstrap_ci(pair_wins: &[u32]) -> (u32, u32) {

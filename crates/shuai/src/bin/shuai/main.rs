@@ -14,7 +14,7 @@ mod seats;
 mod spec;
 mod storage;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use clap::{Parser, Subcommand};
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
@@ -61,10 +61,8 @@ enum Command {
     },
     /// Compare a bot with others on paired maps at full speed, without a server.
     Arena(arena::Args),
-    /// Play formal games between separate processes, and audit them.
+    /// Play formal games between separate processes.
     Duel(duel::Args),
-    /// Audit a formal run again.
-    Audit { folder: PathBuf },
     /// Manage the generals.io accounts of the bots.
     #[command(subcommand)]
     Account(account::Command),
@@ -99,7 +97,6 @@ fn main() -> Result<()> {
         Command::Model(cmd) => storage::model(cmd),
         Command::Storage(cmd) => storage::storage(cmd),
         Command::Arena(args) => arena::run(&args),
-        Command::Audit { folder } => duel::audit(&folder),
         Command::Directory => {
             println!("{}", shuai_store::directory()?.display());
             Ok(())
@@ -129,11 +126,7 @@ async fn online(command: Command) -> Result<()> {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
             play::run(args, &shutdown).await?;
         }
-        Command::Storage(_)
-        | Command::Model(_)
-        | Command::Arena(_)
-        | Command::Audit { .. }
-        | Command::Directory => {
+        Command::Storage(_) | Command::Model(_) | Command::Arena(_) | Command::Directory => {
             unreachable!("they wait for nothing")
         }
     }
