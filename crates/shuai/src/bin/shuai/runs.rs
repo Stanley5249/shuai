@@ -127,7 +127,7 @@ impl Run {
         files: Vec<Input>,
         schedule: Schedule,
     ) -> Result<Self> {
-        let now = jiff::Zoned::now();
+        let now = jiff::ZonedDateTime::now();
         let git = |args: &[&str]| {
             let mut git = Command::new("git");
             let output = git.current_dir(env!("CARGO_MANIFEST_DIR")).args(args);
@@ -235,7 +235,7 @@ pub fn hash(paths: impl IntoIterator<Item = PathBuf>) -> Result<Vec<Input>> {
             let file = fs::read(&path)
                 .into_diagnostic()
                 .wrap_err_with(|| format!("cannot read {}", path.display()))?;
-            let sha256 = format!("{:x}", Sha256::digest(file));
+            let sha256 = hex::encode(Sha256::digest(file));
             Ok(Input { path, sha256 })
         })
         .collect()

@@ -6,12 +6,14 @@ Shuai is an independent project, unaffiliated with generals.io.
 
 ## Play
 
-Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/man/en/packages.html). Then play against the weights of a network.
+Install [Bun](https://bun.sh/docs/installation), [just](https://just.systems/man/en/packages.html) and [Pixi](https://pixi.sh). Download [N53000.safetensors](https://github.com/Stanley5249/shuai/releases/download/v0.2.0/N53000.safetensors) and [SHA256SUMS](https://github.com/Stanley5249/shuai/releases/download/v0.2.0/SHA256SUMS) into the `networks/` folder at the repository root. Create the folder if needed.
 
 ```sh
+(cd networks && sha256sum -c SHA256SUMS)
+pixi install
 cd web && bun install && cd ..
 just build-web
-cargo shuai play custom path/to/model.safetensors
+cargo shuai play custom ./networks/N53000.safetensors
 ```
 
 This starts a server on your computer and opens the page in your browser, where the bot sits opposite you. Press Start there. Under the button you can choose another bot, or let two bots play and watch them. The page looks and plays like generals.io, and "Bot Thoughts" draws where the bot expects your general and which moves it prefers.
@@ -29,13 +31,13 @@ This starts a server on your computer and opens the page in your browser, where 
 | `cargo shuai config` | Show the default account, bot and room, or change one |
 | `cargo shuai account` | Manage the generals.io accounts of the bots |
 
-Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Run `cargo shuai model import L20000.safetensors`, then `cargo shuai model pin L20000 <digest>` using the digest in the printed filename. See [model storage](docs/models.md). After `cargo shuai config bot L20000`, `just prod` builds the page and plays against it.
+Every command takes the same `<bot>`, a network with an optional policy before it. `cargo shuai directory` prints the folder where Shuai keeps its data. Run `cargo shuai model import networks/N53000.safetensors`, then `cargo shuai model pin N53000 <digest>` using the digest in the printed filename. See [model storage](docs/models.md). After `cargo shuai config bot N53000`, `just prod` builds the page and plays against it.
 
 | Bot              | How it plays                                                  |
 | ---------------- | ------------------------------------------------------------- |
-| `L20000`         | The most likely move of the network. The same as `raw:L20000` |
-| `planned:L20000` | The network with a planned opening and tactical checks        |
-| `rollout:L20000` | Plays likely moves forward before it decides. The strongest   |
+| `N53000`         | The most likely move of the network. The same as `raw:N53000` |
+| `planned:N53000` | The network with a planned opening and tactical checks        |
+| `rollout:N53000` | Plays likely moves forward before it decides. The strongest   |
 
 The page also lists running games and saved replays, and opens `.gior` files and replay IDs from generals.io. Replays of games that a bot played from this computer also show its thoughts, move by move.
 
@@ -54,13 +56,13 @@ The page also lists running games and saved replays, and opens `.gior` files and
 
 ```sh
 pixi install
-cargo shuai play custom rollout:L20000 --device openvino
+cargo shuai play custom rollout:N53000 --device openvino
 ```
 
 Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone looks at the board from eight sides, plays 64 short games per move and starts no new batch after 150 ms.
 
 ```sh
-cargo shuai play custom "rollout[games=32]:L20000" --device openvino --cpu-threads 4
+cargo shuai play custom "rollout[games=32]:N53000" --device openvino --cpu-threads 4
 ```
 
 ## Play at generals.io
@@ -71,7 +73,7 @@ The bot needs its own account. A username is permanent.
 cargo shuai account add "My Bot"
 cargo shuai account register "My Bot"
 cargo shuai config account "My Bot"
-cargo shuai play custom rollout:L20000 --server generals.io --room my-room --device openvino
+cargo shuai play custom rollout:N53000 --server generals.io --room my-room --device openvino
 ```
 
 Open the room URL that it prints with your player account and press Force Start. Without `--room`, the bot picks a random room and stays in it. `cargo shuai play 1v1` queues for the public 1v1 instead. The [official FAQ](https://dev.generals.io/faq) allows bots only on the bot server, so get permission first. `--games <n>` stops after that many. After a game, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.

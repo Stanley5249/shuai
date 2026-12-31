@@ -109,7 +109,7 @@ pub fn sample(bytes: &[u8], seed: u32, pairs: usize) -> Result<Sample, Box<dyn E
     });
     pool.truncate(pairs);
     Ok(Sample {
-        sha256: format!("{:x}", Sha256::digest(bytes)),
+        sha256: hex::encode(Sha256::digest(bytes)),
         maps: pool,
     })
 }

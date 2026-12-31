@@ -74,7 +74,7 @@ impl Player {
             let file = std::fs::read(&path)
                 .into_diagnostic()
                 .wrap_err_with(|| format!("cannot read the model in {}", path.display()))?;
-            let hash = format!("{:x}", Sha256::digest(&file));
+            let hash = hex::encode(Sha256::digest(&file));
             println!("{spec} (sha256 {}, on {})", &hash[..12], device.name());
             if spec.policy == Policy::Rollout {
                 println!("It rolls out with {}", spec.rollout(has_clock)?);

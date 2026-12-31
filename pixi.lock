@@ -169,9 +169,9 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/zstd-1.5.7-hb78ec9c_7.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-      - conda: https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/tt-metal-0.83.0%2Bconda.5-0.conda
+      - conda: https://github.com/Stanley5249/tt-metal/releases/download/v0.85.0-conda.1/tt-metal-0.85.0%2Bconda.1-0.conda
       - pypi: ./
-      - pypi: direct+https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/ttnn-0.83.0%2Bconda.5-cp312-cp312-linux_x86_64.whl
+      - pypi: direct+https://github.com/Stanley5249/tt-metal/releases/download/v0.85.0-conda.1/ttnn-0.85.0%2Bconda.1-cp312-cp312-linux_x86_64.whl
       - pypi: https://download-r2.pytorch.org/whl/cpu/torch-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/04/ab/fceba584a2f90d2a598200c932c94f1c2ce6f01290a0b0a4971097e46004/pyyaml-6.0.5-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl
@@ -229,15 +229,15 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/rust-std-x86_64-unknown-linux-gnu-1.100.1-h480d76f_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.34-h087de78_3.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-      - conda_source: verus[794fb702] @ tools/verus/recipe.yaml
+      - conda_source: verus[72e38f9e] @ tools/verus/recipe.yaml
       osx-arm64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/rust-std-aarch64-apple-darwin-1.100.1-h4899003_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/rust-1.100.1-hdba5ebf_1.conda
-      - conda_source: verus[9a825f65] @ tools/verus/recipe.yaml
+      - conda_source: verus[c9f45e69] @ tools/verus/recipe.yaml
       win-64:
       - conda: https://conda.anaconda.org/conda-forge/noarch/rust-std-x86_64-pc-windows-msvc-1.100.1-h5a2a77e_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/rust-1.100.1-h72017ee_0.conda
-      - conda_source: verus[678de8a2] @ tools/verus/recipe.yaml
+      - conda_source: verus[c80f0228] @ tools/verus/recipe.yaml
 packages:
 - conda: https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda
   build_number: 20
@@ -2411,12 +2411,12 @@ packages:
     - vcomp14 >=14.52.37029
   size: 167036
   timestamp: 1796652449493
-- conda: https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/tt-metal-0.83.0%2Bconda.5-0.conda
+- conda: https://github.com/Stanley5249/tt-metal/releases/download/v0.85.0-conda.1/tt-metal-0.85.0%2Bconda.1-0.conda
   name: tt-metal
-  version: 0.83.0+conda.5
+  version: 0.85.0+conda.1
   build: '0'
   subdir: noarch
-  sha256: 30c80e98b5e24a036640e1897dca7c6082b1c31d6d77d0b96920d63f070852d7
+  sha256: 15b9db3588747b9e17032fdeb153c76deb3c5855322dfc76ff8d8177b92247ea
   depends:
   - __glibc >=2.34
   - libgcc >=13
@@ -2425,22 +2425,23 @@ packages:
   - libnuma
   - mpc
   - zstd
-  file_name: tt-metal-0.83.0+conda.5-0.conda
+  channel: null
+  file_name: tt-metal-0.85.0+conda.1-0.conda
   license: Apache-2.0
-  timestamp: 1797797777844
-- conda_source: verus[678de8a2] @ tools/verus/recipe.yaml
-  variants:
-    target_platform: win-64
-  depends:
-  - rust ==1.100.1
-  license: MIT
-- conda_source: verus[794fb702] @ tools/verus/recipe.yaml
+  timestamp: 1798385929634
+- conda_source: verus[72e38f9e] @ tools/verus/recipe.yaml
   variants:
     target_platform: linux-64
   depends:
   - rust ==1.100.1
   license: MIT
-- conda_source: verus[9a825f65] @ tools/verus/recipe.yaml
+- conda_source: verus[c80f0228] @ tools/verus/recipe.yaml
+  variants:
+    target_platform: win-64
+  depends:
+  - rust ==1.100.1
+  license: MIT
+- conda_source: verus[c9f45e69] @ tools/verus/recipe.yaml
   variants:
     target_platform: osx-arm64
   depends:
@@ -2454,9 +2455,9 @@ packages:
   - torch>=2.11.0,<2.12
   - ttnn
   requires_python: '>=3.12,<3.13'
-- pypi: direct+https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/ttnn-0.83.0%2Bconda.5-cp312-cp312-linux_x86_64.whl
+- pypi: direct+https://github.com/Stanley5249/tt-metal/releases/download/v0.85.0-conda.1/ttnn-0.85.0%2Bconda.1-cp312-cp312-linux_x86_64.whl
   name: ttnn
-  version: 0.83.0+conda.5
+  version: 0.85.0+conda.1
   requires_dist:
   - numpy>=1.24.4,<2
   - loguru>=0.6.0

@@ -46,19 +46,19 @@ fn fingerprints(options: &BTreeMap<String, String>) -> std::io::Result<BTreeMap<
             vec![path.to_owned()]
         };
         paths.sort();
-        let mut hash = Sha256::new();
+        let mut hash = digest_io::IoWrapper(Sha256::new());
         for file in paths {
             if !file.is_file() {
                 continue;
             }
             let name = file.as_os_str().as_encoded_bytes();
-            hash.update(name.len().to_le_bytes());
-            hash.update(name);
+            hash.0.update(name.len().to_le_bytes());
+            hash.0.update(name);
             let mut input = fs::File::open(&file)?;
-            hash.update(input.metadata()?.len().to_le_bytes());
+            hash.0.update(input.metadata()?.len().to_le_bytes());
             std::io::copy(&mut input, &mut hash)?;
         }
-        files.insert(key.to_string(), format!("{:x}", hash.finalize()));
+        files.insert(key.to_string(), hex::encode(hash.0.finalize()));
     }
     Ok(files)
 }

@@ -282,7 +282,7 @@ fn initial(path: Option<&str>, rng: &mut Rng) -> Result<(Network, Value), Box<dy
         )?;
         (
             Network::decode(&data)?,
-            Some(format!("{:x}", Sha256::digest(&data))),
+            Some(hex::encode(Sha256::digest(&data))),
         )
     } else {
         (Network::random(configured_shape()?, rng), None)
@@ -290,9 +290,9 @@ fn initial(path: Option<&str>, rng: &mut Rng) -> Result<(Network, Value), Box<dy
     let args: Vec<_> = std::env::args().skip(1).collect();
     let resume = std::env::var_os("SHUAI_RESUME")
         .map(|path| -> std::io::Result<String> {
-            let mut hash = Sha256::new();
+            let mut hash = digest_io::IoWrapper(Sha256::new());
             std::io::copy(&mut fs::File::open(path)?, &mut hash)?;
-            Ok(format!("{:x}", hash.finalize()))
+            Ok(hex::encode(hash.0.finalize()))
         })
         .transpose()?;
     let session = getrandom::u64().map_err(std::io::Error::other)?;
@@ -303,7 +303,7 @@ fn initial(path: Option<&str>, rng: &mut Rng) -> Result<(Network, Value), Box<dy
         "initial_sha256": parent,
         "resume_sha256": resume,
         "export_session": format!("{session:016x}"),
-        "trainer_sha256": format!("{:x}", Sha256::digest(fs::read(std::env::current_exe()?)?)),
+        "trainer_sha256": hex::encode(Sha256::digest(fs::read(std::env::current_exe()?)?)),
         "record": std::env::var("SHUAI_RECORD").ok(),
         "ppo": std::env::var("SHUAI_PPO").ok(),
     });

@@ -73,12 +73,12 @@ platforms = ["linux-64-glibc"]
 
 [tool.pixi.feature.tt.dependencies]
 python = "3.12.*"
-tt-metal = { url = "https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/tt-metal-0.83.0%2Bconda.5-0.conda", sha256 = "30c80e98b5e24a036640e1897dca7c6082b1c31d6d77d0b96920d63f070852d7" }
+tt-metal = { url = "https://github.com/Stanley5249/tt-metal/releases/download/v0.85.0-conda.1/tt-metal-0.85.0%2Bconda.1-0.conda", sha256 = "15b9db3588747b9e17032fdeb153c76deb3c5855322dfc76ff8d8177b92247ea" }
 
 [tool.pixi.feature.tt.pypi-dependencies]
 tt-shuai = { path = ".", editable = true }
 torch = { version = ">=2.11.0,<2.12", index = "https://download.pytorch.org/whl/cpu" }
-ttnn = { url = "https://github.com/Stanley5249/tt-metal/releases/download/v0.83.0-conda.5/ttnn-0.83.0%2Bconda.5-cp312-cp312-linux_x86_64.whl" }
+ttnn = { url = "https://github.com/Stanley5249/tt-metal/releases/download/v0.85.0-conda.1/ttnn-0.85.0%2Bconda.1-cp312-cp312-linux_x86_64.whl" }
 
 [tool.pixi.feature.tt.activation.env]
 LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"

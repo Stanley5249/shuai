@@ -168,6 +168,7 @@ class Stream:
             self._open_dream(dream)
         self.rival: ShuaiModel | None = None
         self.rival_index: list[ttnn.Tensor] = []
+        self.host_rival_index: list[tuple[Numbers, ttnn.Tensor]] = []
         self.host_rival: list[ttnn.Tensor] = []
         if rival is not None:
             self.rival, memory = rival

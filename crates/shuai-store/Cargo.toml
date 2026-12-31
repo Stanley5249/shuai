@@ -12,6 +12,7 @@ categories = ["games"]
 [dependencies]
 directories.workspace = true
 getrandom.workspace = true
+hex.workspace = true
 miette.workspace = true
 parquet.workspace = true
 parquet_derive.workspace = true
