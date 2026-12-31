@@ -69,6 +69,22 @@ pub struct Duel {
     pub result: oneshot::Sender<Result<Outcome, String>>,
 }
 
+impl Duel {
+    /// Tells whether an event may reach the room. Nobody may watch, because a player who opens
+    /// a second connection would see the whole map.
+    fn admits(&self, event: &socket::Event) -> bool {
+        let text = |index| event.read::<String>(index);
+        match event.name.as_str() {
+            "watch_private" | "visit_private" => false,
+            "join_private" => {
+                text(0).is_some_and(|room| room == self.room)
+                    && text(1).is_some_and(|user| self.players.contains(&user))
+            }
+            _ => true,
+        }
+    }
+}
+
 /// A server that listens on this computer only.
 #[derive(Debug)]
 pub struct Server {

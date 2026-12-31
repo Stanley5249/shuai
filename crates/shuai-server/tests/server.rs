@@ -261,6 +261,18 @@ async fn duel(is_reversed: bool, leaves: bool) -> (Value, Result<Outcome, String
     assert_eq!(start["wants_thoughts"], false);
     left.emit(json!(["bot_thoughts", { "win": 0.5 }])).await;
     let update = left.next("game_update").await;
+    // Not even a player may open a second connection to watch.
+    for event in ["watch_private", "visit_private", "join_private"] {
+        (stranger.emit(json!([event, "private", "id of left"]))).await;
+    }
+    stranger.emit(json!(["set_username", "id", "name"])).await;
+    loop {
+        let packet = stranger.receive().await;
+        assert!(!packet.contains("game_"), "{packet}");
+        if packet.contains("error_set_username") {
+            break;
+        }
+    }
     if leaves {
         left.socket.close(None).await.unwrap();
     } else {

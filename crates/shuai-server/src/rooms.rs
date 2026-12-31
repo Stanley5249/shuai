@@ -6,9 +6,9 @@ use serde_json::json;
 use shuai_sim::prelude::random_map;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::game::Match;
+use crate::game::{Match, Outcome};
 use crate::socket::{Client, ClientId, Event, Message};
-use crate::{Config, Duel, Timing};
+use crate::{Config, Timing};
 
 const MAX_PLAYERS: usize = 16;
 
@@ -46,6 +46,11 @@ pub async fn run(
     messages: UnboundedSender<Message>,
     mut inbox: UnboundedReceiver<Message>,
 ) {
+    // The names of a duel say nothing about who plays.
+    let usernames = (config.duel.iter())
+        .flat_map(|duel| duel.players.iter().zip(1..))
+        .map(|(user, seat)| (user.clone(), format!("Player {seat}")))
+        .collect();
     let mut rooms = Rooms {
         config,
         messages,
@@ -54,7 +59,7 @@ pub async fn run(
         lobbies: HashMap::new(),
         matches: HashMap::new(),
         next_match: 0,
-        usernames: HashMap::new(),
+        usernames,
     };
     while let Some(message) = inbox.recv().await {
         rooms.handle(message);
@@ -82,7 +87,8 @@ impl Rooms {
     }
 
     fn answer(&mut self, id: ClientId, event: &Event) {
-        if !self.clients.contains_key(&id) {
+        let is_admitted = (self.config.duel.as_ref()).is_none_or(|duel| duel.admits(event));
+        if !self.clients.contains_key(&id) || !is_admitted {
             return;
         }
         let text = |index| event.read::<String>(index);
@@ -90,10 +96,7 @@ impl Rooms {
             "get_username" => {
                 if let (Some(user), Some(ack)) = (text(0), &event.ack) {
                     // Like the official server, this knows no name for a new account.
-                    let username = match &self.config.duel {
-                        Some(_) => Some(self.username(&user)),
-                        None => self.usernames.get(&user).cloned(),
-                    };
+                    let username = self.usernames.get(&user);
                     if let Some(client) = self.clients.get(&id) {
                         client.acknowledge(ack, &json!(username));
                     }
@@ -101,7 +104,9 @@ impl Rooms {
             }
             "set_username" => {
                 if let (Some(user), Some(username)) = (text(0), text(1)) {
-                    self.usernames.insert(user, username);
+                    if self.config.duel.is_none() {
+                        self.usernames.insert(user, username);
+                    }
                     if let Some(client) = self.clients.get(&id) {
                         client.emit("error_set_username", [""]);
                     }
@@ -136,9 +141,6 @@ impl Rooms {
     }
 
     fn username(&mut self, user: &str) -> String {
-        if let Some(duel) = &self.config.duel {
-            return seat(duel, user).map_or(String::new(), |seat| format!("Player {}", seat + 1));
-        }
         let guest = format!("Guest {}", self.usernames.len() + 1);
         self.usernames
             .entry(user.to_owned())
@@ -153,14 +155,13 @@ impl Rooms {
         if lobby.members.len() == MAX_PLAYERS {
             return;
         }
-        if let Some(duel) = &self.config.duel {
-            let is_taken = lobby.members.iter().any(|(_, name)| *name == username);
-            if room != duel.room || seat(duel, user).is_none() || is_taken {
-                return;
-            }
+        let is_duel = self.config.duel.is_some();
+        if is_duel && lobby.members.iter().any(|(_, name)| *name == username) {
+            return;
         }
         lobby.members.push((id, username));
-        if self.config.duel.is_some() {
+        if is_duel {
+            // The names are in the order of the seats.
             lobby.members.sort_by(|(_, one), (_, other)| one.cmp(other));
         }
         self.places.insert(id, Place::Lobby(room.to_owned()));
@@ -179,7 +180,7 @@ impl Rooms {
     /// Lets a client watch the running game of a room, or else the next one.
     fn watch(&mut self, id: ClientId, room: &str) {
         self.leave(id);
-        if self.config.duel.is_some() || self.watch_running(id, room) {
+        if self.watch_running(id, room) {
             return;
         }
         (self.lobbies.entry(room.to_owned()).or_default().watchers).push(id);
@@ -189,9 +190,6 @@ impl Rooms {
 
     /// Returns `false` if the room has no running game.
     fn watch_running(&mut self, id: ClientId, room: &str) -> bool {
-        if self.config.duel.is_some() {
-            return false;
-        }
         let running = (self.matches.iter_mut())
             .filter(|(_, game)| game.room == room && !game.is_over())
             .max_by_key(|(number, _)| **number);
@@ -289,10 +287,8 @@ impl Rooms {
                 let Some(game) = self.matches.get_mut(&number) else {
                     return;
                 };
-                if game.leave(id, &self.config.replays)
-                    && let Some(duel) = self.config.duel.take()
-                {
-                    let _ = (duel.result).send(Err("a client left before the result".to_owned()));
+                if game.leave(id, &self.config.replays) {
+                    self.report(Err("a client left before the result".to_owned()));
                 }
                 self.settle(number);
             }
@@ -300,13 +296,19 @@ impl Rooms {
         }
     }
 
-    /// Forgets a game that is over, and reports a duel.
+    /// Forgets a game that is over.
     fn settle(&mut self, number: u64) {
         if self.matches.get(&number).is_some_and(Match::is_over)
             && let Some(game) = self.matches.remove(&number)
-            && let Some(duel) = self.config.duel.take()
         {
-            let _ = duel.result.send(Ok(game.outcome()));
+            self.report(Ok(game.outcome()));
+        }
+    }
+
+    /// Tells how a duel ended. Only the first result counts.
+    fn report(&mut self, result: Result<Outcome, String>) {
+        if let Some(duel) = self.config.duel.take() {
+            let _ = duel.result.send(result);
         }
     }
 
@@ -354,10 +356,6 @@ impl Rooms {
             }
         }
     }
-}
-
-fn seat(duel: &Duel, user: &str) -> Option<usize> {
-    duel.players.iter().position(|player| player == user)
 }
 
 /// Sends the turns of one game until its [`Match`] stops the task.
