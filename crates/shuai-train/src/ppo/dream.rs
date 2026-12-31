@@ -10,10 +10,10 @@ use shuai_net::{
     Answer, CELLS, FORESIGHT, Foresight, GLOBALS, Moves, OUTPUTS, PASS, RESOURCES, TOKENS,
 };
 
+use super::decision::{Decision, Source};
 use crate::bf16::Bf16;
 use crate::device::{BOARD_OUTPUTS, BOARDS, CHIPS, DreamPlan, MOVE_WORDS};
 use crate::loss::Lesson;
-use crate::ppo::{Decision, Source};
 use shuai_search::Team;
 use shuai_search::softmax_in_place;
 
@@ -395,7 +395,7 @@ mod tests {
 
     use super::*;
     use crate::device::SPARE_CORES;
-    use crate::ppo::sample_decision;
+    use crate::ppo::decision::sample_decision;
 
     #[test]
     fn dreams_learn_the_slope_of_their_loss() {

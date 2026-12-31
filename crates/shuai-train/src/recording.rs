@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use shuai_sim::prelude::{Attack, Game, Replay, Setup};
 
 use crate::curriculum::Tier;
-use crate::ppo::Coverage;
 use crate::seat::Seat;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -420,16 +419,17 @@ impl Recorder {
         }));
     }
 
-    pub(crate) fn publish_round<T>(
+    pub(crate) fn publish_round<T, C>(
         &mut self,
         round: &Round,
         updates: &[T],
-        coverage: &[Coverage],
+        coverage: &[C],
         finished: Vec<GameRecord>,
         events: Vec<String>,
     ) -> Result<()>
     where
         for<'a> &'a [T]: RecordWriter<T>,
+        for<'a> &'a [C]: RecordWriter<C>,
     {
         let stage = tempfile::tempdir_in(&self.root)?;
         write(&stage.path().join("updates.parquet"), updates)?;
@@ -437,7 +437,8 @@ impl Recorder {
             shuai_store::metrics::publish(&stage.path().join("metrics.parquet"), events)
                 .map_err(|e| e.to_string())?;
         }
-        self.write_round(stage.path(), round, updates.len(), coverage, finished)?;
+        write(&stage.path().join("coverage.parquet"), coverage)?;
+        self.write_round(stage.path(), round, updates.len(), finished)?;
         let dir = self.root.join("rounds").join(format!("{:06}", round.id));
         fs::rename(stage.path(), &dir)?;
         if let Err(error) = self.share_round(&dir) {
@@ -452,10 +453,8 @@ impl Recorder {
         dir: &Path,
         round: &Round,
         updates: usize,
-        coverage: &[Coverage],
         finished: Vec<GameRecord>,
     ) -> Result<()> {
-        write(&dir.join("coverage.parquet"), coverage)?;
         let Round {
             id: round_id,
             played_s,
@@ -540,7 +539,7 @@ mod tests {
             advantage_deviation: None,
         };
         writer
-            .publish_round::<PlayerSummary>(&round, &[], &[], games, Vec::new())
+            .publish_round::<PlayerSummary, PlayerSummary>(&round, &[], &[], games, Vec::new())
             .unwrap();
     }
 

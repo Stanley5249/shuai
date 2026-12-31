@@ -4,8 +4,8 @@ use std::error::Error;
 
 use serde::{Deserialize, Serialize};
 
+use super::dream;
 use crate::device::{BOARDS, CHIPS, Dreams};
-use crate::dream;
 
 /// How a run learns. A text such as `gamma=0.999,epochs=2` changes the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

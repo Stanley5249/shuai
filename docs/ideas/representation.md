@@ -1,6 +1,6 @@
 # What should a position remember?
 
-[Research index](README.md) | [Network](../../crates/shuai-net/src/network.rs) | [Dynamics losses](../../crates/shuai-train/src/dream.rs)
+[Research index](README.md) | [Network](../../crates/shuai-net/src/network.rs) | [Dynamics losses](../../crates/shuai-train/src/ppo/dream.rs)
 
 A useful representation should tell apart moves that lead to different outcomes. Moving 80 troops next to a general can matter more than gaining ten empty tiles. Test those two choices from the same starting position.
 

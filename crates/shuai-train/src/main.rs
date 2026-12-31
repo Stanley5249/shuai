@@ -8,7 +8,6 @@ mod bf16;
 mod cli;
 mod curriculum;
 mod device;
-mod dream;
 mod loss;
 mod managed;
 mod networks;

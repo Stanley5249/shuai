@@ -45,7 +45,7 @@ pub(super) fn training_pools(
 
 /// Decisions of one kind of position in a round, before and after [`training_pools`].
 #[derive(Debug, Default, Clone, ParquetRecordWriter)]
-pub struct Coverage {
+pub(super) struct Coverage {
     round_id: usize,
     /// Whether the game restarted from a recorded position.
     restarted: bool,

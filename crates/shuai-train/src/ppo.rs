@@ -7,6 +7,7 @@
 mod batches;
 mod checkpoint;
 mod decision;
+mod dream;
 mod gate;
 mod grade;
 mod journal;
@@ -28,9 +29,9 @@ use shuai_search::{Cores, Team};
 use shuai_sim::prelude::Setup;
 use shuai_store::layout::Training;
 
-use self::batches::{batches_of, training_pools};
+use self::batches::{Coverage, batches_of, training_pools};
 use self::checkpoint::{PpoCheckpoint, Progress};
-use self::decision::{explained, judge, spread};
+use self::decision::{Decision, explained, judge, spread};
 use self::gate::Gate;
 use self::grade::{Grader, Score};
 use self::journal::{BackgroundRecorder, PpoUpdate, RecordJob};
@@ -39,16 +40,11 @@ use self::play::{PlayTiming, Rollout, Table, play};
 use self::starts::StartSource;
 use crate::curriculum::Tier;
 use crate::device::{BOARDS, Batch, HALF, HALVES, RIVAL_STRIDE, SPARE_CORES, Stream};
-use crate::dream;
 use crate::managed::Options;
 use crate::networks::save;
 use crate::recording::{Recorder, Round};
 use crate::starts::PositionPool;
 
-pub use self::batches::Coverage;
-#[cfg(test)]
-pub use self::decision::sample_decision;
-pub use self::decision::{Decision, Source};
 pub use self::settings::Settings;
 
 const TABLES: usize = BOARDS / 2;
