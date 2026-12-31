@@ -46,9 +46,6 @@ jobs:
         run: just _ruff
       - if: ${{ !cancelled() }}
         run: just _tombi
-      # Without any runs, this still checks that the views load.
-      - if: ${{ !cancelled() }}
-        run: uv run --quiet scripts/sql.py
       - if: ${{ !cancelled() }}
         run: git ls-files '*.md' | xargs lychee --offline --include-fragments --no-progress
 
@@ -81,6 +78,16 @@ jobs:
       - run: cargo nextest run --locked --workspace --all-targets ${{ runner.os == 'Windows' && '--exclude shuai-train' || '' }}
       - if: ${{ !cancelled() }}
         run: cargo test --locked --workspace --doc ${{ runner.os == 'Windows' && '--exclude shuai-train' || '' }}
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+      # Without any runs, this still checks that the views load. The alias takes
+      # the program that the tests built, because a release build takes minutes.
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        env:
+          CARGO_ALIAS_SHUAI: run --quiet --locked --bin shuai --
+        run: uv run --quiet scripts/sql.py
 
   # See docs/architecture.md for the opening planner proof.
   prove:
