@@ -10,8 +10,8 @@ export type Thoughts = {
   win: number | null;
   /** How likely each tile is to hold the general of the opponent. */
   general: number[];
-  /** The best moves. No attack means to wait. */
-  moves: { attack: Attack | null; chance: number }[];
+  /** The best moves. No attack means to wait. A search also gives the chance before it. */
+  moves: { attack: Attack | null; chance: number; prior?: number | null }[];
   /** The tiles that the army of a plan visits, from the one that it leaves first. */
   path?: number[];
 };
@@ -221,11 +221,11 @@ function drawGuesses(
 }
 
 /** Draws a pause in the corner of the general, as tall as the chance to make no move. */
-function drawPause(context: CanvasRenderingContext2D, chance: number) {
+function drawPause(context: CanvasRenderingContext2D, chance: number, color: string) {
   const height = 4 + 8 * chance;
   context.lineWidth = 2;
   context.strokeStyle = BOARD.mark;
-  context.fillStyle = BOARD.thought;
+  context.fillStyle = color;
   for (const x of [23, 27.5]) {
     context.strokeRect(x, 3, 2, height);
     context.fillRect(x, 3, 2, height);
@@ -263,7 +263,10 @@ function drawPath(
   }
 }
 
-/** Draws what each bot may do next. */
+/**
+ * Draws what each bot may do next. If the search chose another move than the network, the favorite
+ * of the network is gray and as large as the network likes it.
+ */
 function drawMoves(
   context: CanvasRenderingContext2D,
   board: Frame,
@@ -272,29 +275,38 @@ function drawMoves(
 ) {
   for (const [player, { moves }] of bots ?? []) {
     // A full and a half move over the same edge are one triangle.
-    const options = new Map<string, { attack: Attack | null; chance: number; half: number }>();
-    for (const { attack, chance } of moves) {
+    const options = new Map<
+      string,
+      { attack: Attack | null; chance: number; half: number; prior: number }
+    >();
+    for (const { attack, chance, prior } of moves) {
       const key = attack ? `${attack.start} ${attack.end}` : "";
-      const option = options.get(key) ?? { attack, chance: 0, half: 0 };
+      const option = options.get(key) ?? { attack, chance: 0, half: 0, prior: 0 };
       option.chance += chance;
+      option.prior += prior ?? 0;
       if (attack?.half) option.half += chance;
       options.set(key, option);
     }
+    const ranked = [...options.values()].toSorted((one, other) => other.chance - one.chance);
+    const favorite = ranked.toSorted((one, other) => other.prior - one.prior)[0];
+    const overruled = favorite?.prior && favorite !== ranked[0] ? favorite : undefined;
     const home = board.generals[player] ?? -1;
-    for (const option of options.values()) {
-      const { attack, chance } = option;
+    for (const option of ranked) {
+      const { attack } = option;
+      const chance = option === overruled ? option.prior : option.chance;
+      const color = option === overruled ? BOARD.overruled : BOARD.thought;
       if (chance < SHOWN_CHANCE) continue;
       if (attack) {
         const isMet = options.has(`${attack.end} ${attack.start}`);
         const size = 2.5 + 5.5 * chance;
-        const half = 2 * option.half > chance;
+        const half = 2 * option.half > option.chance;
         at(attack.start, () => {
           faceEdge(context, board, attack);
           // An option in the other direction needs the other half of the edge.
           if (isMet) context.translate(0, 8);
-          drawTriangle(context, { tip: 0.75 * size, size, half }, BOARD.thought, BOARD.mark);
+          drawTriangle(context, { tip: 0.75 * size, size, half }, color, BOARD.mark);
         });
-      } else if (home >= 0) at(home, () => drawPause(context, chance));
+      } else if (home >= 0) at(home, () => drawPause(context, chance, color));
     }
   }
 }

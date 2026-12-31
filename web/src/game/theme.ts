@@ -9,6 +9,8 @@ export const BOARD = {
   mark: "white",
   /** The teal of the site, for what a bot thinks. */
   thought: "#008080",
+  /** What the network of a bot liked best before its search chose another move. */
+  overruled: "#808080",
   outline: "rgb(0 0 0 / 60%)",
   /** The site darkens the tiles next to the selection by a fifth, but not the fog. */
   reachable: "rgb(0 0 0 / 20%)",

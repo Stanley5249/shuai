@@ -114,6 +114,7 @@ A bot compares moves with its network, or follows a plan that needs none: its op
 | Teal triangle on a border | The army may cross here. A larger triangle is more likely, and its shape stays the same |
 | Hollow triangle | The bot would rather move half of the army. The chances of the full and the half move count together |
 | Two bars on the crown | The bot may make no move. Taller bars are more likely |
+| Gray triangle or bars | The network liked this move best, but the search chose another. The size is the chance that the network alone gave it. Only `rollout` searches |
 | Dot on a border | The army of the plan crosses here after its next move. A smaller dot comes later. An army that comes back over a border has one dot there until it crosses |
 
 The marks of the player's own moves are white, so they never look like a bot's.
