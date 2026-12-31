@@ -31,6 +31,8 @@ export type Frame = {
   generals: number[];
   scores: Score[];
   visible: number[] | undefined;
+  /** For each fallen general, the players who have seen its replacement city. */
+  fallen: ReadonlyMap<number, number>;
   /** The numbers that the next `map_diff` changes. */
   map: number[];
 };
@@ -51,6 +53,15 @@ export function advance(previous: Frame | undefined, update: GameUpdate): Frame 
   const map = patch(previous?.map ?? [], update.map_diff);
   const [width = 0, height = 0] = map;
   const size = width * height;
+  const fallen = new Map(previous?.fallen);
+  if (update.rawVisible) {
+    previous?.generals.forEach((home, i) => {
+      if (home >= 0 && update.generals[i] === -1) fallen.set(home, 0);
+    });
+    for (const [home, mask] of fallen) {
+      fallen.set(home, mask | (update.rawVisible[home] ?? 0));
+    }
+  }
   return {
     turn: update.turn,
     attackIndex:
@@ -63,6 +74,7 @@ export function advance(previous: Frame | undefined, update: GameUpdate): Frame 
     generals: update.generals,
     scores: update.scores,
     visible: update.rawVisible,
+    fallen,
     map,
   };
 }
@@ -71,8 +83,17 @@ export function advance(previous: Frame | undefined, update: GameUpdate): Frame 
 export function seenBy(frame: Frame, player: number | undefined): Frame {
   const { visible, cities } = frame;
   if (player === undefined || !visible) return frame;
+  if (frame.scores.some(({ i, dead }) => i === player && dead)) return frame;
+  if (frame.scores.length > 1 && frame.scores.every(({ i, dead }) => i === player || dead)) {
+    return frame;
+  }
   const sees = (tile: number) => ((visible[tile] ?? 0) & (1 << player)) !== 0;
-  const hidden = new Set(cities);
+  const hidden = new Set(
+    cities.filter((tile) => {
+      const known = frame.fallen.get(tile);
+      return known === undefined || (known & (1 << player)) !== 0;
+    }),
+  );
   const fog = (tile: number) =>
     frame.terrain[tile] === MOUNTAIN || hidden.has(tile) ? FOG_OBSTACLE : FOG;
   return {

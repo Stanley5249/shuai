@@ -1,5 +1,5 @@
-import { advance } from "./frame.ts";
-import type { Frame, GameUpdate } from "./frame.ts";
+import { indexThoughts, ReplayFrames } from "./history.ts";
+import type { GameUpdate } from "./frame.ts";
 import type { Thoughts } from "./draw.ts";
 
 export type Replay = {
@@ -12,51 +12,51 @@ export type Replay = {
   thoughts: [player: number, thoughts: Thoughts][];
 };
 
-/** A replay and the place in it. It holds every frame, so a jump costs nothing. */
+/** A replay and the place in it. */
 export class Playback {
   readonly replay: Replay;
-  readonly frames: Frame[] = [];
+  readonly #history: ReplayFrames;
   index = $state(0);
   isPlaying = $state(false);
   speed = $state(1);
-  readonly frame: Frame = $derived.by(() => {
-    const frame = this.frames[this.index];
-    if (!frame) throw new Error("The replay is empty.");
-    return frame;
-  });
+  stepSize = $state<1 | 2 | 50>(1);
+  pov = $state<number>();
+  readonly #byTurn;
+  readonly frame = $derived.by(() => this.#history.at(this.index));
 
   /** What the bots thought when they saw this frame (latest entry per player). */
-  readonly thoughts = $derived.by(() => {
-    const latest: [player: number, thoughts: Thoughts][] = [];
-    for (const [player, entry] of this.replay.thoughts) {
-      if (entry.turn !== this.frame.turn) continue;
-      const existing = latest.findIndex(([known]) => known === player);
-      if (existing >= 0) latest[existing] = [player, entry];
-      else latest.push([player, entry]);
-    }
-    return latest;
-  });
+  readonly thoughts = $derived.by(() => [...(this.#byTurn.get(this.frame.turn) ?? [])]);
 
   constructor(replay: Replay) {
     this.replay = replay;
-    let frame: Frame | undefined;
-    for (const update of replay.updates) {
-      frame = advance(frame, update);
-      this.frames.push(frame);
-    }
+    this.#byTurn = indexThoughts(replay.thoughts);
+    this.#history = new ReplayFrames(replay.updates);
   }
 
   get last(): number {
-    return this.frames.length - 1;
+    return this.replay.updates.length - 1;
   }
 
   seek(index: number) {
     this.index = Math.min(Math.max(index, 0), this.last);
   }
 
+  jump(turn: number) {
+    const index = this.replay.updates.findIndex((update) => update.turn >= turn);
+    this.isPlaying = false;
+    this.seek(index < 0 ? this.last : index);
+  }
+
   step(count: number) {
     this.isPlaying = false;
-    this.seek(this.index + count);
+    const delta = Math.abs(count) === 1 ? count * this.stepSize : count;
+    this.seek(this.index + delta);
+  }
+
+  cyclePov() {
+    if (!this.frame.visible) return;
+    const next = (this.pov ?? -1) + 1;
+    this.pov = next < this.replay.usernames.length ? next : undefined;
   }
 
   toggle() {

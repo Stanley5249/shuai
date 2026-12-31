@@ -3,6 +3,7 @@ import { EMPTY, FOG, FOG_OBSTACLE, MOUNTAIN } from "./board.ts";
 import { click, move, step } from "./cursor.ts";
 import { advance, seenBy } from "./frame.ts";
 import type { GameUpdate } from "./frame.ts";
+import { indexThoughts, ReplayFrames } from "./history.ts";
 import { formatTurn, parseTurn } from "./turn.ts";
 import { readRoute } from "../route.ts";
 
@@ -98,4 +99,75 @@ test("null or omitted attackIndex preserves the previous acked index", () => {
 test("readRoute handles malformed percent-encoding without throwing", () => {
   const route = readRoute({ pathname: "/replays/bad%2", searchParams: new URLSearchParams() });
   expect(route).toEqual({ name: "replay", id: "bad%2" });
+});
+
+test("a defeated player sees the revealed map even when their visibility mask is empty", () => {
+  const scores = [0, 1, 2].map((i) => ({ i, dead: i === 1, total: 0, tiles: 0 }));
+  const frame = { ...FRAME, scores, visible: FIRST.rawVisible?.map((mask) => mask & ~2) };
+  expect(seenBy(frame, 1)).toBe(frame);
+  expect(seenBy(frame, 0).generals).toEqual([0, -1]);
+  const won = { ...frame, scores: scores.slice(0, 2) };
+  expect(seenBy(won, 0)).toBe(won);
+});
+
+test("switching POV never masks the next player's source frame", () => {
+  const first = seenBy(FRAME, 0);
+  expect(seenBy(FRAME, 1).generals).toEqual([-1, 7]);
+  expect(seenBy(FRAME, undefined).generals).toEqual([0, 7]);
+  expect(seenBy(FRAME, 0)).toEqual(first);
+});
+
+test("fog only marks a fallen general as a city after seeing the city", () => {
+  const fall = {
+    ...FIRST,
+    generals: [0, -1],
+    cities_diff: [1, 1, 7],
+    map_diff: [18],
+  };
+  const hidden = advance(FRAME, fall);
+  const discovered = advance(hidden, {
+    ...fall,
+    cities_diff: [2],
+    rawVisible: Array<number>(8).fill(3),
+  });
+  const later = advance(discovered, { ...fall, cities_diff: [2] });
+  expect(seenBy(later, 0).terrain[7]).toBe(FOG_OBSTACLE);
+  expect(seenBy(hidden, 0).terrain[7]).toBe(FOG);
+});
+
+test("bot reports keep the last decision for each turn and player", () => {
+  const first = { turn: 9, win: 0.4, general: [], moves: [] };
+  const revised = { ...first, win: 0.6 };
+  const next = { ...first, turn: 10 };
+  const reports = indexThoughts([
+    [0, first],
+    [1, first],
+    [0, revised],
+    [0, next],
+  ]);
+  expect(reports.get(9)?.get(0)).toBe(revised);
+  expect(reports.get(9)?.get(1)).toBe(first);
+  expect(reports.get(10)?.get(0)).toBe(next);
+  expect(reports.get(10)?.has(1)).toBe(false);
+});
+
+test("seeking across checkpoints restores fog and map changes in either direction", () => {
+  const updates = [FIRST];
+  const frames = [FRAME];
+  for (let i = 1; i < 100; i++) {
+    const update = {
+      ...FIRST,
+      turn: FIRST.turn + i,
+      map_diff: [2, 1, i, 15],
+      generals: i < 30 ? [0, 7] : [0, -1],
+      cities_diff: i === 30 ? [1, 1, 7] : [i < 30 ? 1 : 2],
+      rawVisible: Array<number>(8).fill(i === 62 ? 3 : 2),
+    };
+    updates.push(update);
+    frames.push(advance(frames.at(-1), update));
+  }
+  const history = new ReplayFrames(updates);
+  for (const i of [0, 1, 65, 64, 63, 32, 31, 0, 77, 99, 62, 61, 99]) {
+    expect(frames[i]).toEqual(history.at(i));
+  }
 });
