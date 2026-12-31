@@ -18,8 +18,6 @@ export type Thoughts = {
 export type Marks = {
   cursor?: Cursor | undefined;
   queue?: Attack[];
-  /** The tile under the mouse, if a click there does something. */
-  hover?: number | undefined;
   /** What bots think, by player. */
   thoughts?: [player: number, thoughts: Thoughts][];
 };
@@ -278,19 +276,12 @@ function drawSelection(context: CanvasRenderingContext2D, cell: number) {
   context.strokeRect(0, 0, 32, 32);
 }
 
-/** Frames the tile that a click would select or move to. */
-function drawHover(context: CanvasRenderingContext2D, cell: number) {
-  context.lineWidth = 2 * line(cell);
-  context.strokeStyle = BOARD.mark;
-  context.strokeRect(0, 0, 32, 32);
-}
-
 /** Draws the board, and what lies over it, on a canvas of device pixels. */
 export function drawBoard(
   context: CanvasRenderingContext2D,
   board: Frame,
   colors: string[],
-  { cursor, queue = [], hover, thoughts = [] }: Marks,
+  { cursor, queue = [], thoughts = [] }: Marks,
   camera: Camera,
 ) {
   const sets: Sets = {
@@ -327,6 +318,5 @@ export function drawBoard(
   }
   drawMoves(context, board, thoughts, at);
   for (const order of queue) at(order.start, () => drawOrder(context, board, order));
-  if (hover !== undefined && hover !== cursor?.tile) at(hover, () => drawHover(context, cell));
   context.restore();
 }

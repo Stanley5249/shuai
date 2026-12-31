@@ -120,9 +120,8 @@ The marks of the player's own moves are white, so they never look like a bot's.
 | --- | --- |
 | White border with a glow | The selected army. "50%" replaces its count when half of it will move. The tiles that it can enter are 20% darker, except under fog |
 | Small white arrow | A queued move, inside the tile that the army leaves. A hollow head moves half of the army |
-| Thin white border | The mouse is over a tile that a click would select or move to |
 
-The mouse shows a hand over such a tile and a closed hand while it drags the map. Only the left button selects, moves and drags. A finger has no hover.
+The mouse shows a hand over a tile that a click would select or move to, and a closed hand while it drags the map. As on the site, it draws nothing on the board. Only the left button selects, moves and drags.
 
 Chances under 2% are left out. [draw.ts](../web/src/game/draw.ts) draws the guesses under the army counts and the rest over them. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then draw it there. A value that belongs to a player, such as the chance to win, is a column of the [Leaderboard](../web/src/components/Leaderboard.svelte) instead. Do not add a switch for each view.
 

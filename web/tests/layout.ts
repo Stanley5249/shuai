@@ -695,9 +695,18 @@ try {
     const mouse = () => canvas.evaluate((element) => getComputedStyle(element).cursor);
     const far = { x: edge.x - 5 * cell, y: edge.y - 5 * cell };
     const attacks = () => sent.filter((event) => event.startsWith('["attack"')).length;
-    await page.mouse.move(edge.x, edge.y);
+    const picture = () =>
+      canvas.evaluate(async (element: HTMLCanvasElement) => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        return element.toDataURL();
+      });
+    await page.mouse.move(0, 0);
+    const drawn = await picture();
+    await page.mouse.move(edge.x - cell, edge.y);
     await page.waitForFunction(() => document.querySelector("canvas.pickable"));
     assert.equal(await mouse(), "pointer");
+    assert((await picture()) === drawn, "the mouse draws on the board");
     await page.mouse.move(bounds.x + bounds.width / 2, bounds.y - 5);
     assert.equal(await mouse(), "auto", "the edge of the map looks like a tile");
     const before = attacks();

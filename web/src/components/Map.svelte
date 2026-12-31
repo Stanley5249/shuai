@@ -64,9 +64,10 @@
     return inside ? row * board.width + column : undefined;
   }
 
-  const hover = $derived.by(() => {
+  /** Whether a click where the mouse is does something. */
+  const isPickable = $derived.by(() => {
     const tile = pointer && !isMoving ? tileAt(pointer) : undefined;
-    return tile !== undefined && canPick?.(tile) ? tile : undefined;
+    return tile !== undefined && canPick?.(tile);
   });
 
   export function fit() {
@@ -103,7 +104,7 @@
     const bufferHeight = Math.round((area?.height ?? 0) * ratio);
     const view = board;
     const palette = colors;
-    const overlays = { ...marks, hover };
+    const overlays = marks;
     const transform = pixels;
     function paint() {
       if (canvas.width !== bufferWidth) canvas.width = bufferWidth;
@@ -161,7 +162,7 @@
 <canvas
   bind:this={canvas}
   bind:contentRect={area}
-  class={{ pickable: hover !== undefined, dragged: isMoving }}
+  class={{ pickable: isPickable, dragged: isMoving }}
   onpointerdown={pointerdown}
   onpointermove={pointermove}
   onpointerup={pointerup}
