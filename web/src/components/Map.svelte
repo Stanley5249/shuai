@@ -10,8 +10,9 @@
     colors: string[];
     marks: Marks;
     onpick?: ((tile: number) => void) | undefined;
+    canPick?: ((tile: number) => boolean) | undefined;
   };
-  let { board, colors, marks, onpick }: Props = $props();
+  let { board, colors, marks, onpick, canPick }: Props = $props();
 
   const ZOOM = { min: 5, max: 80 };
   /** Larger tiles only make the way of the mouse longer. */
@@ -32,7 +33,10 @@
   const ratio = $derived(devicePixelRatio.current ?? 1);
   /** Where the user moved the map, or `undefined` to fit it on the stage. */
   let moved = $state.raw<Camera>();
-  let drag: { x: number; y: number; camera: Camera; moving: boolean } | undefined;
+  let drag: { x: number; y: number; camera: Camera } | undefined;
+  let isMoving = $state(false);
+  /** Where the mouse is over the map. A finger does not hover. */
+  let pointer = $state.raw<{ x: number; y: number }>();
   const fitted = $derived.by((): Camera => {
     const boardW = Math.max(board.width, 1);
     const boardH = Math.max(board.height, 1);
@@ -51,6 +55,18 @@
     x: Math.round(camera.x * ratio),
     y: Math.round(camera.y * ratio),
     cell: Math.round(camera.cell * ratio),
+  });
+
+  function tileAt({ x, y }: { x: number; y: number }): number | undefined {
+    const column = Math.floor((x * ratio - pixels.x) / pixels.cell);
+    const row = Math.floor((y * ratio - pixels.y) / pixels.cell);
+    const inside = column >= 0 && column < board.width && row >= 0 && row < board.height;
+    return inside ? row * board.width + column : undefined;
+  }
+
+  const hover = $derived.by(() => {
+    const tile = pointer && !isMoving ? tileAt(pointer) : undefined;
+    return tile !== undefined && canPick?.(tile) ? tile : undefined;
   });
 
   export function fit() {
@@ -88,7 +104,7 @@
     const bufferHeight = Math.round(height * ratio);
     const view = board;
     const palette = colors;
-    const overlays = marks;
+    const overlays = { ...marks, hover };
     const transform = pixels;
     function paint() {
       if (canvas.width !== bufferWidth) canvas.width = bufferWidth;
@@ -111,25 +127,29 @@
   });
 
   function pointerdown(event: PointerEvent) {
+    // The right button belongs to the browser.
+    if (event.button !== 0) return;
     canvas.setPointerCapture(event.pointerId);
-    drag = { x: event.clientX, y: event.clientY, camera, moving: false };
+    drag = { x: event.clientX, y: event.clientY, camera };
   }
 
   function pointermove(event: PointerEvent) {
+    pointer = event.pointerType === "touch" ? undefined : { x: event.clientX, y: event.clientY };
     if (!drag) return;
     const [x, y] = [event.clientX - drag.x, event.clientY - drag.y];
-    drag.moving ||= Math.hypot(x, y) > DRAG;
-    if (drag.moving) moved = { ...drag.camera, x: drag.camera.x + x, y: drag.camera.y + y };
+    isMoving ||= Math.hypot(x, y) > DRAG;
+    if (isMoving) moved = { ...drag.camera, x: drag.camera.x + x, y: drag.camera.y + y };
   }
 
   function pointerup(event: PointerEvent) {
-    const clicked = drag?.moving === false;
+    const tile = drag && !isMoving ? tileAt({ x: event.clientX, y: event.clientY }) : undefined;
+    stop();
+    if (tile !== undefined) onpick?.(tile);
+  }
+
+  function stop() {
     drag = undefined;
-    if (!clicked) return;
-    const column = Math.floor((event.clientX * ratio - pixels.x) / pixels.cell);
-    const row = Math.floor((event.clientY * ratio - pixels.y) / pixels.cell);
-    const inside = column >= 0 && column < board.width && row >= 0 && row < board.height;
-    if (inside) onpick?.(row * board.width + column);
+    isMoving = false;
   }
 
   function wheel(event: WheelEvent) {
@@ -141,10 +161,12 @@
 <div class="stage" bind:this={stage} bind:contentRect={size}></div>
 <canvas
   bind:this={canvas}
+  class={{ pickable: hover !== undefined, dragged: isMoving }}
   onpointerdown={pointerdown}
   onpointermove={pointermove}
   onpointerup={pointerup}
-  onpointercancel={() => (drag = undefined)}
+  onpointercancel={stop}
+  onpointerleave={() => (pointer = undefined)}
   onwheel={wheel}
 ></canvas>
 

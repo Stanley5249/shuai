@@ -62,10 +62,23 @@ export class Live {
   }
 
   click(tile: number) {
-    if (!this.frame || this.player === undefined) return;
+    const action = this.#clicked(tile);
+    if (action) this.#act(action);
+  }
+
+  /** Whether a click does more than drop the selection. */
+  canClick(tile: number): boolean {
+    const action = this.#clicked(tile);
+    return (
+      action?.attack !== undefined || action?.cursor?.tile === tile || this.cursor?.tile === tile
+    );
+  }
+
+  #clicked(tile: number): cursors.Action | undefined {
+    if (!this.frame || this.player === undefined) return undefined;
     const canSelect =
       this.frame.terrain[tile] === this.player || this.queue.some(({ end }) => end === tile);
-    this.#act(cursors.click(this.frame, this.cursor, tile, canSelect));
+    return cursors.click(this.frame, this.cursor, tile, canSelect);
   }
 
   /** Moves the army under the selection, or only the selection. */

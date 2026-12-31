@@ -404,6 +404,15 @@ dialog .button:disabled {
   box-shadow: var(--shadow);
 }
 
+/* The mouse tells where a click does something. */
+canvas.pickable {
+  cursor: pointer;
+}
+
+canvas.dragged {
+  cursor: grabbing;
+}
+
 /* What the user fills in. */
 input:is([type="text"], :not([type])) {
   height: var(--size-field);

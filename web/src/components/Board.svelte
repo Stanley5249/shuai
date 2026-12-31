@@ -24,6 +24,8 @@
     pov?: readonly number[];
     map?: GameMap | undefined;
     onpick?: ((tile: number) => void) | undefined;
+    /** Whether a click on a tile does something, for the mouse to show. */
+    canPick?: ((tile: number) => boolean) | undefined;
     /** The way out, always beside the turn. */
     exit: Snippet;
     /** The controls under the map. */
@@ -43,6 +45,7 @@
     pov = $bindable([]),
     map = $bindable(),
     onpick,
+    canPick,
     exit,
     dock,
     isCovered = false,
@@ -84,6 +87,7 @@
     colors={palette}
     marks={{ ...marks, thoughts: drawn }}
     {onpick}
+    {canPick}
   />
   <div class="strip turn">
     <span class="cell">Turn {formatTurn(frame.turn)}</span>

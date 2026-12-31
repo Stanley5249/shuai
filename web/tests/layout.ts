@@ -628,6 +628,30 @@ try {
       x: bounds.x + bounds.width / 2 + (SIZE / 2 - 1) * cell + 2,
       y: bounds.y + bounds.height / 2 + (SIZE / 2 - 0.5) * cell,
     };
+    // The mouse shows where a click selects an army or queues a move.
+    const canvas = page.locator("canvas");
+    const mouse = () => canvas.evaluate((element) => getComputedStyle(element).cursor);
+    const far = { x: edge.x - 5 * cell, y: edge.y - 5 * cell };
+    const attacks = () => sent.filter((event) => event.startsWith('["attack"')).length;
+    await page.mouse.move(edge.x, edge.y);
+    await page.waitForFunction(() => document.querySelector("canvas.pickable"));
+    assert.equal(await mouse(), "pointer");
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y - 5);
+    assert.equal(await mouse(), "auto", "the edge of the map looks like a tile");
+    const before = attacks();
+    await page.mouse.move(edge.x - cell, edge.y);
+    await page.waitForFunction(() => document.querySelector("canvas.pickable"));
+    await page.mouse.click(edge.x - cell, edge.y, { button: "right" });
+    assert.equal(attacks(), before, "the right button moves an army");
+    await page.mouse.move(far.x, far.y);
+    await page.mouse.down();
+    await page.mouse.move(far.x - 30, far.y);
+    await page.waitForFunction(() => document.querySelector("canvas.dragged"));
+    assert.equal(await mouse(), "grabbing");
+    await page.mouse.up();
+    assert.equal(await page.locator("canvas.dragged").count(), 0);
+    assert.equal(attacks(), before, "a drag moves an army");
+    await page.keyboard.press("c");
     // The general is at the end of the map, so it can only move up or left.
     await page.keyboard.press("w");
     assert(

@@ -10,8 +10,8 @@ export const BOARD = {
   /** The teal of the site, for what a bot thinks. */
   thought: "#008080",
   outline: "rgb(0 0 0 / 60%)",
-  /** The site shows the tiles next to the selection at 40% over its background. */
-  reachable: "rgb(34 34 34 / 60%)",
+  /** The site darkens the tiles next to the selection by a fifth, but not the fog. */
+  reachable: "rgb(0 0 0 / 20%)",
 };
 
 const PLAYERS = [

@@ -70,6 +70,7 @@
     bind:pov
     bind:map
     onpick={isPlaying ? (tile) => live.click(tile) : undefined}
+    canPick={isPlaying ? (tile) => live.canClick(tile) : undefined}
     dock={stage.name === "over" ? next : undefined}
     isCovered={result !== undefined}
   >

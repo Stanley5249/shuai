@@ -18,6 +18,8 @@ export type Thoughts = {
 export type Marks = {
   cursor?: Cursor | undefined;
   queue?: Attack[];
+  /** The tile under the mouse, if a click there does something. */
+  hover?: number | undefined;
   /** What bots think, by player. */
   thoughts?: [player: number, thoughts: Thoughts][];
 };
@@ -42,14 +44,6 @@ const ICONS = {
   ),
 };
 
-const ARROWS = [
-  { x: 0.87, y: 0.5, angle: 0 },
-  { x: 0.5, y: 0.88, angle: Math.PI / 2 },
-  { x: 0.12, y: 0.5, angle: Math.PI },
-  { x: 0.5, y: 0.12, angle: -Math.PI / 2 },
-];
-const ARROW = new Path2D("M-4 -3.5L3 0L-4 3.5Z");
-
 /** Less likely thoughts would only fill the board. */
 const SHOWN_CHANCE = 0.02;
 
@@ -71,7 +65,8 @@ function icon(board: Frame, tile: number, sets: Sets): Path2D | undefined {
   return sets.cities.has(tile) ? ICONS.city : undefined;
 }
 
-function drawText(context: CanvasRenderingContext2D, text: string, y = 16) {
+function drawText(context: CanvasRenderingContext2D, text: string, y = 16, size = 13) {
+  context.font = `700 ${size}px Quicksand, sans-serif`;
   context.lineWidth = 2.5;
   context.strokeStyle = BOARD.outline;
   context.strokeText(text, 16, y, 30);
@@ -99,10 +94,10 @@ function drawTile(
     context.lineWidth = line(cell);
     context.strokeStyle = BOARD.line;
     context.strokeRect(0, 0, 32, 32);
-  }
-  if (terrain !== MOUNTAIN && sets.reachable.has(tile)) {
-    context.fillStyle = BOARD.reachable;
-    context.fillRect(0, 0, 32, 32);
+    if (terrain !== MOUNTAIN && sets.reachable.has(tile)) {
+      context.fillStyle = BOARD.reachable;
+      context.fillRect(0, 0, 32, 32);
+    }
   }
   const shape = icon(board, tile, sets);
   if (shape) {
@@ -112,96 +107,95 @@ function drawTile(
   }
 }
 
+type Arrow = {
+  /** Half of the thickness of the shaft. */
+  weight: number;
+  /** Where it starts and ends, from the edge that the army crosses. */
+  from: number;
+  tip: number;
+  color: string;
+  outline: string;
+  /** How far it moves to its own side, to let an arrow in the other direction pass. */
+  aside?: number;
+};
+/** The orders of the user stay inside the tile they leave, as on the site. */
+const ORDER: Arrow = {
+  weight: 0.9,
+  from: -10,
+  tip: -1.5,
+  color: BOARD.mark,
+  outline: BOARD.outline,
+};
+
+/** Draws a move over the edge of a tile. Half of an army gets half of an arrow. */
 function drawArrow(
   context: CanvasRenderingContext2D,
   board: Frame,
-  { start, end }: Pick<Attack, "start" | "end">,
-  color: string,
-  outline: string,
+  { start, end, half }: Attack,
+  { weight, from, tip, color, outline, aside = 0 }: Arrow,
 ) {
-  if (board.width <= 0) return;
-  const dr = Math.floor(end / board.width) - Math.floor(start / board.width);
-  const dc = (end % board.width) - (start % board.width);
-  const dir =
-    dr === 0 && dc === 1
-      ? 0
-      : dr === 1 && dc === 0
-        ? 1
-        : dr === 0 && dc === -1
-          ? 2
-          : dr === -1 && dc === 0
-            ? 3
-            : -1;
-  const arrow = ARROWS[dir];
-  if (!arrow) return;
-  context.translate(arrow.x * 32, arrow.y * 32);
-  context.rotate(arrow.angle);
-  context.lineWidth = 1.5;
+  const dx = (end % board.width) - (start % board.width);
+  const dy = Math.floor(end / board.width) - Math.floor(start / board.width);
+  if (Math.abs(dx) + Math.abs(dy) !== 1) return;
+  context.translate(16 + 16 * dx, 16 + 16 * dy);
+  context.rotate(Math.atan2(dy, dx));
+  context.translate(0, aside);
+  const [neck, head] = [tip - 5, weight + 3];
+  context.beginPath();
+  context.moveTo(from, half ? 0 : weight);
+  context.lineTo(from, -weight);
+  context.lineTo(neck, -weight);
+  context.lineTo(neck, -head);
+  context.lineTo(tip, 0);
+  if (!half) {
+    context.lineTo(neck, head);
+    context.lineTo(neck, weight);
+  }
+  context.closePath();
+  context.lineWidth = 2;
   context.strokeStyle = outline;
-  context.stroke(ARROW);
+  context.stroke();
   context.fillStyle = color;
-  context.fill(ARROW);
+  context.fill();
 }
 
 /** Moves the origin to the corner of a tile while it draws there. */
 type At = (tile: number, draw: () => void) => void;
 
-/** What an arrow or a pause stands for: the ways to make one move, with their chances together. */
-type Option = { chance: number; half: number };
+/** How many tiles of each bot have a percentage. More of them hide the shape of the tint. */
+const NAMED_GUESSES = 3;
 
 /**
- * Tints where a general may be. A tile that several bots suspect shows the highest chance, and a
- * tile with an army keeps its number instead of a percentage.
+ * Tints where each bot expects a general. The likeliest tile of a bot has the strongest tint, so
+ * the shape of a vague guess stays visible.
  */
-function drawGuesses(
-  context: CanvasRenderingContext2D,
-  board: Frame,
-  thoughts: Thoughts[],
-  at: At,
-) {
-  for (const tile of board.terrain.keys()) {
-    const chance = Math.max(...thoughts.map(({ general }) => general[tile] ?? 0));
-    if (chance < SHOWN_CHANCE) continue;
+function drawGuesses(context: CanvasRenderingContext2D, board: Frame, bots: Thoughts[], at: At) {
+  const guesses = new Map<number, { strength: number; chance: number; isNamed: boolean }>();
+  for (const { general } of bots) {
+    const likely = [...general.entries()]
+      .filter(([, chance]) => chance >= SHOWN_CHANCE)
+      .toSorted(([, one], [, other]) => other - one);
+    const most = likely[0]?.[1] ?? 1;
+    for (const [rank, [tile, chance]] of likely.entries()) {
+      const strength = chance / most;
+      if (strength <= (guesses.get(tile)?.strength ?? 0)) continue;
+      guesses.set(tile, { strength, chance, isNamed: rank < NAMED_GUESSES });
+    }
+  }
+  for (const [tile, { strength, chance, isNamed }] of guesses) {
     at(tile, () => {
-      // Even a certain guess leaves the owner and the crown of the tile visible.
-      context.globalAlpha = 0.25 + 0.45 * chance;
+      // Even the strongest tint leaves the owner and the crown of the tile visible.
+      context.globalAlpha = 0.15 + 0.5 * strength;
       context.fillStyle = BOARD.thought;
       context.fillRect(0, 0, 32, 32);
       context.globalAlpha = 1;
-      if (!board.armies[tile]) drawText(context, `${Math.round(100 * chance)}%`);
+      if (!isNamed) return;
+      const percent = `${Math.round(100 * chance)}%`;
+      // An army keeps the middle of its tile.
+      if (board.armies[tile]) drawText(context, percent, 27, 9);
+      else drawText(context, percent);
     });
   }
-}
-
-/**
- * Draws a move as a wedge on the edge that the army crosses. Its width is the chance, so a certain
- * move spans the edge. It is hollow if the bot rather moves half of the army.
- */
-function drawWedge(
-  context: CanvasRenderingContext2D,
-  board: Frame,
-  { start, end }: Pick<Attack, "start" | "end">,
-  { chance, half }: Option,
-) {
-  const [dx, dy] = [
-    (end % board.width) - (start % board.width),
-    Math.floor(end / board.width) - Math.floor(start / board.width),
-  ];
-  if (Math.abs(dx) + Math.abs(dy) !== 1) return;
-  const isHalf = 2 * half > chance;
-  context.translate(16 + 16 * dx, 16 + 16 * dy);
-  context.rotate(Math.atan2(dy, dx));
-  const width = 2.5 + 11.5 * chance;
-  context.beginPath();
-  context.moveTo(-7, -width);
-  context.lineTo(0, 0);
-  context.lineTo(-7, width);
-  context.closePath();
-  context.lineWidth = 2;
-  context.strokeStyle = isHalf ? BOARD.thought : BOARD.mark;
-  context.stroke();
-  context.fillStyle = isHalf ? BOARD.mark : BOARD.thought;
-  context.fill();
 }
 
 /** Draws a pause in the corner of the general, as tall as the chance to make no move. */
@@ -225,7 +219,7 @@ function drawMoves(
 ) {
   for (const [player, { moves }] of bots ?? []) {
     // A full and a half move over the same edge are one arrow.
-    const options = new Map<string, Option & { attack: Attack | null }>();
+    const options = new Map<string, { attack: Attack | null; chance: number; half: number }>();
     for (const { attack, chance } of moves) {
       const key = attack ? `${attack.start} ${attack.end}` : "";
       const option = options.get(key) ?? { attack, chance: 0, half: 0 };
@@ -237,31 +231,43 @@ function drawMoves(
     for (const option of options.values()) {
       const { attack, chance } = option;
       if (chance < SHOWN_CHANCE) continue;
-      if (attack) at(attack.start, () => drawWedge(context, board, attack, option));
-      else if (home >= 0) at(home, () => drawPause(context, chance));
+      if (attack) {
+        const isMet = options.has(`${attack.end} ${attack.start}`);
+        at(attack.start, () =>
+          drawArrow(
+            context,
+            board,
+            { ...attack, half: 2 * option.half > chance },
+            {
+              weight: 0.5 + 4.5 * chance,
+              from: -8,
+              tip: 6,
+              color: BOARD.thought,
+              outline: BOARD.mark,
+              aside: isMet ? 7 : 0,
+            },
+          ),
+        );
+      } else if (home >= 0) at(home, () => drawPause(context, chance));
     }
   }
 }
 
-function drawOrders(
-  context: CanvasRenderingContext2D,
-  board: Frame,
-  queue: Attack[],
-  cursor: Cursor | undefined,
-  cell: number,
-  at: At,
-) {
-  for (const { start, end } of queue) {
-    at(start, () => drawArrow(context, board, { start, end }, BOARD.mark, BOARD.outline));
-  }
+/** Shows which army the user holds, with the glow of the site. */
+function drawSelection(context: CanvasRenderingContext2D, cell: number) {
+  context.lineWidth = 2 * line(cell);
+  context.strokeStyle = BOARD.mark;
+  context.shadowColor = BOARD.mark;
+  // The blur is in pixels of the canvas, whatever the scale.
+  context.shadowBlur = 0.4 * cell;
+  context.strokeRect(0, 0, 32, 32);
+}
 
-  if (!cursor) return;
-  at(cursor.tile, () => {
-    context.lineWidth = 2 * line(cell);
-    context.strokeStyle = BOARD.mark;
-    context.strokeRect(0, 0, 32, 32);
-    if (cursor.half) drawText(context, "50%", 26);
-  });
+/** Frames the tile that a click would select or move to. */
+function drawHover(context: CanvasRenderingContext2D, cell: number) {
+  context.lineWidth = 2 * line(cell);
+  context.strokeStyle = BOARD.mark;
+  context.strokeRect(0, 0, 32, 32);
 }
 
 /** Draws the board, and what lies over it, on a canvas of device pixels. */
@@ -269,7 +275,7 @@ export function drawBoard(
   context: CanvasRenderingContext2D,
   board: Frame,
   colors: string[],
-  { cursor, queue = [], thoughts = [] }: Marks,
+  { cursor, queue = [], hover, thoughts = [] }: Marks,
   camera: Camera,
 ) {
   const sets: Sets = {
@@ -279,7 +285,6 @@ export function drawBoard(
   };
   const { x, y, cell } = camera;
   context.save();
-  context.font = "700 13px Quicksand, sans-serif";
   context.textAlign = "center";
   context.textBaseline = "middle";
   context.lineJoin = "round";
@@ -296,10 +301,14 @@ export function drawBoard(
   }
   const reports = thoughts.map(([, each]) => each);
   if (reports.length) drawGuesses(context, board, reports, at);
+  if (cursor) at(cursor.tile, () => drawSelection(context, cell));
   for (const [tile, army] of board.armies.entries()) {
-    if (army) at(tile, () => drawText(context, String(army)));
+    // The site also replaces the number, because the next move takes half of it.
+    if (cursor?.half && tile === cursor.tile) at(tile, () => drawText(context, "50%"));
+    else if (army) at(tile, () => drawText(context, String(army)));
   }
   drawMoves(context, board, thoughts, at);
-  drawOrders(context, board, queue, cursor, cell, at);
+  for (const order of queue) at(order.start, () => drawArrow(context, board, order, ORDER));
+  if (hover !== undefined && hover !== cursor?.tile) at(hover, () => drawHover(context, cell));
   context.restore();
 }

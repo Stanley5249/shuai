@@ -101,10 +101,20 @@ A bot reports up to four options for its next move. It does not report a path, s
 
 | Mark | Meaning |
 | --- | --- |
-| Teal tint | The bot may expect the general of its opponent here. A stronger tint is more likely. The percentage appears on tiles without an army. If several bots suspect a tile, it shows the highest chance |
-| Wedge on an edge | The army may cross this edge. The width of the wedge is the chance, so a certain move spans the edge |
-| White wedge | The bot would rather move half of the army. The chances of the full and the half move count together |
+| Teal tint | The bot may expect the general of its opponent here. The likeliest tile of each bot has the strongest tint, and its three likeliest tiles show the percentage. If several bots suspect a tile, it shows the highest chance |
+| Teal arrow | The army may make this move. A thicker arrow is more likely |
+| Half of a teal arrow | The bot would rather move half of the army. The chances of the full and the half move count together |
 | Two bars on the crown | The bot may make no move. Taller bars are more likely |
+
+The marks of the player's own moves are white, so they never look like a bot's.
+
+| Mark | Meaning |
+| --- | --- |
+| White border with a glow | The selected army. "50%" replaces its count when half of it will move. The tiles that it can enter are 20% darker, except under fog |
+| Small white arrow | A queued move, inside the tile that the army leaves. Half of an arrow moves half of the army |
+| Thin white border | The mouse is over a tile that a click would select or move to |
+
+The mouse shows a hand over such a tile and a closed hand while it drags the map. Only the left button selects, moves and drags. A finger has no hover.
 
 Chances under 2% are left out. [draw.ts](../web/src/game/draw.ts) draws the tints under the army counts and the rest over them. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then draw it there. A value that belongs to a player, such as the chance to win, is a column of the [Leaderboard](../web/src/components/Leaderboard.svelte) instead. Do not add a switch for each view.
 
