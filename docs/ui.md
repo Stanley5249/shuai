@@ -37,7 +37,7 @@ The result hides the dock and the Bot Thoughts switch but keeps their space, so 
 
 Click a saved game, type in the field, or choose a local file. The field filters the list by player and ID. Watch opens the only match. If nothing matches, Watch takes the text as an ID. A pasted link always opens its own ID. For an ID, the server looks locally first and asks generals.io if the file is missing. Only locally recorded bot reports are available.
 
-Click a name or checkbox in a replay to see one player's fog. Click it again or click POV to see the whole map. P cycles through seats in their original order, then returns to the whole map. The selection follows the player when the scores change. A defeated player and the sole survivor see the revealed board. A city that replaced a general stays hidden from a surviving player until that player sees the city. Rewinding restores what was known at that update.
+Click names or checkboxes in a replay to choose whose sight is on the map. Several players show every tile that any of them sees, and the rest stays under fog. That is why all players together differ from no player, which shows the whole map. POV in the header clears the choice, or selects everyone if nobody is selected. P goes through each player in the original order, then all of them, then the whole map. The selection follows the players when the scores change. A defeated player sees the revealed board alone, but adds nothing to the sight of the others. The sole survivor sees the revealed board too. A city that replaced a general stays hidden until one of the selected players sees the city. Rewinding restores what was known at that update.
 
 The last key of the dock shows the speed and opens Speed, Step by, Go to turn and Hide Controls. Escape closes the options first and then leaves the replay. Go to turn pauses playback. Step by controls Back and Next. Move advances one update, Turn advances two and Round advances 50 (25 turns). Shift and Ctrl with the arrow keys keep their five-turn and 25-turn jumps. Hide Controls removes the dock keys, the Bot Thoughts switch and the reports. Show Controls brings them back with the options closed. At the end, Restart plays from the beginning without opening a result dialog.
 
@@ -82,7 +82,7 @@ Local widths never exceed 94% of the window. The result dialog leaves the board 
 | List and sheet | A teal bar with a centered white title and an X at its right, over a near-white body |
 | Popup and result | A centered title and message over the actions. The result has an X, and the popup needs an answer |
 | Name | `shuai` as an outline of Quicksand Bold with a crown for the dot of the i. "shu" has a gray shadow, and "ai" has the teal shadow that the site puts under its whole name |
-| Player in the room | A square of the player's color beside the name, as text on the ground. A white check on the square and a white name mean ready. Otherwise the name is gray. The user's own name is bold |
+| Player in the room | A square of the player's color beside the name, as text on the ground. A white check on the square and a white name mean ready. Otherwise the name is gray. The user's own name is bold and starts with "You:", as in the scores |
 | Icon | One set in [Icon](../web/src/components/Icon.svelte), drawn on a 24px tile |
 
 A turn on the site is two updates of the server. A dot after the number marks the second half, so "42." is update 85.
@@ -91,15 +91,24 @@ A turn on the site is two updates of the server. A dot after the number marks th
 
 | Need | Control |
 | --- | --- |
-| See how a bot reads a position | Bot Thoughts, one switch under the scores. It marks likely general locations in teal, shows percentages only on tiles without army counts, draws the best moves as teal arrows with a white edge and adds a Win column with the chance that each bot gives itself. Replays of games that a bot on this computer played have it too |
-| Look through the eyes of a player while watching | The POV column, which the site only has in replays |
+| See how a bot reads a position | Bot Thoughts, one switch under the scores, which adds the marks below and a Win column with the chance that each bot gives itself. Replays of games that a bot on this computer played have it too |
+| Look through the eyes of players while watching | The POV column, which the site only has in replays and for one player at a time |
 | Play long games of bots | The speed selector includes 25x |
 | Review a specific decision | Go to a turn and press P to compare player views at that turn |
 | Find a saved matchup | Filter the games returned by the local server by username or ID |
 
-[LAYERS](../web/src/game/draw.ts) lists the ways to draw a report. Each entry has a drawing function and its place under or over the army counts. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then add an entry. A value that belongs to a player, such as the chance to win, is a column of the [Leaderboard](../web/src/components/Leaderboard.svelte) instead. Do not add a switch for each view.
+A bot reports up to four options for its next move. It does not report a path, so the map shows no route.
 
-Live play shows the latest report from each reporting bot. Replay shows only reports for the current update. The browser remembers the switch for every game and replay. The table keeps space for the Win column, so the switch moves nothing. Choosing a POV leaves only the moves and general predictions of that player on the map. A prediction under fog is the bot's estimate. The board still hides the actual army there.
+| Mark | Meaning |
+| --- | --- |
+| Teal tint | The bot may expect the general of its opponent here. A stronger tint is more likely. The percentage appears on tiles without an army. If several bots suspect a tile, it shows the highest chance |
+| Wedge on an edge | The army may cross this edge. The width of the wedge is the chance, so a certain move spans the edge |
+| White wedge | The bot would rather move half of the army. The chances of the full and the half move count together |
+| Two bars on the crown | The bot may make no move. Taller bars are more likely |
+
+Chances under 2% are left out. [draw.ts](../web/src/game/draw.ts) draws the tints under the army counts and the rest over them. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then draw it there. A value that belongs to a player, such as the chance to win, is a column of the [Leaderboard](../web/src/components/Leaderboard.svelte) instead. Do not add a switch for each view.
+
+Live play shows the latest report of each bot for two updates, because an older one says nothing about the current board. A defeated bot has no marks. Replay shows only reports for the current update. Bots play the first 25 turns or so from an opening plan and report nothing. The player of a game sees the reports of an opponent too, including moves that start under fog. The browser remembers the switch for every game and replay. The table keeps space for the Win column, so the switch moves nothing. A POV leaves only the marks of the selected players on the map. A prediction under fog is the bot's estimate. The board still hides the actual army there.
 
 ## Differences from the reference
 

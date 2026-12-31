@@ -19,9 +19,9 @@
     /** The last report of each bot. Without it, there is nothing to switch on. */
     thoughts?: Iterable<[player: number, thoughts: Thoughts]> | undefined;
     onthoughts?: (areShown: boolean) => void;
-    /** Whether the user can look through the eyes of one player. */
+    /** Whether the user can look through the eyes of players. */
     canLook: boolean;
-    pov?: number | undefined;
+    pov?: readonly number[];
     map?: GameMap | undefined;
     onpick?: ((tile: number) => void) | undefined;
     /** The way out, always beside the turn. */
@@ -40,7 +40,7 @@
     thoughts,
     onthoughts = (areShown) => (settings.showsThoughts = areShown),
     canLook,
-    pov = $bindable(),
+    pov = $bindable([]),
     map = $bindable(),
     onpick,
     exit,
@@ -49,15 +49,16 @@
   }: Props = $props();
 
   const seen = $derived(seenBy(frame, pov));
-  const shown = $derived(thoughts && settings.showsThoughts ? [...thoughts] : undefined);
+  /** A live game keeps the last report of each bot, which says nothing after the bot falls silent. */
+  const isCurrent = ([player, { turn }]: [number, Thoughts]) =>
+    frame.turn - turn <= 2 && !frame.scores.some(({ i, dead }) => i === player && dead);
+  const shown = $derived(
+    thoughts && settings.showsThoughts ? [...thoughts].filter(isCurrent) : undefined,
+  );
   const wins = $derived(shown && new Map(shown.map(([player, { win }]) => [player, win])));
-  /** The board shows what the selected player thinks. A result leaves it clear. */
+  /** The board shows what the selected players think. A result leaves it clear. */
   const drawn = $derived(
-    isCovered
-      ? []
-      : (shown ?? [])
-          .filter(([player]) => pov === undefined || pov === player)
-          .map(([, each]) => each),
+    isCovered ? [] : (shown ?? []).filter(([player]) => !pov.length || pov.includes(player)),
   );
   const palette = $derived(colors.map(colorOf));
 
@@ -97,7 +98,7 @@
         {colors}
         {pov}
         {wins}
-        onlook={canLook && frame.visible ? (player) => (pov = player) : undefined}
+        onlook={canLook && frame.visible ? (players) => (pov = players) : undefined}
       />
     </div>
     {#if thoughts}
@@ -105,7 +106,7 @@
         <button
           type="button"
           aria-pressed={settings.showsThoughts}
-          title="Show what each bot expects and plans"
+          title="Show what each bot expects and may do next. A bot reports after its opening, from about turn 25."
           onclick={() => onthoughts(!settings.showsThoughts)}
         >
           <Icon name="eye" />Bot Thoughts

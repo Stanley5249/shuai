@@ -1,4 +1,5 @@
 import { indexThoughts, ReplayFrames } from "./history.ts";
+import { nextPov } from "./frame.ts";
 import type { GameUpdate } from "./frame.ts";
 import type { Thoughts } from "./draw.ts";
 
@@ -20,7 +21,8 @@ export class Playback {
   isPlaying = $state(false);
   speed = $state(1);
   stepSize = $state<1 | 2 | 50>(1);
-  pov = $state<number>();
+  /** The players whose sight is on the board, or none for the whole map. */
+  pov = $state.raw<readonly number[]>([]);
   readonly #byTurn;
   readonly frame = $derived.by(() => this.#history.at(this.index));
 
@@ -54,9 +56,7 @@ export class Playback {
   }
 
   cyclePov() {
-    if (!this.frame.visible) return;
-    const next = (this.pov ?? -1) + 1;
-    this.pov = next < this.replay.usernames.length ? next : undefined;
+    if (this.frame.visible) this.pov = nextPov(this.pov, this.replay.usernames.length);
   }
 
   toggle() {

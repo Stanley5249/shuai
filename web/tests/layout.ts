@@ -28,7 +28,10 @@ const update = (turn: number) => ({
     tiles: 200,
     dead: false,
   })),
-  rawVisible: Array.from({ length: TILES }, (_, tile) => (tile < TILES / 2 ? 1 : 2)),
+  // Each player sees one half, and nobody sees the first tile of the second half.
+  rawVisible: Array.from({ length: TILES }, (_, tile) =>
+    tile === TILES / 2 ? 0 : tile < TILES / 2 ? 1 : 2,
+  ),
 });
 const replay = {
   id: "a",
@@ -264,6 +267,17 @@ try {
     );
   }
 
+  /** Whether the map has the color of fog, which is #393939. */
+  const showsFog = () =>
+    page.locator("canvas").evaluate(async (canvas) => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (!(canvas instanceof HTMLCanvasElement)) throw new Error("Expected a map canvas");
+      const pixels = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+      return pixels?.some(
+        (red, i) => i % 4 === 0 && red === 57 && pixels[i + 1] === 57 && pixels[i + 2] === 57,
+      );
+    });
+
   const options = page.getByRole("button", { name: "Replay Options" });
 
   async function checkMenu() {
@@ -404,7 +418,11 @@ try {
     const beforePov = await stage.boundingBox();
     await pov.first().check();
     assert.deepEqual(await mapColors(), [true, false]);
+    // Everyone together still leaves the fog that nobody sees through.
     await page.getByText("You", { exact: true }).click();
+    assert.deepEqual(await mapColors(), [true, true]);
+    assert(await showsFog(), "two players together see the whole map");
+    await pov.first().uncheck();
     assert.deepEqual(await mapColors(false), [false, true]);
     assert.deepEqual(await stage.boundingBox(), beforePov);
     await page.keyboard.press("ArrowRight");
@@ -414,10 +432,16 @@ try {
     assert(await pov.last().isChecked());
     await page.getByRole("button", { name: "Show full map" }).click();
     assert.deepEqual(await mapColors(), [true, true]);
+    assert(!(await showsFog()), "the full map has fog");
+    await page.getByRole("button", { name: "Show the sight of all players" }).click();
+    assert.equal(await page.getByRole("checkbox", { checked: true }).count(), 2);
+    assert(await showsFog(), "all players together see the whole map");
+    await page.getByRole("button", { name: "Show full map" }).click();
     await wins("50%", "40%");
-    for (const player of [0, 1, undefined]) {
+    for (const player of [0, 1, "both", undefined]) {
       await page.keyboard.press("p");
       assert.deepEqual(await mapColors(), [player !== 1, player !== 0]);
+      assert.equal(await showsFog(), player !== undefined);
     }
   }
 
@@ -593,6 +617,8 @@ try {
       send("game_update", { ...update(9), map_diff: [2 + 2 * TILES] });
       await page.getByText("Turn 4.").waitFor();
     });
+    // The last report of a bot that fell silent says nothing about this turn.
+    await wins("", "");
     // Pick two CSS pixels inside the last column at fractional scale.
     assert.deepEqual(await mapColors(), [true, true]);
     const bounds = await stage.boundingBox();

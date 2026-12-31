@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { EMPTY, FOG, FOG_OBSTACLE, MOUNTAIN } from "./board.ts";
 import { click, move, step } from "./cursor.ts";
-import { advance, seenBy } from "./frame.ts";
+import { advance, nextPov, seenBy } from "./frame.ts";
 import type { GameUpdate } from "./frame.ts";
 import { indexThoughts, ReplayFrames } from "./history.ts";
 import { formatTurn, parseTurn } from "./turn.ts";
@@ -65,7 +65,7 @@ test("an update changes only what it names", () => {
 });
 
 test("fog hides what a player does not see", () => {
-  const { armies, terrain, cities, generals } = seenBy(FRAME, 0);
+  const { armies, terrain, cities, generals } = seenBy(FRAME, [0]);
   expect(armies).toEqual([5, 3, 0, 0, 0, 0, 0, 0]);
   expect(terrain).toEqual([0, 0, EMPTY, FOG_OBSTACLE, EMPTY, MOUNTAIN, FOG, FOG]);
   expect(cities).toEqual([]);
@@ -104,17 +104,46 @@ test("readRoute handles malformed percent-encoding without throwing", () => {
 test("a defeated player sees the revealed map even when their visibility mask is empty", () => {
   const scores = [0, 1, 2].map((i) => ({ i, dead: i === 1, total: 0, tiles: 0 }));
   const frame = { ...FRAME, scores, visible: FIRST.rawVisible?.map((mask) => mask & ~2) };
-  expect(seenBy(frame, 1)).toBe(frame);
-  expect(seenBy(frame, 0).generals).toEqual([0, -1]);
+  expect(seenBy(frame, [1])).toBe(frame);
+  expect(seenBy(frame, [0]).generals).toEqual([0, -1]);
   const won = { ...frame, scores: scores.slice(0, 2) };
-  expect(seenBy(won, 0)).toBe(won);
+  expect(seenBy(won, [0])).toBe(won);
 });
 
 test("switching POV never masks the next player's source frame", () => {
-  const first = seenBy(FRAME, 0);
-  expect(seenBy(FRAME, 1).generals).toEqual([-1, 7]);
-  expect(seenBy(FRAME, undefined).generals).toEqual([0, 7]);
-  expect(seenBy(FRAME, 0)).toEqual(first);
+  const first = seenBy(FRAME, [0]);
+  expect(seenBy(FRAME, [1]).generals).toEqual([-1, 7]);
+  expect(seenBy(FRAME, []).generals).toEqual([0, 7]);
+  expect(seenBy(FRAME, [0])).toEqual(first);
+});
+
+test("every choice of players shows the tiles that any of them sees", () => {
+  // Three players on eight tiles. Nobody sees the last one.
+  const visible = [1, 2, 4, 3, 5, 6, 7, 0];
+  const scores = [0, 1, 2].map((i) => ({ i, dead: false, total: 0, tiles: 0 }));
+  const terrain = Array<number>(8).fill(EMPTY);
+  const frame = { ...FRAME, scores, visible, terrain, cities: [] };
+  const seen = (players: number[]) =>
+    seenBy(frame, players).terrain.flatMap((each, tile) => (each === FOG ? [] : [tile]));
+  for (let mask = 1; mask < 8; mask++) {
+    const players = [0, 1, 2].filter((player) => mask & (1 << player));
+    const any = new Set(players.flatMap((player) => seen([player])));
+    expect(seen(players)).toEqual([...any].toSorted());
+    expect(seen(players.toReversed())).toEqual(seen(players));
+  }
+  expect(seen([0, 1, 2])).not.toContain(7);
+  expect(seen([])).toContain(7);
+  // A defeated player adds nothing to the others.
+  frame.scores = scores.map((score) => ({ ...score, dead: score.i === 2 }));
+  expect(seen([0, 1, 2])).toEqual(seen([0, 1]));
+});
+
+test("P goes through each player, all of them and the whole map", () => {
+  expect(nextPov([], 3)).toEqual([0]);
+  expect(nextPov([0], 3)).toEqual([1]);
+  expect(nextPov([2], 3)).toEqual([0, 1, 2]);
+  expect(nextPov([0, 2], 3)).toEqual([]);
+  expect(nextPov([0], 1)).toEqual([]);
 });
 
 test("fog only marks a fallen general as a city after seeing the city", () => {
@@ -131,8 +160,8 @@ test("fog only marks a fallen general as a city after seeing the city", () => {
     rawVisible: Array<number>(8).fill(3),
   });
   const later = advance(discovered, { ...fall, cities_diff: [2] });
-  expect(seenBy(later, 0).terrain[7]).toBe(FOG_OBSTACLE);
-  expect(seenBy(hidden, 0).terrain[7]).toBe(FOG);
+  expect(seenBy(later, [0]).terrain[7]).toBe(FOG_OBSTACLE);
+  expect(seenBy(hidden, [0]).terrain[7]).toBe(FOG);
 });
 
 test("bot reports keep the last decision for each turn and player", () => {

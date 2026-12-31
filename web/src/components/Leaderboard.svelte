@@ -7,13 +7,13 @@
     player?: number | undefined;
     usernames: string[];
     colors: number[];
-    /** The player whose view is on the board. Without `onlook`, nobody can choose. */
-    pov?: number | undefined;
+    /** The players whose sight is on the board. Without `onlook`, nobody can choose. */
+    pov?: readonly number[];
     /** The chance to win that each bot gives itself. Without it, the table has no such column. */
     wins?: ReadonlyMap<number, number> | undefined;
-    onlook?: ((player: number | undefined) => void) | undefined;
+    onlook?: ((players: readonly number[]) => void) | undefined;
   };
-  let { player, scores, usernames, colors, pov, wins, onlook }: Props = $props();
+  let { player, scores, usernames, colors, pov = [], wins, onlook }: Props = $props();
   const id = $props.id();
 </script>
 
@@ -25,10 +25,9 @@
           <button
             class="pov"
             type="button"
-            title="Show the full map"
-            aria-label="Show full map"
-            disabled={pov === undefined}
-            onclick={() => onlook(undefined)}
+            title={pov.length ? "Show the full map" : "Show what all players see together"}
+            aria-label={pov.length ? "Show full map" : "Show the sight of all players"}
+            onclick={() => onlook(pov.length ? [] : scores.map(({ i }) => i))}
           >
             POV
           </button>
@@ -49,8 +48,10 @@
               id={`${id}-${i}`}
               type="checkbox"
               aria-label={`Show what ${usernames[i] ?? ""} sees`}
-              checked={pov === i}
-              onchange={({ currentTarget }) => onlook(currentTarget.checked ? i : undefined)}
+              checked={pov.includes(i)}
+              onchange={({ currentTarget }) =>
+                onlook(currentTarget.checked ? [...pov, i] : pov.filter((each) => each !== i))
+              }
             />
           </td>
         {/if}

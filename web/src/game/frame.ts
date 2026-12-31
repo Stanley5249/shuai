@@ -79,19 +79,24 @@ export function advance(previous: Frame | undefined, update: GameUpdate): Frame 
   };
 }
 
-/** Covers a whole map with the fog of one player. */
-export function seenBy(frame: Frame, player: number | undefined): Frame {
-  const { visible, cities } = frame;
-  if (player === undefined || !visible) return frame;
-  if (frame.scores.some(({ i, dead }) => i === player && dead)) return frame;
-  if (frame.scores.length > 1 && frame.scores.every(({ i, dead }) => i === player || dead)) {
-    return frame;
-  }
-  const sees = (tile: number) => ((visible[tile] ?? 0) & (1 << player)) !== 0;
+/**
+ * Covers a whole map with the fog that some players share. Together they see what any of them sees.
+ * No players means nobody's fog, so it shows the whole map.
+ */
+export function seenBy(frame: Frame, players: readonly number[]): Frame {
+  const { visible, cities, scores } = frame;
+  if (!players.length || !visible) return frame;
+  const isDead = (player: number) => scores.some(({ i, dead }) => i === player && dead);
+  // The game reveals the map to a defeated player, but that view adds nothing to those who play on.
+  const watching = players.filter((player) => !isDead(player));
+  if (!watching.length) return frame;
+  if (scores.length > 1 && scores.filter(({ dead }) => !dead).length < 2) return frame;
+  const eyes = watching.reduce((mask, player) => mask | (1 << player), 0);
+  const sees = (tile: number) => ((visible[tile] ?? 0) & eyes) !== 0;
   const hidden = new Set(
     cities.filter((tile) => {
       const known = frame.fallen.get(tile);
-      return known === undefined || (known & (1 << player)) !== 0;
+      return known === undefined || (known & eyes) !== 0;
     }),
   );
   const fog = (tile: number) =>
@@ -103,4 +108,12 @@ export function seenBy(frame: Frame, player: number | undefined): Frame {
     cities: cities.filter(sees),
     generals: frame.generals.map((tile) => (sees(tile) ? tile : -1)),
   };
+}
+
+/** The next choice of eyes: each player alone, then all of them together, then the whole map. */
+export function nextPov(pov: readonly number[], players: number): number[] {
+  const [first = -1] = pov;
+  if (pov.length > 1) return [];
+  if (first + 1 < players) return [first + 1];
+  return players > 1 ? Array.from({ length: players }, (_, player) => player) : [];
 }

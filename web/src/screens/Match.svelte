@@ -11,7 +11,7 @@
   let { room, stage, live }: Props = $props();
 
   let map = $state<GameMap>();
-  let pov = $state<number>();
+  let pov = $state.raw<readonly number[]>([]);
   let isSurrendering = $state(false);
   /** The stage whose message the user closed. */
   let dismissed = $state<Stage["name"]>("playing");

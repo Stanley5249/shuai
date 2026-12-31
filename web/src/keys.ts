@@ -107,7 +107,7 @@ export const REPLAY_KEYS: Key<{ playback: Playback; exit: () => void }>[] = [
   { label: "Esc", does: "Exit replay", codes: ["Escape"], run: ({ exit }) => exit() },
   {
     label: "P",
-    does: "Next player view, then the full map",
+    does: "Next player's sight, all, full map",
     codes: ["KeyP"],
     run: ({ playback }) => playback.cyclePov(),
   },
