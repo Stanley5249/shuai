@@ -24,6 +24,29 @@ A one-round self-play check with `SHUAI_SHAPE=small` and seed 731 produced 27 ro
 
 TT-Metal warned about temporary allocations while a trace existed. The worker reads the reductions and releases temporary tensors before the next replay. Keep the weight comparison when changing this lifetime. See [training queries](../evaluation.md#diagnose-a-training-update).
 
+## How long does the host wait for answers?
+
+Longer than the card needs to compute them, until December 31. A recording of the trainer showed 1.3 ms for a trace that answers half of the boards, then about 1.4 ms on the same queue to read 6.3 MB. Every page held one token, 192 bytes. The table times a read of 3.1 MB from each chip.
+
+| Page    |  Median |
+| ------- | ------: |
+| 192 B   | 1.63 ms |
+| 384 B   | 0.84 ms |
+| 768 B   | 0.54 ms |
+| 3,072 B | 0.62 ms |
+
+The worker now reshapes answers to pages of 16 tokens, which costs 0.08 ms. Forty rounds of PPO from `N12000` gave the same metrics bit for bit in each version:
+
+| Version                                                             |    Play | Whole round |
+| ------------------------------------------------------------------- | ------: | ----------: |
+| One token per page                                                  | 0.504 s |     0.762 s |
+| Reads overlap the next trace                                        | 0.461 s |     0.730 s |
+| 16 tokens per page                                                  | 0.403 s |     0.655 s |
+| Both                                                                | 0.439 s |     0.684 s |
+| 16 tokens per page, inputs of one half before the read of the other | 0.524 s |     0.772 s |
+
+For the overlap, inputs moved to the queue of the traces, where each write waited for the running trace. The recordings are flights 606 and 607. CPU games beside the trainer made a round up to 15% slower, so time both alone.
+
 ## Development games
 
 The AVX2 arena changes in `9a3534d` and `10faa20` kept game outcomes and tick counts fixed in the following comparisons. The first two used v24-base rounds 60 and 40. The search comparison used round 60 on both sides.

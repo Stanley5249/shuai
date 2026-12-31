@@ -4,7 +4,7 @@ The plan below was fixed before the first round. Later rules were written before
 
 ## What came out of it?
 
-Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The same cycle from `M3000` gave `M6000` (`5933ba4786d5`), which beats both. The policy still almost never buys a city by itself. Neither lessons nor a reward for cities changed that. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
+Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The same cycle from `M3000` gave `M6000` (`5933ba4786d5`), which beats both. One long run from there did better than a third cycle and gave `N12000` (`46653d585292`). Another 9,000 rounds gave `N21000` (`ec8c0096c054`), the strongest network so far. The policy still almost never buys a city by itself. Lessons, a reward for cities and forced tries did not change that. Its critic misses most of what a good purchase gains. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
 
 ## Correction: the first round used games of Human.exe
 
@@ -151,6 +151,23 @@ Mostly from the mean. Each part of `M6000` played `M3000` on the same 200 genera
 
 The restarted arms are weaker alone, yet the mean with them scored highest. The intervals overlap, so 400 games cannot show that the restarted arms add strength to the mean.
 
+## Is one long run better than another cycle?
+
+Yes, with one seed. Both started from `M6000`, had the same settings and trained for 12,000 rounds in total. The third cycle was four arms of 3,000 rounds and their mean. The long run restarted a quarter of its games from midgames, which is the same share of restarts overall. Its candidate is the mean of rounds 10,200 to 12,000. The rules were written before the runs. Each match has 800 generated map pairs, with search off.
+
+| Match | Wins, losses, draws | Score | Held-out positions, change from the opponent |
+| --- | --: | --- | --: |
+| Third cycle against `M6000` | 851-749-0 | 53.2% [50.8, 55.6] | +1.7 [0.2, 3.3] |
+| Long run, `N12000`, against `M6000` | 945-651-4 | 59.2% [56.8, 61.3] | +6.5 [5.0, 8.1] |
+| `N12000` against the third cycle | 909-689-2 | 56.9% [54.7, 59.2] |  |
+| 9,000 more rounds, `N21000`, against `N12000` | 919-678-3 | 57.5% [55.2, 59.7] | +2.4 [0.9, 3.8] |
+
+`N12000` also beat L20000 by 543-256-1, or 67.9% [64.6, 71.1]. The learning rate falls to a tenth over each run, so short arms spend much of their time at a low rate. That may be why they gain less.
+
+In training, its win rate against five fixed older networks rose from 61% to 75%, and the error of the value fell from 0.030 to 0.027 after a rise to 0.034. The win rate in the metrics also counts snapshots of the same run, which get stronger, so it hides part of this.
+
+The runs are `b1434342300eadeb` and `92a33cc6f365eb92` (`mixed`, seeds 953 and 954), `020a20cfdd765c40` and `f0094be4bb232211` (`full`), `6216b4b3f5df2ef4` (long, seed 955) and `5d7d849ffa839b7f` (9,000 more, seed 956).
+
 ## Does longer training lead to purchases?
 
 Not so far. Each network played itself for 200 games on development maps with sampled moves. A loop is a move taken back at least eight times in a row.
@@ -163,8 +180,12 @@ Not so far. Each network played itself for 200 games on development maps with sa
 | Run L, mean up to round 13,000 |                      5.5% |              0.5% |
 | L20000, 400 games              |                      4.0% |              1.8% |
 | `M6000`                        |                      4.0% |              2.0% |
+| Third cycle                    |                      7.0% |              3.5% |
+| `N12000`                       |                      6.0% |              3.0% |
 
-These are few events, so a slow rise could hide in them. Run L was still learning when it stopped. Its win rate against its league rose from 61% in the first 2,000 rounds to 79% by round 18,000, then stayed level while the learning rate fell to its end. The gradient norm was above the clip of 0.5 throughout and says little about progress.
+These are few events, so a slow rise could hide in them. `N12000` almost never takes a city that it stands beside: 0.5% within 30 ticks, over 59 held-out positions with a good purchase.
+
+Run L was still learning when it stopped. Against the fixed network V4800 its win rate in training rose in every 4,000 rounds: 45%, 57%, 66%, 76% and 81%. The gradient norm was above the clip of 0.5 throughout and says little about progress.
 
 ## Can the search teach the policy?
 
@@ -206,6 +227,20 @@ For the 11 distant stacks of 40 to 50 troops, buying gained 14.8 points [5.5, 23
 
 Neither network bought the city by itself at any of these positions. A policy that gives a capture almost no chance never sees how it ends.
 
+### When does buying pay?
+
+A stronger network does not make these purchases useless. In 59 held-out positions where an earlier network had gained by buying, `N12000` won 57.1% after the purchase and 32.0% with its own moves, a gain of 25.1 points [18.8, 31.3]. The positions were chosen for this, so the number says nothing about an average game.
+
+The 128 development positions can also be split by how likely the player was to win. Six networks related to `M3000` played them. Three gave the odds and the other three the gain, so luck cannot appear in both. This split was made after the games.
+
+| Win rate without buying | Enemy 8 or more steps away |             4 to 7 |           3 or fewer |
+| ----------------------- | -------------------------: | -----------------: | -------------------: |
+| Below 35%               |          +13.6 [0.1, 30.8] | +22.9 [10.6, 34.3] |    +3.1 [-4.6, 10.8] |
+| 35% to 65%              |          +17.0 [9.7, 24.8] |  +8.0 [-5.8, 20.8] |  -14.7 [-26.4, -2.0] |
+| Above 65%               |         +14.5, 4 positions | -12.8 [-28.2, 0.9] | -37.8 [-53.6, -20.9] |
+
+A city is a chance to come back. For these networks it gives away a lead when the enemy is near.
+
 ## Does it win in different ways?
 
 Little evidence says so. In 200 sampled games against L20000, `M3000` won 121. It won 30 before tick 300, took a city in 10 wins and came back from at least 50 ticks behind in 5. The games lasted 489 ticks at the median, 944 at the 90th percentile and 1,381 at most.
@@ -246,6 +281,30 @@ No. Two arms continued `M3000` for 2,000 rounds with restarts and seed 941. One 
 
 The test scores differ by -0.2 points [-1.9, 1.4]. A reward for owning a city cannot help a policy that never tries one. On the same maps `M3000` had scored 57.6%, so 2,000 more rounds with restarts lost full-game strength in both arms, as they did before. This is one seed at one strength of the reward.
 
+## Can training try the purchase itself?
+
+Not in two short tries. The policy takes a nearby city in 0.5% of games, so ordinary games hold almost no purchases to learn from. The setting `explore` gave a learner who could pay for a city a small chance per tick to walk to the nearest one and buy it. The gradient then judged those moves by what followed. Half of the restarts began just before one of 393 purchases that had won in short games. Both runs started from `N12000` with seed 971. They were planned for 1,500 rounds. The code is only in commit `1ca3563`, because the tries failed.
+
+| Run | Rounds | Chance of the purchase under the policy | What happened |
+| --- | --: | --- | --- |
+| `fbb235d5aeb2d2cc`, `explore=0.01` | 133 | fell from 0.6% to 0.03% | The entropy rose from 0.36 to 0.6, and the guard stopped it |
+| `b725dad44125a2a4`, `explore=0.003` | 369 | 0.6% to 1.0% on average, without a trend | Stable, but stopped by a rule written before the run |
+
+The first run pushed 500 to 800 explored moves per round down at full weight, although the policy never plays them. That shook the rest of the network. The second run learned only from explored moves that turned out better than expected. About 20% did.
+
+The critic explains part of this. On average it saw a capture as a loss of 9 points of win rate. The same 59 held-out positions show that it misses good purchases. There `N12000` wins 57.1% after buying and 32.0% with its own moves, while its critic gives both 48% at the start.
+
+| Ticks after the start | Critic, buying minus own moves | Real difference at the end |
+| --------------------: | -----------------------------: | -------------------------: |
+|                    10 |               -3.2 [-6.9, 0.4] |                            |
+|                    25 |               -0.5 [-4.4, 3.4] |                            |
+|                    50 |               +2.6 [-2.0, 6.9] |                            |
+|                   100 |               +6.4 [1.5, 11.3] |         +25.1 [18.8, 31.3] |
+
+With `lambda=0.90` most of the credit for a move comes from the critic within about ten ticks, so a good purchase looks like a small mistake. A next try should judge a purchase by the result of the game. It should also offer purchases only where they pay, such as a distant enemy or a losing position.
+
+These positions were chosen because buying had paid, so they show the error on good purchases, not on all of them.
+
 ## Can the search offer the city?
 
 Yes, and it wins games. The policy never proposes a purchase, so the rollouts never compared one. With `purchases=true` the search tries one more candidate, which sends the largest stack to the nearest city within reach if it can pay the price. The rollouts still decide, and nothing forces a capture.
@@ -276,3 +335,16 @@ The existing bot, `rollout:L20000`, played ten public 1v1 games, all against one
 Over all its games of that day L20000 won 16 and lost 29 against this player. `rollout[purchases=true]:M3000` then played it ten times and won six, with decisions of at most 314 ms and no missed deadline. Ten games cannot show an improvement.
 
 The rest of that session is invalid. A training run started on the same computer after the tenth game. The bot then skipped 32% of the ticks, missed 63 deadlines and lost 21 of 22 games. Never train while the bot plays live.
+
+`rollout[purchases=true]:N21000` played alone on December 31 for almost two hours. It won 13 and lost 7, or 65% [43, 82]. It missed no deadline, took at most 309 ms for a decision and skipped 0.3% of the ticks.
+
+| Opponent    | Wins, losses |
+| ----------- | -----------: |
+| Pipe Dreams |          5-6 |
+| FuzzyWuzzy  |          4-0 |
+| lillia      |          4-0 |
+| zjxapdsat   |          0-1 |
+
+The seventh loss is `k827_au5T`. The bot had rated its chances at about 2% since tick 516, but the opponent had not finished by tick 2,345. The session was over its time, so the bot surrendered. The account stood at rank 20 with 80.2 stars, after 22 at the end of the invalid session and 15 before it. The opponents differ from those of the earlier sessions, so this does not show that `N21000` is stronger on the ladder.
+
+In one of the 19 finished games the bot moved a stack back and forth ten times, and it won that game. Purchases are unknown. The public replay files now refuse all downloads, and the bot does not record cities itself.
