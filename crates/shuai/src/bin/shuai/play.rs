@@ -133,7 +133,8 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
             }
             account = Some(user_id(name).await?);
             let room = room.unwrap_or_else(random_room_id);
-            let page = format!("https://generals.io/games/{room}");
+            let site = Url::parse("https://generals.io").expect("the address is valid");
+            let page = room_page(site, &room);
             (bots, official(), QueueMode::Custom(room), Some(page))
         }
         Mode::Custom {
@@ -154,9 +155,8 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
                 (url, setting(Setting::Room).await?)
             };
             let room = (room.or(default_room)).unwrap_or_else(|| DEFAULT_ROOM.to_owned());
-            let watches = if bots.len() > 1 { "?watch" } else { "" };
-            let page = url.join(&format!("/games/{room}{watches}"));
-            let page = page.into_diagnostic()?.to_string();
+            let mut page = room_page(url.clone(), &room);
+            page.set_query((bots.len() > 1).then_some("watch"));
             (bots, url, QueueMode::Custom(room), Some(page))
         }
     };
@@ -188,7 +188,7 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
         // An earlier page would show a room without the bots.
         println!("Open {page}");
         if opens_page {
-            crate::open_page(&page);
+            crate::open_page(page.as_str());
         }
     }
     let mut known = account.or_else(|| identity_at(&endpoint));
@@ -196,14 +196,29 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
         let guest = || format!("{:032x}", fastrand::u128(..));
         let user_id = known.take().unwrap_or_else(guest);
         let session = Session::connect(endpoint.clone(), user_id, queue.clone(), shutdown.clone());
-        let session = session.map(|session| match play.games {
-            Some(games) => session.with_match_limit(games),
-            None => session,
+        let session = session.map(|mut session| {
+            // The name of an account is permanent.
+            if !is_official {
+                session = session.with_username(player.spec.username());
+            }
+            match play.games {
+                Some(games) => session.with_match_limit(games),
+                None => session,
+            }
         });
         enter(player, session, run.as_ref())
     });
     futures_util::future::try_join_all(sessions).await?;
     Ok(())
+}
+
+/// Returns the address of a room, whose name may hold any character.
+fn room_page(mut site: Url, room: &str) -> Url {
+    site.path_segments_mut()
+        .expect("a web address has a path")
+        .clear()
+        .extend(["games", room]);
+    site
 }
 
 /// Creates the research record of the games at generals.io.
@@ -287,11 +302,7 @@ struct BotThoughts {
 
 /// Plays the games of one bot. The ones with a `run` are at generals.io.
 async fn enter(player: &Player, session: Result<Session>, run: Option<&Run>) -> Result<()> {
-    let mut session = session?;
-    if run.is_none() {
-        session = session.with_username(player.spec.username());
-    }
-    session
+    session?
         .run(async |context: MatchContext<'_>| {
             let start = &context.start;
             let me = usize::try_from(start.player_index).ok();
@@ -452,6 +463,13 @@ mod tests {
         ] {
             parse(line).unwrap_err();
         }
+    }
+
+    #[test]
+    fn a_link_leads_to_the_room_of_the_bots() {
+        let site = Url::parse("http://127.0.0.1:9/").unwrap();
+        let page = room_page(site, "a/b ?c");
+        assert_eq!(page.as_str(), "http://127.0.0.1:9/games/a%2Fb%20%3Fc");
     }
 
     #[tokio::test]

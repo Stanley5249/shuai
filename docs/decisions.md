@@ -74,7 +74,7 @@ The server speaks a small subset of Socket.IO, written by hand on top of `axum`.
 
 `shuai play` and `shuai join` were two ways to put a bot in a room, with their own options and defaults. A type for the place then decided the account, the room, the thoughts and the record in ten spots. Now `shuai play` takes a mode with its name at generals.io, and one match turns it into an address, a queue and perhaps an account. A game with an account is recorded.
 
-Two differences had no outside reason, so they are gone. The server says whether it wants the thoughts of bots, so a bot does not need to know which server it plays on. A custom game without a name gets one random room for as long as the bot runs.
+Two differences had no outside reason, so they are gone. The server says whether it wants the thoughts of bots, so a bot does not need to know which server it plays on. At generals.io, a custom game without a name gets one random room for as long as the bot runs.
 
 A user ID works like a password. It only goes to generals.io, or to the address in `GENERALS_IO_ENDPOINT` that came with it.
 

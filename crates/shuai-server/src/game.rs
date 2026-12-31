@@ -9,6 +9,10 @@ use tokio::task::JoinHandle;
 use crate::replays;
 use crate::socket::{Client, ClientId, Event};
 
+/// How many bytes of thoughts a game keeps. Two bots need about 3 MB for 1,000 turns, but a game
+/// may never end.
+const MAX_THOUGHTS: usize = 32 << 20;
+
 /// How a duel ended.
 #[derive(Debug)]
 pub struct Outcome {
@@ -163,7 +167,12 @@ impl Match {
                     return;
                 };
                 let seat = i64::try_from(player).expect("a room has few players");
-                record.push_str(&replays::thoughts_line(seat, thoughts));
+                if record.len() < MAX_THOUGHTS {
+                    record.push_str(&replays::thoughts_line(seat, thoughts));
+                    if record.len() >= MAX_THOUGHTS {
+                        tracing::warn!(id = self.id, "the replay keeps no more thoughts");
+                    }
+                }
                 let thoughts = json!([player, thoughts]);
                 for viewer in self.viewers.iter().filter(|viewer| viewer.wants_thoughts) {
                     viewer.client.emit("bot_thoughts", &thoughts);
@@ -290,6 +299,31 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_game_that_never_ends_stops_keeping_thoughts() {
+        let dir = tempfile::tempdir().unwrap();
+        let players = [0, 1].map(|id| {
+            let (tx, _) = mpsc::unbounded_channel();
+            (id, Client::from_sender(tx), id.to_string())
+        });
+        let clock = tokio::spawn(async {});
+        let setup = random_map(&[1, 2], 7);
+        let mut game = Match::new("r".to_owned(), setup, players.into(), 100, true, clock);
+        game.tick(dir.path());
+        let thoughts = Event {
+            name: "bot_thoughts".to_owned(),
+            data: vec![json!("x".repeat(MAX_THOUGHTS / 2))],
+            ack: None,
+        };
+        let mut sizes = Vec::new();
+        for _ in 0..4 {
+            game.handle(0, &thoughts, dir.path());
+            sizes.push(game.thoughts.as_ref().unwrap().len());
+        }
+        assert!(sizes[0] < sizes[1]);
+        assert_eq!(sizes[1], sizes[3]);
+    }
 
     #[tokio::test]
     async fn duplicate_surrender_does_not_reemit_loss_or_update() {

@@ -19,7 +19,7 @@ Use the root `justfile`. Run `just fmt` before committing, `just check` for a qu
 
 ## Running
 
-`cargo shuai <args>` runs the `shuai` command, and `cargo shuai --help` lists its commands and describes a `<bot>`. `just build-web` updates its page. Only `account register`, `account check` and `play` with `1v1` or `--server generals.io` leave this computer.
+`cargo shuai <args>` runs the `shuai` command, and `cargo shuai --help` lists its commands and describes a `<bot>`. `just build-web` updates its page. Only `account register`, `account check` and `play` with `1v1` or `--server` can leave this computer.
 
 `cargo shuai directory` prints the [data folder](docs/architecture.md#data), which holds the accounts, networks, runs and replays. `uv run scripts/sql.py "FROM runs"` queries every run in it with DuckDB. Never commit weights or replays.
 

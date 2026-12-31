@@ -24,6 +24,9 @@
   let copying = $state<"ready" | "copied" | "failed">("ready");
   let link: HTMLInputElement;
 
+  const quote = (name: string) =>
+    /^[\w.-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
+
   async function copy() {
     link.select();
     try {
@@ -37,7 +40,9 @@
   }
   const address = $derived(`/games/${encodeURIComponent(room.name)}`);
   const command = $derived(
-    "cargo shuai play custom" + (room.name === "shuai" ? "" : ` --room ${room.name}`),
+    // The settings of the command line may name another room, so this always says which one.
+    `cargo shuai play custom --room ${quote(room.name)}` +
+      (["", "8080"].includes(location.port) ? "" : ` --port ${location.port}`),
   );
   const invite = $derived(new URL(address, location.origin).href);
 </script>
