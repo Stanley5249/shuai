@@ -30,6 +30,7 @@ export default {
       "/^border(-(top|right|bottom|left))?$/": [
         "0",
         /^var\(--line-thin\) solid var\(--line-color\)$/,
+        /^var\(--line-check\) solid var\(--player\)$/,
       ],
       "/radius$/": [only("round")],
       "/^transition/": ["var(--motion)"],

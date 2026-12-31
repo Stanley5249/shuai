@@ -67,13 +67,13 @@
 
   --line: 2px;
   --line-thin: 1px;
+  --line-check: 3px;
   --line-inset: -2px;
   --round: 50%;
   --shadow: 2px 2px var(--accent);
   --shadow-button: 3px 3px var(--accent);
   --shadow-outline: inset 0 0 0 1px var(--accent), 3px 3px var(--accent);
   --shadow-inverted: 3px 3px var(--ink);
-  --shadow-title: 3px 3px var(--accent);
   --shadow-heading: 0 2px var(--ink);
   --shadow-key: 1px 2px var(--line-color);
   /* A pressed button lands on its shadow. */
@@ -95,20 +95,23 @@
   --size-check: 13px;
   --size-table: 350px;
   --size-reports: var(--size-table);
-  --size-turn: 168px;
+  --size-turn: 112px;
   --size-row: 33px;
   --size-heading: 33px;
   --size-pov: 50px;
   --size-number: 62px;
-  --size-vote: 100px;
-  --size-left: 212px;
+  --size-left: 164px;
   --size-jump: 64px;
   --size-cap: 26px;
   --size-column: min(354px, 94vw);
   --size-room: min(440px, 94vw);
   --size-copy: 112px;
   /* A full room scrolls inside the list. */
-  --size-seats: 320px;
+  --size-lobby: min(890px, 94vw);
+  --size-seat: min(215px, 47vw - 6px);
+  --size-check-seat: 22px;
+  --size-hint: 40px;
+  --size-logo: 198px;
   --size-options: 94vw;
   --size-search: 240px;
   --size-list: min(720px, 94vw);
@@ -134,15 +137,14 @@
 
 @media (width < 680px) {
   :root {
-    --size-table: min(250px, 100vw - 98px);
+    --size-table: min(250px, 100vw - 80px);
     --size-reports: min(308px, 94vw);
-    --size-turn: 94px;
+    --size-turn: 76px;
     --size-dock-wide: 110px;
     --size-row: 22px;
     --size-heading: 20px;
     --size-pov: 33px;
     --size-number: 44px;
-    --size-vote: 76px;
     --text-score: 12px;
     --space-cell: 2px;
     --space-dock: 64px;

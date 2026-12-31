@@ -10,7 +10,6 @@
 
   type Props = {
     frame: Frame;
-    mode: "Playing" | "Watching" | "Game Over" | "Replay";
     player?: number | undefined;
     usernames: string[];
     colors: number[];
@@ -30,7 +29,6 @@
   };
   let {
     frame,
-    mode,
     player,
     usernames,
     colors,
@@ -66,7 +64,7 @@
 <main>
   <GameMap bind:this={map} board={seen} colors={palette} {marks} {onpick} />
   <div class="strip turn">
-    <span class="cell">Turn {formatTurn(frame.turn)}<small>{mode}</small></span>
+    <span class="cell">Turn {formatTurn(frame.turn)}</span>
     {@render exit()}
   </div>
   <div class="players">

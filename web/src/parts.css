@@ -80,9 +80,25 @@ h1 {
   font-size: var(--text-hero);
 }
 
-/* The site casts this shadow under its whole name. Here it only marks the AI. */
-.ai {
-  text-shadow: var(--shadow-title);
+.logo {
+  width: var(--size-logo);
+  fill: var(--paper);
+}
+
+.logo .crown {
+  stroke: var(--paper);
+}
+
+.logo .shade {
+  fill: var(--muted-ink);
+}
+
+.logo .ai {
+  fill: var(--accent);
+}
+
+.logo .crown.ai {
+  stroke: var(--accent);
 }
 
 .menu p {
@@ -312,15 +328,9 @@ dialog .button:disabled {
 
 /* Wide enough for any turn, so that the exit beside it stays in place. */
 .turn > .cell {
-  justify-content: space-between;
   min-width: var(--size-turn);
   font-size: var(--text-button);
   font-variant-numeric: tabular-nums;
-}
-
-.turn small {
-  font-size: var(--text-small);
-  font-weight: normal;
 }
 
 /* The controls under the map, large enough for a thumb. */
@@ -456,7 +466,7 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
 }
 
-.leaderboard:not(.room *) td.name {
+.leaderboard td.name {
   color: var(--paper);
   background: var(--player);
 }
@@ -479,35 +489,69 @@ input[type="checkbox"] {
   color: var(--ink);
 }
 
-/* The roster of a room is the same table, with taller rows. */
-.room header p {
+/* The players of a room. The box has the color of the player and is checked when ready. */
+.roster {
+  min-height: var(--size-field);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.seat {
+  box-sizing: border-box;
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: center;
+  width: var(--size-seat);
+  height: var(--size-field);
+  padding: 0 var(--space-2);
+  font-weight: normal;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.seat .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The only seat that the user can press. */
+.seat.you {
+  font-weight: bold;
+  box-shadow: var(--shadow-button);
+  transition: var(--motion);
+}
+
+.seat.you:hover:enabled {
+  background: var(--hover);
+}
+
+.seat.you:active:enabled {
+  translate: var(--press);
+  box-shadow: none;
+}
+
+.check {
+  box-sizing: border-box;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--size-check-seat);
+  height: var(--size-check-seat);
+  color: var(--paper);
+  border: var(--line-check) solid var(--player);
+}
+
+.check.ready {
+  background: var(--player);
+}
+
+.room p {
+  min-height: var(--size-hint);
   font-weight: bold;
   color: var(--muted);
-}
-
-.room .leaderboard {
-  width: 100%;
-  font-size: var(--text);
-}
-
-.room .leaderboard td {
-  height: var(--size-field);
-}
-
-.room .vote {
-  width: var(--size-vote);
-  color: var(--muted-ink);
-}
-
-.room td.voted {
-  color: var(--accent);
-}
-
-.room .leaderboard .open {
-  font-weight: normal;
-  white-space: normal;
-  color: var(--paper);
-  background: var(--panel);
 }
 
 /* Dialogs */
@@ -689,5 +733,10 @@ kbd {
 
   .block {
     padding: var(--space-2);
+  }
+
+  .seat {
+    gap: var(--space-1);
+    padding: 0 var(--space-1);
   }
 }

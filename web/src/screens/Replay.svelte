@@ -86,7 +86,6 @@
 
 <Board
   frame={playback.frame}
-  mode="Replay"
   usernames={replay.usernames}
   colors={replay.colors}
   marks={{ thoughts: thoughts.map(([, each]) => each), hidden: settings.hiddenLayers }}

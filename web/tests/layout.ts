@@ -116,7 +116,7 @@ function findFaults(widths: number) {
   const layers = [...document.querySelectorAll("dialog[open]")];
   const root = layers.at(-1) ?? document;
   const parts = [
-    ...root.querySelectorAll("h1, h2, .button, .strip, .leaderboard, .side-button, input"),
+    ...root.querySelectorAll("h1, h2, .button, .strip, .leaderboard, .seat, .side-button, input"),
   ];
   const faults: string[] = [];
   for (const control of root.querySelectorAll(".button, .strip > *, .leaderboard .name")) {
@@ -393,7 +393,6 @@ try {
     await size(".leaderboard", 350, 107);
     await font("td.number", 16, 700);
     await font(".turn .cell", 18, 700);
-    await page.locator(".turn").getByText("Replay", { exact: true }).waitFor();
   }
 
   async function checkPlayerViews() {
@@ -507,12 +506,14 @@ try {
     const vote = page.getByRole("button", { name: /Force Start/ });
     await page.getByText("Force Start 1 / 2").waitFor();
     await check("lobby");
-    await page.getByRole("heading", { name: "Room shuai" }).waitFor();
-    await page.getByText("The game starts when everyone is ready").waitFor();
-    const roster = page.locator(".leaderboard tr");
-    await roster.first().getByText("Ready", { exact: true }).waitFor();
-    await roster.last().getByText("You: Guest").waitFor();
-    await roster.last().getByText("Not ready").waitFor();
+    const seats = page.locator(".seat");
+    await page.getByRole("img", { name: /^A very long name.*, ready$/ }).waitFor();
+    const you = page.getByRole("button", { name: "Guest, you, not ready" });
+    await you.waitFor();
+    // Two players sit side by side, as wide as the button below them.
+    const [left, right] = [await seats.first().boundingBox(), await seats.last().boundingBox()];
+    assert(left && right);
+    assert.deepEqual([left.y, right.x + right.width - left.x], [right.y, 440]);
     await font(".button.large", 24, 700);
     await size(".button.large", 440, 58);
     await size(".invite", 440, 48);
@@ -520,7 +521,7 @@ try {
     await holdsStill("a vote", async () => {
       await vote.click();
       send("queue_update", { ...lobby, numForce: [0, 1], isForcing: true });
-      await roster.last().getByText("Ready", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Guest, you, ready" }).waitFor();
       await page.mouse.move(0, 700);
       await vote.evaluate(async (button) => {
         await Promise.all(button.getAnimations().map((animation) => animation.finished));
@@ -530,8 +531,11 @@ try {
     assert(sent.includes('["set_force_start","shuai",true]'));
     await vote.click();
     send("queue_update", lobby);
-    await roster.last().getByText("Not ready").waitFor();
+    await you.waitFor();
     assert(sent.includes('["set_force_start","shuai",false]'));
+    const votes = sent.length;
+    await you.click();
+    assert.deepEqual(sent.slice(votes), ['["set_force_start","shuai",true]']);
 
     const leave = page.getByRole("link", { name: "Leave Room" });
     assert.equal(await leave.getAttribute("href"), "/");
@@ -543,7 +547,7 @@ try {
 
     await holdsStill("a player who leaves", async () => {
       send("queue_update", { ...lobby, lobbyIndex: 0, usernames: ["Guest"], numForce: [] });
-      await page.getByText("Waiting for another player").waitFor();
+      await page.getByText("Invite a player, or run").waitFor();
     });
     await page.getByText("shuai join <weights>", { exact: true }).waitFor();
     assert(await vote.isDisabled());
@@ -570,7 +574,7 @@ try {
     await page.getByRole("img", { name: "50% to win" }).waitFor();
     assert.deepEqual(await stage.boundingBox(), liveStage);
     await check("game");
-    await page.getByText("Playing", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Surrender" }).waitFor();
     await size(".leaderboard", 350, 107);
     await page.getByText("You: You", { exact: true }).waitFor();
     await holdsStill("a new turn", async () => {
@@ -699,7 +703,7 @@ try {
     assert.equal(await page.getByText(/Force Start/).count(), 0);
     send("game_start", { ...start, playerIndex: -1 });
     send("game_update", update(1));
-    await page.getByText("Watching").waitFor();
+    await page.waitForFunction(() => document.title.startsWith("Watching"));
     await page.getByRole("checkbox").first().check();
     assert.deepEqual(await mapColors(), [true, false]);
     const attacks = sent.filter((event) => event.startsWith('["attack"')).length;

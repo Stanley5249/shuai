@@ -1,5 +1,6 @@
 <script lang="ts">
   import Controls from "../components/Controls.svelte";
+  import Logo from "../components/Logo.svelte";
   import Replays from "../components/Replays.svelte";
   import SideButton from "../components/SideButton.svelte";
   import { router } from "../route.svelte.ts";
@@ -20,7 +21,7 @@
     <SideButton label="Controls" icon="keys" onclick={() => (showsControls = true)} />
   </nav>
   <div class="menu">
-    <h1 aria-label="shuai"><span>shu</span><span class="ai">ai</span></h1>
+    <h1><Logo /></h1>
     <p>Protect your general. Capture enemy bots.</p>
     <form onsubmit={play}>
       <input

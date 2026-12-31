@@ -50,9 +50,13 @@ async function answers() {
 
 async function voteAll(pages: readonly Page[]) {
   await Promise.all(pages.map((page) => page.goto(`${SITE}/games/shuai`)));
-  await Promise.all(pages.map((page) => page.getByText("everyone is ready").waitFor()));
+  await Promise.all(
+    pages.map((page) =>
+      page.getByText("Force Start 0 / 2").and(page.locator(":enabled")).waitFor(),
+    ),
+  );
   for (const page of pages) await button(page, /Force Start/).click();
-  await Promise.all(pages.map((page) => page.getByText("Playing").waitFor()));
+  await Promise.all(pages.map((page) => button(page, "Surrender").waitFor()));
 }
 
 /** What went wrong since the last look. The missing replay is on purpose. */
@@ -85,7 +89,7 @@ async function enter(page: Page, name: string) {
   await page.goto(SITE);
   await page.getByLabel("Username").fill(name);
   await button(page, "PLAY").click();
-  await page.getByText(`You: ${name}`).waitFor();
+  await button(page, `${name}, you`).waitFor();
 }
 
 /** Reports in the format that `shuai join` keeps, for a replay without a bot. */
@@ -113,10 +117,10 @@ async function tour(one: Page, two: Page) {
   await picture(one, "03-room-alone");
   await enter(two, "Barricaded Border");
   await button(two, /Force Start/).click();
-  await Promise.all([one, two].map((page) => page.getByText("Ready", { exact: true }).waitFor()));
+  await Promise.all([one, two].map((page) => page.getByText("Force Start 1 / 2").waitFor()));
   await Promise.all([picture(one, "04-room"), picture(two, "04-room-phone")]);
   await button(one, /Force Start/).click();
-  await one.getByText("Playing").waitFor();
+  await button(one, "Surrender").waitFor();
   await one.waitForTimeout(2000);
   await Promise.all([picture(one, "05-play"), picture(two, "05-play-phone")]);
   await one.keyboard.press("Escape");
@@ -161,7 +165,11 @@ async function reconnect(one: Page, two: Page) {
   await picture(one, "13-no-server");
   server = serve();
   await answers();
-  await Promise.all([one, two].map((page) => page.getByText("everyone is ready").waitFor()));
+  await Promise.all(
+    [one, two].map((page) =>
+      page.getByText("Force Start 0 / 2").and(page.locator(":enabled")).waitFor(),
+    ),
+  );
 }
 
 /** Rules that hold on every screen. Returns the broken ones. */
@@ -186,7 +194,9 @@ function findBroken(mayLeave: boolean) {
     const [r = 0, g = 0, b = 0] = [red, green, blue].map((part) => (part / 255) ** 2.2);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
   };
-  for (const part of root.querySelectorAll(".button:enabled, a.button, .strip > *, td, th")) {
+  for (const part of root.querySelectorAll(
+    ".button:enabled, a.button, .strip > *, .seat, td, th",
+  )) {
     const { color, backgroundColor } = getComputedStyle(part);
     if (!part.textContent.trim() || part.getAnimations().length || backgroundColor.endsWith(", 0)"))
       continue;

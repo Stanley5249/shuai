@@ -9,7 +9,7 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 - Keep the map unframed on a dark background. Fog is a continuous #393939 field with thin black obstacle marks. Bright outlines and grid lines compete with visible armies. Mountains are #acacac. Draw army counts above any tint, so a bot's guess never hides one.
 - Let [Board](../web/src/components/Board.svelte) reserve space for the turn, scores and dock. Fit the map in the remaining area. Drawing and picking must agree at fractional zoom. A change of turn, score, vote or point of view must not shift other controls.
 - Give each container a layout rule. The result dialog sizes to its message and stacks its actions. The dock is one centered row under the map. Replay options open over the map and do not resize it. Avoid per-button offsets and utility classes that depend on the current text.
-- Keep the room to its name, one status line, the link, the roster and Force Start, in one centered column. The roster uses the cells of the leaderboard. Show the bot command only while the player is alone. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
+- Do not write what a control already shows. The room has the link, the players and Force Start. A line of text appears only while the player is alone, watches or has no connection. The turn stands alone at the top left, because the flag, the dock and the POV column tell the modes apart. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
 - Build each control from the cells of the leaderboard, which are square and white with 2px black lines between them. Strips touch the top corners. Teal text signals an action. White on teal marks an active choice or the main action of a dialog. Fill a cell with a player's color only in the scoreboard, as the site does. Elsewhere, a small square of the color stands beside the name.
 - Center text and controls on the axis of their container, as the site does. A list of settings meets at one line, with names on its left and controls on its right.
 - Give each screen one main action. It is a large button on the menu and in the room, the wide key of the dock, or the teal button of a dialog. Other actions are quiet. The control that leaves a screen is always at the top left.
@@ -20,8 +20,8 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 | Screen | Address | What it shows |
 | --- | --- | --- |
 | Menu | `/` | The name, a username, PLAY and Watch Bots. Round buttons at the top right open the replays and the controls |
-| Room | `/games/<room>` | Leave Room at the top left. The room name, its status, the link with Invite, the roster and Force Start with the vote count. `?watch` joins as a spectator |
-| Game | the same | The turn, the mode and a flag to surrender at the top left. The players and Bot Thoughts at the top right. Esc also asks to surrender |
+| Room | `/games/<room>` | Leave Room at the top left. The link with Invite, the players and Force Start with the vote count. `?watch` joins as a spectator |
+| Game | the same | The turn and a flag to surrender at the top left. The players and Bot Thoughts at the top right. Esc also asks to surrender |
 | Replays | `/replays` | One field for a player, ID or link, Open File, and saved games with their time, turns and players. The winner is bold |
 | Replay | `/replays/<id>` | The turn and Exit at the top left. Back, Play, Next and the options with the current speed in the dock. At the end, Restart replaces Play |
 
@@ -78,7 +78,8 @@ Local widths never exceed 94% of the window. The result dialog leaves the board 
 | Leaderboard | Player, Army and Land occupy white cells with 2px black gaps. Players who are out are faded |
 | List and sheet | A teal bar with a centered white title and an X at its right, over a near-white body |
 | Popup and result | A centered title and message over the actions. The result has an X, and the popup needs an answer |
-| Name | `shuai` in white. Only "ai" has the teal shadow that the site puts under its whole name |
+| Name | `shuai` as an outline of Quicksand Bold with a crown for the dot of the i. "shu" has a gray shadow, and "ai" has the teal shadow that the site puts under its whole name |
+| Seat | A player in the room. The box has the color of the player and is checked when the player is ready. The user's own seat has a bold name and a teal shadow, and votes when pressed. Seats fill rows of up to four, or two on a phone |
 | Icon | One set in [Icon](../web/src/components/Icon.svelte), drawn on a 24px tile |
 
 A turn on the site is two updates of the server. A dot after the number marks the second half, so "42." is update 85.
@@ -103,8 +104,8 @@ Live play shows the latest report from each reporting bot. Replay shows only rep
 | --- | --- |
 | Contrast | Buttons use teal text on pale teal when hovered. |
 | Menu and settings | Play and Watch Bots go straight to the local room. Replays and Controls replace the account, social, tournament, leaderboard, shop and settings menus. No ads, chat, announcements or language switch. |
-| Lobby | Show a local room link and colored names. You marks your own name. Each player is Ready or Not ready. Leave Room returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. Run `shuai join <weights>` for the default room or add `--room <name>`. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch Bots. |
-| Board | Use the local simulator's terrain, custom vector symbols and local player colors. The turn strip names the mode and holds Surrender or Exit. Your seat is marked "You". No rank column. The map fits between the controls. Bot reports sit below the scores in both live games and replays. Spectators can select a POV when the server supplies visibility. |
+| Lobby | Show a local room link and one seat for each player, up to 16. Leave Room returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. Run `shuai join <weights>` for the default room or add `--room <name>`. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch Bots. |
+| Board | Use the local simulator's terrain, custom vector symbols and local player colors. The turn strip also holds Surrender or Exit. Your seat is marked "You". No rank column. The map fits between the controls. Bot reports sit below the scores in both live games and replays. Spectators can select a POV when the server supplies visibility. |
 | Results | Show the local server's result and reason. Cap the width at 400px or 94% of the viewport, whichever is less. Long names wrap and short windows scroll inside the dialog. Spectators can watch the next game. The client does not offer account actions or chat history. |
 | Replay | A local file picker and filter replace profile history. POV reset, bot reports and 25x speed are local additions. The options hold less frequent actions. Bot reports start off for each replay, independent of live settings. The options key shows the current speed. The spacebar button shows Play, Pause or Restart. There is no editing, GIF export, share action or map download. |
 | Narrow windows | Move menu shortcuts above the title and put the map below the scores under 680px. Bot reports move above the dock. |

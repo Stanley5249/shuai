@@ -70,7 +70,6 @@
   <Board
     frame={live.frame}
     player={live.player}
-    {mode}
     {usernames}
     colors={playerColors}
     {marks}
