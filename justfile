@@ -52,6 +52,11 @@ test-web: build-web
     bun test --only-failures
     bun tests/layout.ts
 
+# Play the page with two browsers, take pictures of each screen and then act at random.
+[working-directory("web")]
+review-web folder seed="1" steps="300": build-web
+    bun tests/review.ts {{ quote(absolute_path(folder)) }} {{ seed }} {{ steps }}
+
 # Build the page that `shuai play` and `shuai serve` show.
 [working-directory("web")]
 build-web:

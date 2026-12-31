@@ -13,7 +13,7 @@ To investigate an intermittent failure, run `just test-targets --stress-count 10
 
 ## Changing the page
 
-Read the [UI guide](docs/ui.md) before changing controls or styles. Run `just dev` and open `http://localhost:5173`. It reloads the page as you edit. Restart it after changing Rust code. `bun tests/layout.ts` in `web/` checks every screen in widths from 320 to 1920 pixels.
+Read the [UI guide](docs/ui.md) before changing controls or styles. Run `just dev` and open `http://localhost:5173`. It reloads the page as you edit. Restart it after changing Rust code. `bun tests/layout.ts` in `web/` checks every screen in widths from 320 to 1920 pixels. `just review-web <folder>` plays a real game, takes a picture of every screen and then acts at random. The guide explains [how to review a change](docs/ui.md#review-a-change).
 
 ## Changing the bot
 

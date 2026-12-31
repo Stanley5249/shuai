@@ -125,12 +125,14 @@ export class Room {
     const hasWon = this.#won;
     const isDraw = !hasWon && this.stage.name !== "defeated" && survivors.length > 1;
     const names = survivors.map((player) => live.start.usernames[player]).join(" and ");
+    // With more than two players, the others play on, so the end has its own news.
+    const hasRest = live.start.usernames.length > 2;
     this.stage = {
       name: "over",
       live,
       title: hasWon ? "You won!" : isDraw ? "Draw" : "Game Over",
       reason:
-        this.stage.name === "defeated"
+        this.stage.name === "defeated" && !(hasRest && names)
           ? this.stage.reason
           : hasWon
             ? ""

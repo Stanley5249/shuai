@@ -65,35 +65,34 @@
         </span>
       </button>
     </div>
-    <div class="seats">
-      <table class="leaderboard" aria-label="Players">
-        <tbody>
-          {#each players as username, player (player)}
-            {const hasVoted = $derived(lobby?.numForce.includes(player))}
-            <tr>
-              <td
-                class="name"
-                title={username}
-                style:--player={colorOf(lobby?.playerColors[player])}
-              >
-                {lobby?.lobbyIndex === player && !room.isSpectator ? "You: " : ""}{username}
-              </td>
-              <td class={["vote", { voted: hasVoted }]}>{hasVoted ? "Ready" : "Not ready"}</td>
-            </tr>
-          {/each}
-          {#if isAlone}
-            <tr>
-              <td class="open" colspan="2">
-                Add a bot:
-                <code>
-                  shuai join &lt;weights&gt;{room.name === "shuai" ? "" : ` --room ${room.name}`}
-                </code>
-              </td>
-            </tr>
-          {/if}
-        </tbody>
-      </table>
-    </div>
+    {#if lobby}
+      <div class="seats">
+        <table class="leaderboard" aria-label="Players">
+          <tbody>
+            {#each players as username, player (player)}
+              {const hasVoted = $derived(lobby.numForce.includes(player))}
+              <tr>
+                <td class="name" title={username}>
+                  <i class="swatch" style:--player={colorOf(lobby.playerColors[player])}></i>
+                  {lobby.lobbyIndex === player && !room.isSpectator ? "You: " : ""}{username}
+                </td>
+                <td class={["vote", { voted: hasVoted }]}>{hasVoted ? "Ready" : "Not ready"}</td>
+              </tr>
+            {/each}
+            {#if isAlone}
+              <tr>
+                <td class="open" colspan="2">
+                  Add a bot:
+                  <code>
+                    shuai join &lt;weights&gt;{room.name === "shuai" ? "" : ` --room ${room.name}`}
+                  </code>
+                </td>
+              </tr>
+            {/if}
+          </tbody>
+        </table>
+      </div>
+    {/if}
     {#if !room.isSpectator}
       <button
         class={{ button: true, large: true, voted: lobby?.isForcing }}
@@ -127,6 +126,7 @@
     display: grid;
     gap: var(--space-3);
     width: var(--size-room);
+    text-align: center;
     padding: var(--space-room) 0;
   }
 

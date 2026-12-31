@@ -37,6 +37,7 @@
     cursor: isPlaying ? live.cursor : undefined,
     queue: isPlaying ? live.queue : [],
     thoughts: result ? [] : thoughts.map(([, each]) => each),
+    hidden: settings.hiddenLayers,
   });
 
   const cancel = () => (isSurrendering = false);

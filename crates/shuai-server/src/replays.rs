@@ -17,7 +17,9 @@ const LISTED: usize = 100;
 pub struct Entry {
     id: String,
     usernames: Vec<String>,
-    /// The turn after the last move.
+    /// Who won, as places in `usernames`. Nobody has won a game that stopped early.
+    winners: Vec<usize>,
+    /// The turn on which the recording ends.
     turns: u32,
     /// Milliseconds since 1970.
     saved: u128,
@@ -97,9 +99,16 @@ pub fn list(folder: &Path) -> Vec<Entry> {
     files.truncate(LISTED);
     let entries = files.into_iter().filter_map(|(saved, path)| {
         let replay = Replay::decode(&std::fs::read(&path).ok()?).ok()?;
+        let game = replay.finish();
+        let winner = game.winning_team();
+        let teams = replay.setup.teams.iter().enumerate();
         Some(Entry {
+            winners: teams
+                .filter(|&(_, team)| Some(*team) == winner)
+                .map(|(player, _)| player)
+                .collect(),
             id: path.file_stem()?.to_str()?.to_owned(),
-            turns: replay.moves.last().map_or(0, |step| step.turn + 1),
+            turns: game.turn(),
             usernames: replay.usernames,
             saved: saved.duration_since(UNIX_EPOCH).ok()?.as_millis(),
         })
@@ -160,7 +169,6 @@ pub fn play(file: &[u8], thoughts: &[Value]) -> Result<Value, shuai_sim::replay:
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
     use shuai_sim::prelude::{Game, random_map};
 
     use super::*;
@@ -177,6 +185,25 @@ mod tests {
         std::os::unix::fs::symlink("missing", dir.path().join("gone.gior")).unwrap();
         let ids: Vec<_> = list(dir.path()).into_iter().map(|entry| entry.id).collect();
         assert_eq!(ids, ["good"]);
+    }
+
+    #[test]
+    fn the_list_says_who_won_and_when() {
+        let dir = tempfile::tempdir().unwrap();
+        let setup = random_map(&[1, 2], 3);
+        let game = Game::new(&setup).unwrap();
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        let mut replay = Replay::record("open".to_owned(), names, setup, &game);
+        save(dir.path(), &replay).unwrap();
+        replay.id = "won".to_owned();
+        replay.exits = vec![(0, 5)];
+        save(dir.path(), &replay).unwrap();
+        let mut entries = list(dir.path());
+        entries.sort_by(|one, other| one.id.cmp(&other.id));
+        let results: Vec<_> = (entries.into_iter())
+            .map(|entry| (entry.winners, entry.turns))
+            .collect();
+        assert_eq!(results, [(vec![], 0), (vec![1], 5)]);
     }
 
     #[tokio::test]

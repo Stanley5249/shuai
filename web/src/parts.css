@@ -74,8 +74,15 @@ code {
 h1 {
   display: grid;
   align-content: center;
+  grid-auto-flow: column;
+  justify-content: center;
   height: var(--size-hero);
   font-size: var(--text-hero);
+}
+
+/* The site casts this shadow under its whole name. Here it only marks the AI. */
+.ai {
+  text-shadow: var(--shadow-title);
 }
 
 .menu p {
@@ -87,6 +94,15 @@ h1 {
 h2 {
   font-size: var(--text-title);
   overflow-wrap: anywhere;
+}
+
+/* The color of a player, beside a name or a number. */
+.swatch {
+  display: inline-block;
+  flex: none;
+  width: var(--size-swatch);
+  height: var(--size-swatch);
+  background: var(--player);
 }
 
 .muted {
@@ -251,6 +267,10 @@ dialog .button:disabled {
   background: var(--paper);
 }
 
+.strip > label {
+  cursor: pointer;
+}
+
 .strip > :is(a, button) {
   color: var(--accent);
   transition: var(--motion);
@@ -325,13 +345,9 @@ dialog .button:disabled {
 }
 
 .thoughts > * {
+  gap: var(--space-1);
   padding: 0 var(--space-cell);
   font-variant-numeric: tabular-nums;
-}
-
-.thoughts > .player {
-  color: var(--paper);
-  background: var(--player);
 }
 
 .thoughts > .silent {
@@ -344,6 +360,10 @@ dialog .button:disabled {
 
 .invite {
   width: 100%;
+}
+
+.invite > input {
+  text-align: center;
 }
 
 .invite > * {
@@ -436,8 +456,7 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
 }
 
-.leaderboard td.name,
-.chip {
+.leaderboard:not(.room *) td.name {
   color: var(--paper);
   background: var(--player);
 }
@@ -480,9 +499,8 @@ input[type="checkbox"] {
   color: var(--muted-ink);
 }
 
-.room .voted {
-  color: var(--paper);
-  background: var(--accent);
+.room td.voted {
+  color: var(--accent);
 }
 
 .room .leaderboard .open {
@@ -490,12 +508,6 @@ input[type="checkbox"] {
   white-space: normal;
   color: var(--paper);
   background: var(--panel);
-}
-
-.chip {
-  padding: 0 var(--space-1);
-  font-weight: bold;
-  overflow-wrap: anywhere;
 }
 
 /* Dialogs */
@@ -524,6 +536,7 @@ dialog::backdrop {
 }
 
 :is(.list, .sheet) h2 {
+  text-align: center;
   font-size: var(--text-field);
 }
 
@@ -622,35 +635,41 @@ kbd {
 /* Saved games. The link of a row covers the row. */
 .games {
   width: 100%;
-  border-collapse: collapse;
+  background: var(--rule);
+  border-spacing: var(--line-thin);
   font-variant-numeric: tabular-nums;
 }
 
 .games :is(td, th) {
-  padding: var(--space-2) var(--space-1);
-  text-align: start;
+  padding: var(--space-1);
+  text-align: center;
+  overflow-wrap: anywhere;
+  background: var(--sheet);
+}
+
+.games .won {
+  font-weight: bold;
 }
 
 .games th {
+  white-space: nowrap;
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--sheet);
+  box-shadow: var(--shadow-heading);
 }
 
 .games tbody tr {
   position: relative;
-  transition: var(--motion);
 }
 
-.games tbody tr:has(a):hover {
+.games tbody tr:has(a):hover td {
   background: var(--hover);
 }
 
 .games a {
-  font-weight: bold;
-  overflow-wrap: anywhere;
-  color: var(--accent);
+  color: inherit;
+  text-decoration: none;
 }
 
 .games a::after {
@@ -670,10 +689,5 @@ kbd {
 
   .block {
     padding: var(--space-2);
-  }
-
-  /* The time takes more room than it is worth beside long names. */
-  .games :is(td, th):nth-child(3) {
-    display: none;
   }
 }

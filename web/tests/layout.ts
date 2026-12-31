@@ -355,7 +355,7 @@ try {
       assert.equal(await page.locator(".options").count(), 0);
       const thoughts = page.getByRole("button", { name: "Bot Thoughts" });
       await thoughts.click();
-      await page.getByText("50% win").waitFor();
+      await page.getByRole("img", { name: "50% to win" }).waitFor();
       assert.deepEqual(await stage.boundingBox(), map, "the reports move the map");
       await thoughts.click();
     }
@@ -374,9 +374,17 @@ try {
     await check("replay options");
     await options.click();
     await page.getByRole("button", { name: "Bot Thoughts" }).click();
-    await page.getByText("50% win").waitFor();
-    await page.getByText("40% win").waitFor();
+    await page.getByRole("img", { name: "50% to win" }).waitFor();
+    await page.getByRole("img", { name: "40% to win" }).waitFor();
     assert(await showsArmy(1), "a certain guess hides the army on its tile");
+    // Each layer has its own switch, which the browser remembers.
+    const general = page.getByRole("checkbox", { name: "General" });
+    const canvas = () => page.locator("canvas").screenshot();
+    const withLayer = await canvas();
+    await general.uncheck();
+    assert(!withLayer.equals(await canvas()), "the switch does not change the board");
+    assert.equal(await page.evaluate(() => localStorage.getItem("hiddenLayers")), ",General");
+    await general.check();
     await check("replay");
     await page.setViewportSize({ width: 390, height: 844 });
     await size(".leaderboard", 250, 72);
@@ -394,10 +402,10 @@ try {
     const beforePov = await stage.boundingBox();
     await pov.first().check();
     assert.deepEqual(await mapColors(), [true, false]);
-    assert.equal(await page.getByText("40% win").count(), 0);
+    assert.equal(await page.getByRole("img", { name: "40% to win" }).count(), 0);
     await page.getByText("You", { exact: true }).click();
     assert.deepEqual(await mapColors(false), [false, true]);
-    assert.equal(await page.getByText("50% win").count(), 0);
+    assert.equal(await page.getByRole("img", { name: "50% to win" }).count(), 0);
     assert.deepEqual(await stage.boundingBox(), beforePov);
     await page.keyboard.press("ArrowRight");
     assert(await pov.first().isChecked(), "POV should follow the player when the ranking changes");
@@ -406,7 +414,7 @@ try {
     assert(await pov.last().isChecked());
     await page.getByRole("button", { name: "Show full map" }).click();
     assert.deepEqual(await mapColors(), [true, true]);
-    await page.getByText("50% win").waitFor();
+    await page.getByRole("img", { name: "50% to win" }).waitFor();
     for (const player of [0, 1, undefined]) {
       await page.keyboard.press("p");
       assert.deepEqual(await mapColors(), [player !== 1, player !== 0]);
@@ -559,7 +567,7 @@ try {
     const liveStage = await stage.boundingBox();
     await page.getByRole("button", { name: "Bot Thoughts" }).click();
     send("bot_thoughts", 0, { turn: 1, win: 0.5, general: [], moves: [] });
-    await page.getByText("50% win").waitFor();
+    await page.getByRole("img", { name: "50% to win" }).waitFor();
     assert.deepEqual(await stage.boundingBox(), liveStage);
     await check("game");
     await page.getByText("Playing", { exact: true }).waitFor();
@@ -602,7 +610,7 @@ try {
     await results.getByRole("link", { name: "Watch Replay" }).waitFor();
     await page.mouse.move(0, 0);
     await check("game over");
-    assert(!(await page.locator(".thoughts").isVisible()));
+    assert(!(await page.locator(".reports").first().isVisible()));
     assert(!(await page.locator(".dock .strip").isVisible()));
     await results.getByRole("link", { name: "Exit" }).waitFor();
     const popup = await results.boundingBox();
@@ -702,6 +710,21 @@ try {
     await page.getByText("Waiting for the players to start").waitFor();
   }
 
+  async function checkThreePlayers() {
+    await page.goto(`${site}/games/shuai`);
+    await page.getByText("Force Start 1 / 2").waitFor();
+    const usernames = ["Red", "Guest", "Green"];
+    send("game_start", { ...start, playerColors: [0, 1, 2], usernames });
+    const scores = [0, 1, 2].map((i) => ({ i, total: 1, tiles: 1, dead: i !== 2 }));
+    send("game_update", { ...update(1), scores });
+    send("game_lost", { killer: 0 });
+    await page.getByText("You were defeated by Red.").waitFor();
+    await page.getByRole("button", { name: "Keep Watching" }).click();
+    assert.equal(await page.getByRole("dialog").count(), 0);
+    send("game_over");
+    await page.getByText("Green won.").waitFor();
+  }
+
   await checkMenu();
   await openSavedReplay();
   await checkReplayLayout();
@@ -710,6 +733,7 @@ try {
   await checkLobby();
   await checkMatch();
   await checkSpectator();
+  await checkThreePlayers();
 
   assert.deepEqual(
     [...errors].map(([error, width]) => `${error}${width ? ` at ${width}px` : ""}`),

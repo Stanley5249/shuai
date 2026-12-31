@@ -26,15 +26,14 @@
   --muted: #b0b0b0;
   --muted-ink: #666;
   --line-color: gray;
+  --rule: #bbb;
   --accent: teal;
   --accent-hover: #006666;
   --shade: rgb(0 0 0 / 50%);
   /* The markup sets it to the color of one player. */
   --player: gray;
   --faded: 0.4;
-  --motion:
-    color 0.15s ease-out, background-color 0.15s ease-out, box-shadow 0.15s ease-out,
-    translate 0.08s ease-out;
+  --motion: background-color 0.15s ease-out, box-shadow 0.15s ease-out, translate 0.08s ease-out;
 
   --fallback:
     "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC",
@@ -74,12 +73,15 @@
   --shadow-button: 3px 3px var(--accent);
   --shadow-outline: inset 0 0 0 1px var(--accent), 3px 3px var(--accent);
   --shadow-inverted: 3px 3px var(--ink);
+  --shadow-title: 3px 3px var(--accent);
+  --shadow-heading: 0 2px var(--ink);
   --shadow-key: 1px 2px var(--line-color);
   /* A pressed button lands on its shadow. */
   --press: 3px 3px;
 
   --size-icon: 20px;
   --size-badge: 40px;
+  --size-swatch: 12px;
   --size-hero: 84px;
   --size-subtitle: 19px;
   --size-button: 42px;
@@ -101,7 +103,6 @@
   --size-vote: 100px;
   --size-left: 212px;
   --size-jump: 64px;
-  --size-key: 130px;
   --size-cap: 26px;
   --size-column: min(354px, 94vw);
   --size-room: min(440px, 94vw);
@@ -110,7 +111,7 @@
   --size-seats: 320px;
   --size-options: 94vw;
   --size-search: 240px;
-  --size-list: min(860px, 94vw);
+  --size-list: min(720px, 94vw);
   --size-list-height: min(660px, 90%);
   --size-sheet: min(620px, 94vw);
   --size-sheet-height: min(480px, 90%);
@@ -128,7 +129,6 @@
     --text: 14px;
     --space-icon: 6px;
     --size-badge: 26px;
-    --size-key: 120px;
   }
 }
 

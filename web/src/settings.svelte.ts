@@ -26,6 +26,9 @@ class Settings {
   #username = $state(stored("username", () => ""));
   #showsThoughts = $state(stored("showsThoughts", () => "false") === "true");
 
+  /** The layers of the bots' thoughts that the user turned off, in every game and replay. */
+  #hiddenLayers = $state.raw(stored("hiddenLayers", () => "").split(","));
+
   get username() {
     return this.#username;
   }
@@ -40,6 +43,16 @@ class Settings {
   set showsThoughts(shows: boolean) {
     this.#showsThoughts = shows;
     writeStorage("showsThoughts", String(shows));
+  }
+
+  get hiddenLayers(): readonly string[] {
+    return this.#hiddenLayers;
+  }
+  toggleLayer(name: string) {
+    const others = this.#hiddenLayers.filter((each) => each !== name);
+    this.#hiddenLayers =
+      others.length < this.#hiddenLayers.length ? others : [...this.#hiddenLayers, name];
+    writeStorage("hiddenLayers", this.#hiddenLayers.join(","));
   }
 }
 

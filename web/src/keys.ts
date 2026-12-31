@@ -61,19 +61,19 @@ export type Playing = { live: Live; map: Camera; askSurrender: () => void };
 export const PLAY_KEYS: Key<Playing>[] = [
   {
     label: "W A S D",
-    does: "Move the army. The arrow keys also work. Hold Shift to move only the selection",
+    does: "Move the army, or use arrows",
     codes: MOVES,
     run: ({ live }, event) => moveBy(live, event, event.shiftKey),
   },
   {
     label: "I J K L",
-    does: "Move only the selection",
+    does: "Move the selection, or hold Shift",
     codes: ["KeyI", "KeyJ", "KeyK", "KeyL"],
     run: ({ live }, event) => moveBy(live, event, true),
   },
   {
     label: "Z",
-    does: "Move half of the army, or click the tile again",
+    does: "Move half, or click the tile again",
     codes: ["KeyZ"],
     run: ({ live }) => live.toggleHalf(),
   },
@@ -82,7 +82,7 @@ export const PLAY_KEYS: Key<Playing>[] = [
   { label: "Space", does: "Deselect", codes: ["Space"], run: ({ live }) => live.deselect() },
   {
     label: "G",
-    does: "Select your general and center on it",
+    does: "Go to your general",
     codes: ["KeyG"],
     run: ({ live, map }) => {
       live.selectHome();
@@ -107,25 +107,25 @@ export const REPLAY_KEYS: Key<{ playback: Playback; exit: () => void }>[] = [
   { label: "Esc", does: "Exit replay", codes: ["Escape"], run: ({ exit }) => exit() },
   {
     label: "P",
-    does: "Cycle through player views and the full map",
+    does: "Next player view, then the full map",
     codes: ["KeyP"],
     run: ({ playback }) => playback.cyclePov(),
   },
   {
     label: "Space",
-    does: "Toggle auto play",
+    does: "Play or pause",
     codes: ["Space"],
     run: ({ playback }) => playback.toggle(),
   },
   {
     label: "\u2190",
-    does: "Back. Hold Shift for 5 turns or Ctrl for 25",
+    does: "Back. Shift: 5 turns. Ctrl: 25",
     codes: ["ArrowLeft", "KeyA"],
     run: ({ playback }, event) => playback.step(-stride(event)),
   },
   {
     label: "\u2192",
-    does: "Next move, also with Shift or Ctrl",
+    does: "Next. Shift: 5 turns. Ctrl: 25",
     codes: ["ArrowRight", "KeyD"],
     run: ({ playback }, event) => playback.step(stride(event)),
   },

@@ -2,7 +2,6 @@
   import type { Entry } from "../replays.ts";
   import { listReplays, openFile } from "../replays.ts";
   import { formatTurn } from "../game/turn.ts";
-  import { colorOf } from "../game/theme.ts";
   import { router } from "../route.svelte.ts";
   import Dialog from "./Dialog.svelte";
 
@@ -14,7 +13,7 @@
   const id = $derived(search.trim().split(/[?#]/)[0]?.replace(/\/+$/, "").split("/").at(-1) ?? "");
   const query = $derived(id.toLowerCase());
   const close = () => router.go("/");
-  const saved = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const saved = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 
   function matches(entry: Entry) {
     return [entry.id, ...entry.usernames].some((text) => text.toLowerCase().includes(query));
@@ -72,29 +71,36 @@
       <table class="games">
         <thead>
           <tr>
-            <th>Players</th>
+            <th>Time</th>
             <th>Turns</th>
-            <th>Played</th>
-            <th>ID</th>
+            <th>Result</th>
           </tr>
         </thead>
         <tbody>
           {#each entries.filter(matches) as entry (entry.id)}
             <tr>
               <td>
-                <div class="names">
-                  {#each entry.usernames as username, player (player)}
-                    <span class="chip" style:--player={colorOf(player)}>{username}</span>
-                  {/each}
-                </div>
+                <a
+                  href={`/replays/${encodeURIComponent(entry.id)}`}
+                  title={`Replay ${entry.id}`}
+                  aria-label={`Watch ${entry.usernames.join(" vs ")}, ${saved.format(entry.saved)}`}
+                >
+                  {saved.format(entry.saved)}
+                </a>
               </td>
               <td>{formatTurn(entry.turns)}</td>
-              <td>{saved.format(entry.saved)}</td>
-              <td><a href={`/replays/${encodeURIComponent(entry.id)}`}>{entry.id}</a></td>
+              <td>
+                {#each entry.usernames as username, player (player)}
+                  {const hasWon = $derived(entry.winners?.includes(player))}
+                  <div class={{ won: hasWon }} title={hasWon ? "Winner" : undefined}>
+                    {username}
+                  </div>
+                {/each}
+              </td>
             </tr>
           {:else}
             <tr>
-              <td colspan="4">No saved game matches. Watch looks for this ID on generals.io.</td>
+              <td colspan="3">No saved game matches. Watch looks for this ID on generals.io.</td>
             </tr>
           {/each}
         </tbody>
@@ -108,15 +114,10 @@
 </Dialog>
 
 <style>
-  .names {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1);
-  }
-
   form {
     display: flex;
     flex-wrap: wrap;
+    justify-content: center;
     gap: var(--space-2);
     margin-bottom: var(--space-3);
   }

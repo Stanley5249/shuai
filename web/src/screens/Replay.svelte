@@ -9,6 +9,7 @@
   import type { Replay } from "../game/playback.svelte.ts";
   import { formatTurn, parseTurn } from "../game/turn.ts";
   import { MAP_KEYS, press, REPLAY_KEYS } from "../keys.ts";
+  import { settings } from "../settings.svelte.ts";
 
   let { replay }: { replay: Replay } = $props();
 
@@ -88,7 +89,7 @@
   mode="Replay"
   usernames={replay.usernames}
   colors={replay.colors}
-  marks={{ thoughts: thoughts.map(([, each]) => each) }}
+  marks={{ thoughts: thoughts.map(([, each]) => each), hidden: settings.hiddenLayers }}
   canLook
   bind:pov={playback.pov}
   bind:map
@@ -195,6 +196,7 @@
     display: grid;
     grid-template-columns: auto auto;
     align-items: center;
+    justify-items: start;
     gap: var(--space-2);
     width: max-content;
     max-width: var(--size-options);
@@ -207,6 +209,11 @@
     gap: var(--space-2);
   }
 
+  /* The names meet their controls at one line, as in the options of the site. */
+  .options > :is(span, label) {
+    justify-self: end;
+  }
+
   .hide {
     margin-left: auto;
   }
@@ -214,8 +221,13 @@
   @media (width < 500px) {
     .options {
       grid-template-columns: minmax(0, 1fr);
+      justify-items: center;
       gap: var(--space-1);
       width: var(--size-reports);
+    }
+
+    .options > :is(span, label) {
+      justify-self: center;
     }
   }
 </style>

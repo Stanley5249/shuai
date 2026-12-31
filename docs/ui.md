@@ -9,8 +9,9 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 - Keep the map unframed on a dark background. Fog is a continuous #393939 field with thin black obstacle marks. Bright outlines and grid lines compete with visible armies. Mountains are #acacac. Draw army counts above any tint, so a bot's guess never hides one.
 - Let [Board](../web/src/components/Board.svelte) reserve space for the turn, scores and dock. Fit the map in the remaining area. Drawing and picking must agree at fractional zoom. A change of turn, score, vote or point of view must not shift other controls.
 - Give each container a layout rule. The result dialog sizes to its message and stacks its actions. The dock is one centered row under the map. Replay options open over the map and do not resize it. Avoid per-button offsets and utility classes that depend on the current text.
-- Keep the room to its name, one status line, the link, the roster and Force Start, in one centered column. The roster uses the cells of the leaderboard, and a vote turns its cell teal. Show the bot command only while the player is alone. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
-- Build each control from the cells of the leaderboard, which are square and white with 2px black lines between them. Strips touch the top corners. Teal text signals an action. White on teal marks an active choice or the main action of a dialog. Player names use white text on their map color.
+- Keep the room to its name, one status line, the link, the roster and Force Start, in one centered column. The roster uses the cells of the leaderboard. Show the bot command only while the player is alone. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
+- Build each control from the cells of the leaderboard, which are square and white with 2px black lines between them. Strips touch the top corners. Teal text signals an action. White on teal marks an active choice or the main action of a dialog. Fill a cell with a player's color only in the scoreboard, as the site does. Elsewhere, a small square of the color stands beside the name.
+- Center text and controls on the axis of their container, as the site does. A list of settings meets at one line, with names on its left and controls on its right.
 - Give each screen one main action. It is a large button on the menu and in the room, the wide key of the dock, or the teal button of a dialog. Other actions are quiet. The control that leaves a screen is always at the top left.
 - Keep labels short. Show replay shortcuts in tooltips and the Controls sheet. Use the [two Quicksand families](#type) for the interface and monospace for commands.
 
@@ -21,7 +22,7 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 | Menu | `/` | The name, a username, PLAY and Watch Bots. Round buttons at the top right open the replays and the controls |
 | Room | `/games/<room>` | Leave Room at the top left. The room name, its status, the link with Invite, the roster and Force Start with the vote count. `?watch` joins as a spectator |
 | Game | the same | The turn, the mode and a flag to surrender at the top left. The players and Bot Thoughts at the top right. Esc also asks to surrender |
-| Replays | `/replays` | Saved games, one field for a player, ID or link, and Open File |
+| Replays | `/replays` | One field for a player, ID or link, Open File, and saved games with their time, turns and players. The winner is bold |
 | Replay | `/replays/<id>` | The turn and Exit at the top left. Back, Play, Next and the options with the current speed in the dock. At the end, Restart replaces Play |
 
 [keys.ts](../web/src/keys.ts) defines the keyboard shortcuts for both the page and the Controls sheet.
@@ -30,7 +31,7 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 
 In a private room, the first player waits without a start button. A second player makes Force Start available. Each player votes independently. A spectator has no vote.
 
-The result hides the dock and bot reports but keeps their space, so closing the result does not move the map. The result takes focus so a held key cannot start another game. X or Escape closes the result. The final board stays open with Play Again and Watch Replay in the dock. Watch Replay opens another tab. Play Again takes just that client back to the room. Use the next lobby update for votes. If a player loses while the match continues, Keep Watching dismisses the defeat message.
+The result hides the dock and bot reports but keeps their space, so closing the result does not move the map. The result takes focus so a held key cannot start another game. X or Escape closes the result. A player who lost to one of several opponents can keep watching, and the last message then names the winner. The final board stays open with Play Again and Watch Replay in the dock. Watch Replay opens another tab. Play Again takes just that client back to the room. Use the next lobby update for votes. If a player loses while the match continues, Keep Watching dismisses the defeat message.
 
 Click a saved game, type in the field, or choose a local file. The field filters the list by player and ID. Watch opens the only match. If nothing matches, Watch takes the text as an ID. A pasted link always opens its own ID. For an ID, the server looks locally first and asks generals.io if the file is missing. Only locally recorded bot reports are available.
 
@@ -75,8 +76,9 @@ Local widths never exceed 94% of the window. The result dialog leaves the board 
 | Strip | Cells in one row with black lines between them. The turn, tabs, dock, link and Bot Thoughts are strips. A chosen cell is teal |
 | Side button | A round white button with a teal icon and a gray label at its left |
 | Leaderboard | Player, Army and Land occupy white cells with 2px black gaps. Players who are out are faded |
-| List and sheet | A teal bar with a white title and an X at its right, over a near-white body |
+| List and sheet | A teal bar with a centered white title and an X at its right, over a near-white body |
 | Popup and result | A centered title and message over the actions. The result has an X, and the popup needs an answer |
+| Name | `shuai` in white. Only "ai" has the teal shadow that the site puts under its whole name |
 | Icon | One set in [Icon](../web/src/components/Icon.svelte), drawn on a 24px tile |
 
 A turn on the site is two updates of the server. A dot after the number marks the second half, so "42." is update 85.
@@ -90,6 +92,8 @@ A turn on the site is two updates of the server. A dot after the number marks th
 | Play long games of bots | The speed selector includes 25x |
 | Review a specific decision | Go to a turn and press P to compare player views at that turn |
 | Find a saved matchup | Filter the games returned by the local server by username or ID |
+
+[LAYERS](../web/src/game/draw.ts) lists the ways to draw a report. Each entry has a name, a tooltip, a drawing function and its place under or over the army counts. The page makes a checkbox for each entry and remembers the choice. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then add an entry. A value for the whole game, such as the chance to win, belongs in [Thoughts](../web/src/components/Thoughts.svelte) instead.
 
 Live play shows the latest report from each reporting bot. Replay shows only reports for the current update. Choosing a POV filters the win estimates, moves and general predictions together. A prediction under fog is the bot's estimate. The board still hides the actual army there.
 
@@ -121,9 +125,11 @@ The page has three layers, and lint keeps them apart.
 
 Run `just test-web` from the repository root. [Unit tests](../web/src/game/game.test.ts) cover fog, replay checkpoints and bot reports. The [Chromium test](../web/tests/layout.ts) builds the page in memory and simulates the server. It checks the laptop viewport and every tenth width from 320 to 1920 pixels. Use `just dev` for a local game.
 
-1. Check the lobby alone, with a second player and as a spectator. Vote twice and verify the count and seat positions.
-2. End a game. Check the win, a short loss and a long player name. Confirm that Escape leaves the board open and Watch Replay opens a separate tab. Rejoin both clients and check that votes reset.
-3. Open a replay with reports. Cycle through both players and the full map with P. Step backward across a capture. Fog, army counts and reports must agree with the selected player at that update.
-4. Check a paused replay on a cold load. The canvas must repaint when the font arrives. Look for a shifting map, clipped names, stale reports and shortcuts that fire while typing.
+Then run `just review-web <folder>` with a folder outside Git. [The script](../web/tests/review.ts) starts a server with fast games and its own replay folder. Two browsers, one at the laptop size and one at the phone size, go through every screen and leave a picture of each. The server also restarts during a game. After that, both browsers click, type, resize and navigate at random. The script stops at the first broken rule and prints the last actions. Add a seed and a number of actions to try others. Different seeds can run at the same time.
+
+1. Look at every picture beside the same screen of the site. Write down each fault before you fix the first one.
+2. Fix the cause in `theme.css` or `parts.css` if other screens share it. Add a check to `layout.ts` for a fault that measurements can find, or a rule to `review.ts` for one that depends on the order of actions.
+3. Run three or more new seeds.
+4. Check by hand what the script cannot judge. Step backward across a capture in a replay of a real bot, and compare fog, army counts and reports with the selected player. Load a paused replay with an empty cache, because the canvas must repaint when the font arrives.
 
 Keep reference recordings, private room links and player data outside Git. When reviewing screenshots, record the build, viewport and whether the server was real or simulated. A passing layout test alone cannot establish visual fidelity.

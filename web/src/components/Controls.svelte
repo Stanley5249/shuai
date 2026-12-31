@@ -11,30 +11,36 @@
 </script>
 
 <Dialog kind="sheet" title="Controls" {onclose}>
-  <Tabs label="Controls for" options={names} {selected} onselect={(name) => (selected = name)} />
+  <div class="tabs">
+    <Tabs label="Controls for" options={names} {selected} onselect={(name) => (selected = name)} />
+  </div>
   <dl>
     {#each TABS[selected] as { label, does } (label)}
-      <dt>
+      <dt>{does}</dt>
+      <dd>
         {#each label.split(" ") as key (key)}<kbd>{key}</kbd>{/each}
-      </dt>
-      <dd>{does}</dd>
+      </dd>
     {/each}
   </dl>
 </Dialog>
 
 <style>
+  .tabs {
+    display: grid;
+    justify-content: center;
+  }
+
   dl {
     display: grid;
-    grid-template-columns: var(--size-key) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     align-items: center;
     gap: var(--space-2) var(--space-3);
     margin-top: var(--space-3);
-    text-align: start;
+    text-align: end;
   }
 
-  dt {
+  dd {
     display: flex;
-    justify-content: end;
     gap: var(--space-1);
   }
 </style>

@@ -1,6 +1,13 @@
 import type { Replay } from "./game/playback.svelte.ts";
 
-export type Entry = { id: string; usernames: string[]; turns: number; saved: number };
+export type Entry = {
+  id: string;
+  usernames: string[];
+  /** The players who won, by seat. An older server does not send them. */
+  winners?: number[];
+  turns: number;
+  saved: number;
+};
 
 /** The last file that the user opened. The server does not keep it. */
 let opened: Replay | undefined;

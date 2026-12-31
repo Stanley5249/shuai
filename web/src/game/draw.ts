@@ -19,6 +19,8 @@ export type Marks = {
   cursor?: Cursor | undefined;
   queue?: Attack[];
   thoughts?: Thoughts[];
+  /** The layers of the thoughts to leave out. */
+  hidden?: readonly string[];
 };
 
 /** Where the map's top left corner is on the canvas, and how wide a tile is. */
@@ -172,6 +174,20 @@ function drawMoves(context: CanvasRenderingContext2D, board: Frame, thoughts: Th
   }
 }
 
+/**
+ * Every way to show the thoughts of a bot on the board. The page makes a switch for each one, so a
+ * new view only needs a new entry.
+ */
+export const LAYERS = [
+  {
+    name: "General",
+    does: "Show where each bot expects the general of its opponent",
+    isUnderArmies: true,
+    draw: drawGuesses,
+  },
+  { name: "Moves", does: "Show the best moves", isUnderArmies: false, draw: drawMoves },
+] as const;
+
 function drawOrders(
   context: CanvasRenderingContext2D,
   board: Frame,
@@ -198,7 +214,7 @@ export function drawBoard(
   context: CanvasRenderingContext2D,
   board: Frame,
   colors: string[],
-  { cursor, queue = [], thoughts = [] }: Marks,
+  { cursor, queue = [], thoughts = [], hidden = [] }: Marks,
   camera: Camera,
 ) {
   const sets: Sets = {
@@ -220,14 +236,20 @@ export function drawBoard(
     draw();
     context.restore();
   };
+  const drawLayers = (isUnderArmies: boolean) => {
+    for (const layer of LAYERS) {
+      if (layer.isUnderArmies !== isUnderArmies || hidden.includes(layer.name)) continue;
+      for (const each of thoughts) layer.draw(context, board, each, at);
+    }
+  };
   for (const tile of board.terrain.keys()) {
     at(tile, () => drawTile(context, board, tile, colors, cell, sets));
   }
-  for (const each of thoughts) drawGuesses(context, board, each, at);
+  drawLayers(true);
   for (const [tile, army] of board.armies.entries()) {
     if (army) at(tile, () => drawText(context, String(army)));
   }
-  for (const each of thoughts) drawMoves(context, board, each, at);
+  drawLayers(false);
   drawOrders(context, board, queue, cursor, cell, at);
   context.restore();
 }

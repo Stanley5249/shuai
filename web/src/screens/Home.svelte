@@ -20,7 +20,7 @@
     <SideButton label="Controls" icon="keys" onclick={() => (showsControls = true)} />
   </nav>
   <div class="menu">
-    <h1>shuai</h1>
+    <h1 aria-label="shuai"><span>shu</span><span class="ai">ai</span></h1>
     <p>Protect your general. Capture enemy bots.</p>
     <form onsubmit={play}>
       <input

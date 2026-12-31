@@ -3,7 +3,7 @@ const only = (tokens, words = "") =>
   new RegExp(`^(?:(?:var\\(--(?:${tokens})\\)|0${words})(?:\\s+|$))+$`);
 
 const COLORS =
-  "ground|panel|panel-hover|paper|sheet|hover|ink|muted|muted-ink|line-color|accent|accent-hover|shade|player";
+  "ground|panel|panel-hover|paper|sheet|hover|ink|muted|muted-ink|line-color|rule|accent|accent-hover|shade|player";
 const SPACES = "space-\\w+";
 
 /** Keeps the look in theme.css and parts.css. docs/ui.md says how to change it. */
@@ -23,7 +23,7 @@ export default {
     "media-feature-name-allowed-list": ["width", "prefers-reduced-motion"],
     "declaration-property-value-allowed-list": {
       "/^--/": [],
-      "/^(margin|padding|inset|top|right|bottom|left)/": [only(SPACES, "|auto")],
+      "/^(margin|padding|inset|top|right|bottom|left)/": [only(SPACES, "|auto|100%")],
       "/gap$/": [only(SPACES)],
       "/(^|-)(width|height)$/": [only(`${SPACES}|size-[\\w-]+`, "|auto|100%|max-content")],
       "/color$|^background|^fill$|^stroke$/": [only(COLORS, "|inherit|transparent")],
@@ -35,7 +35,7 @@ export default {
       "/^transition/": ["var(--motion)"],
       "/^animation/": [],
       "/^outline$/": ["0", /^var\(--line\) solid var\(--accent\)$/],
-      "/^(outline-offset|border-spacing)$/": [only("line|line-inset")],
+      "/^(outline-offset|border-spacing)$/": [only("line|line-inset|line-thin")],
       "/shadow$/": ["none", /^var\(--shadow(-[a-z-]+)?\)$/],
       "/^(filter|backdrop-filter|zoom|transform|scale|letter-spacing|word-spacing)$/": [],
       translate: ["var(--press)"],
