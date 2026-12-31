@@ -6,79 +6,13 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use fastrand::Rng;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use shuai_net::{Network, Shape};
+use shuai_net::Network;
 use shuai_store::{layout::Training, models, research};
 
-use crate::networks::BASELINE;
-use crate::ppo::{self, Settings};
-
-/// What a run may choose. The aliases read the launches from before 2027, which had the names of
-/// environment variables.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Options {
-    /// How PPO learns.
-    #[serde(alias = "SHUAI_PPO", deserialize_with = "read_settings")]
-    pub ppo: Settings,
-    /// The size of a network that starts from random weights.
-    #[serde(with = "SavedShape")]
-    pub shape: Shape,
-    /// The layers that a first network without any gets to imagine with.
-    pub dynamics: usize,
-    /// The updates between two samples of the gradients, or 0 for none.
-    pub gradient_interval: usize,
-    /// A folder of frozen networks that play against the policy.
-    #[serde(alias = "SHUAI_LEAGUE")]
-    pub league: Option<PathBuf>,
-    /// Positions from replays that games can restart from.
-    #[serde(alias = "SHUAI_POSITIONS")]
-    pub positions: Option<PathBuf>,
-    /// Maps from replays for the starts. Without them, the generator makes maps.
-    #[serde(alias = "SHUAI_TRAIN_MAPS")]
-    pub maps: Option<PathBuf>,
-}
-
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            ppo: Settings::default(),
-            shape: BASELINE,
-            dynamics: 0,
-            gradient_interval: 64,
-            league: None,
-            positions: None,
-            maps: None,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "Shape")]
-struct SavedShape {
-    width: usize,
-    layers: usize,
-    heads: usize,
-    hidden: usize,
-    dynamics: usize,
-    spatial: bool,
-}
-
-/// Reads all settings, or the text that changed the defaults in the launches from before 2027.
-fn read_settings<'de, D: Deserializer<'de>>(source: D) -> Result<Settings, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Text(String),
-        Settings(Settings),
-    }
-    match Saved::deserialize(source)? {
-        Saved::Text(text) => Settings::parse(&text).map_err(serde::de::Error::custom),
-        Saved::Settings(settings) => Ok(settings),
-    }
-}
+use crate::ppo::{self, Options};
 
 /// The hashes of the files that [`Options`] name.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,10 +206,10 @@ mod tests {
             "inputs": {"SHUAI_LEAGUE": "aa", "SHUAI_TRAIN_MAPS": "bb"},
         });
         let launch: Launch = serde_json::from_value(old).unwrap();
-        let settings = Settings::parse("ticks=8,rate=5e-5,lambda=0.90").unwrap();
+        let settings = ppo::Settings::parse("ticks=8,rate=5e-5,lambda=0.90").unwrap();
         assert_eq!(launch.options.ppo, settings);
         assert_eq!(launch.options.league.as_deref(), Some(Path::new("/guests")));
-        assert_eq!(launch.options.shape, BASELINE);
+        assert_eq!(launch.options.shape, crate::networks::BASELINE);
         assert_eq!(launch.options.gradient_interval, 64);
         assert_eq!(launch.inputs.maps.as_deref(), Some("bb"));
 

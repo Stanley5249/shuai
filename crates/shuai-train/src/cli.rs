@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use shuai_net::Shape;
 
-use crate::managed::{self, Options};
+use crate::managed;
 use crate::networks::{load_answers, parse_shape};
 use crate::positions::{self, Wanted};
 use crate::rollout::{self, Question};
@@ -245,7 +245,7 @@ impl Start {
         if shape.spatial && !shape.hidden.is_multiple_of(192) {
             return Err("--geovit needs a hidden multiple of 192".into());
         }
-        let options = Options {
+        let options = ppo::Options {
             ppo: self.ppo,
             shape,
             dynamics: self.dynamics,

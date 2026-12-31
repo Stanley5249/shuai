@@ -120,9 +120,17 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Observer` remembers a player's game: the last known terrain and armies, and how the scores changed. It only reads that player's own views, so it cannot see through the fog. `Frame` turns the map and places it on a board of 24x24 tiles. Shuai makes no move if either dimension exceeds 24 or the game has more than two players. Each token holds 3x3 tiles and the numbers that describe the whole game.
 
+[The encoder](../crates/shuai-net/src/observer/encode.rs) reads the memory that `Observer` updates from player views. It can encode the same observation in another `Frame` without changing that memory.
+
 `Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The rollout policy samples hidden positions from these predictions. No policy receives the true location.
 
-`shuai` runs the forward pass with OpenVINO, on the processor, an Intel GPU or both. On the Tenstorrent card, `shuai-train` owns the chips for [training](evaluation.md#train) and for `rollout`. `Network` also has a slow forward pass in Rust. Tests compare OpenVINO with it, and no bot plays with it.
+`shuai` runs the forward pass with OpenVINO, on the processor, an Intel GPU or both. On the Tenstorrent card, `shuai-train` owns the chips for [training](evaluation.md#train) and for `rollout`. The [weight reader](../crates/shuai-net/src/network/weights.rs) checks the shape and observation schema when loading a network. `Network` also has a [reference implementation in Rust](../crates/shuai-net/src/network/reference.rs). Tests compare OpenVINO with it, and no bot plays with it.
+
+### Training
+
+`managed` saves the launch options and checks the input files on resume. [PPO](../crates/shuai-train/src/ppo.rs) owns the training options and the order of each round. PPO and rollout share the [code that builds starting positions](../crates/shuai-train/src/starts.rs). Only PPO tracks curriculum progress and restores games from a checkpoint.
+
+PPO prepares the update and coverage rows. The recorder writes them alongside the game records and publishes the round with one directory rename.
 
 ## Server and page
 
@@ -136,6 +144,8 @@ connection <- packets <------------------+
 ```
 
 A few events are additions. `watch_private` lets a client watch a room and see the whole map. `visit_private` does the same while the room has a running game, and otherwise joins the room as a player. The page sends it, because our bots start again by themselves and play only against one opponent.
+
+The [rooms task](../crates/shuai-server/src/rooms.rs) dispatches each message. `lobby` tracks members, votes and notifications. `seats` starts and stops bots. `matches` handles spectators and starts and ends games.
 
 A room has two seats that the page can fill. `give_seat` puts one of the `offers` in a seat or leaves it open, and `take_seat` puts the client there. The rooms task keeps the seat, and `shuai` loads the bot, which then joins like any client. It plays every game of the room until someone takes its seat or no person has been in the room for ten seconds. A person or another client who joins a full room also takes the place of such a bot. Only the server knows which clients it seated, so a bot from another command stays. A browser on another site cannot reach the server, because it could start bots.
 

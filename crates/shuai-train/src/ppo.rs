@@ -12,6 +12,7 @@ mod gate;
 mod grade;
 mod journal;
 mod league;
+mod options;
 mod play;
 mod settings;
 mod starts;
@@ -40,11 +41,11 @@ use self::play::{PlayTiming, Rollout, Table, play};
 use self::starts::StartSource;
 use crate::curriculum::Tier;
 use crate::device::{BOARDS, Batch, HALF, HALVES, RIVAL_STRIDE, SPARE_CORES, Stream};
-use crate::managed::Options;
 use crate::networks::save;
 use crate::recording::{Recorder, Round};
 use crate::starts::PositionPool;
 
+pub use self::options::Options;
 pub use self::settings::Settings;
 
 const TABLES: usize = BOARDS / 2;

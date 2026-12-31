@@ -1,14 +1,14 @@
 //! Builds starting positions for training and rollout evaluation.
 
-use fastrand::Rng;
+use std::error::Error;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use fastrand::Rng;
 use rayon::prelude::*;
 use shuai_net::{Frame, ObservationSchema, OpeningPlan, OpeningStep};
 use shuai_search::{World, tick_with_moves};
 use shuai_sim::prelude::{Attack, Game, Setup};
-use std::error::Error;
 
 use crate::curriculum::{Tier, build_distance_game, build_game};
 use crate::positions::Position;
@@ -16,33 +16,38 @@ use crate::recording::GameLog;
 use crate::seat::Seat;
 
 /// The most ticks that a late player loses. It stays even, because generals grow on even ticks.
-pub(super) const LATEST: usize = 20;
+pub(crate) const LATEST: usize = 20;
 /// The ticks of a planned opening.
 const OPENING: usize = 50;
 /// The most ticks that a game plays after it restarts from a position.
 const RESTART_TICKS: u32 = 1000;
 
 /// A game at the first decision that the network has to make.
-pub struct Start {
-    pub(super) seed: u64,
-    pub(super) setup: Setup,
-    pub(super) log: Option<GameLog>,
-    pub(super) tier: Tier,
-    pub game: Game,
-    pub(super) homes: [usize; 2],
+pub(crate) struct Start {
+    pub(crate) seed: u64,
+    pub(crate) setup: Setup,
+    pub(crate) log: Option<GameLog>,
+    pub(crate) tier: Tier,
+    pub(crate) game: Game,
+    pub(crate) homes: [usize; 2],
     /// The place in the pool of the position that the game restarted from.
-    pub(super) position: Option<usize>,
+    pub(crate) position: Option<usize>,
 
-    pub seats: [Seat; 2],
-    pub limit: u32,
+    pub(crate) seats: [Seat; 2],
+    pub(crate) limit: u32,
 }
 
 impl Start {
-    pub fn new(seed: u64, progress: f32, small_maps: f32, schema: ObservationSchema) -> Self {
+    pub(crate) fn new(
+        seed: u64,
+        progress: f32,
+        small_maps: f32,
+        schema: ObservationSchema,
+    ) -> Self {
         Self::with_rules(seed, progress, small_maps, schema, &StartRules::default())
     }
 
-    pub(super) fn with_rules(
+    pub(crate) fn with_rules(
         seed: u64,
         progress: f32,
         small_maps: f32,
@@ -150,7 +155,7 @@ impl Start {
     }
 
     /// Measures the lead of player 0 in land, army and cities.
-    pub(super) fn potential(&self) -> f32 {
+    pub(crate) fn potential(&self) -> f32 {
         let mut land = [1.0_f32; 2];
         let mut army = [1.0_f32; 2];
         for score in self.game.scores() {
@@ -240,7 +245,7 @@ fn play_opening(
 }
 
 /// The training maps, with the planned opening of each.
-pub(super) struct MapPool {
+pub(crate) struct MapPool {
     maps: Vec<Setup>,
     /// The openings of each map as it is and with swapped players, once somebody needed them.
     openings: Vec<[OnceLock<Opening>; 2]>,
@@ -248,7 +253,7 @@ pub(super) struct MapPool {
 
 impl MapPool {
     /// Returns `None` without maps.
-    pub(super) fn new(maps: Vec<Setup>) -> Option<Self> {
+    pub(crate) fn new(maps: Vec<Setup>) -> Option<Self> {
         let openings = maps.iter().map(|_| Default::default()).collect();
         (!maps.is_empty()).then_some(Self { maps, openings })
     }
@@ -267,7 +272,7 @@ impl MapPool {
     }
 
     /// Plans every opening ahead. A plan takes about 40 ms, and the card would wait for it.
-    pub(super) fn plan_all(&self) {
+    pub(crate) fn plan_all(&self) {
         let clock = Instant::now();
         (0..self.maps.len()).into_par_iter().for_each(|index| {
             for is_swapped in [false, true] {
@@ -280,14 +285,14 @@ impl MapPool {
 
 /// Recorded positions and the memory of both players, ready to copy. Playing the moves again for
 /// every game would keep the card waiting.
-pub(super) struct PositionPool {
+pub(crate) struct PositionPool {
     positions: Vec<Position>,
     worlds: Vec<World>,
 }
 
 impl PositionPool {
     /// Returns `None` without positions.
-    pub(super) fn new(
+    pub(crate) fn new(
         positions: Vec<Position>,
         schema: ObservationSchema,
     ) -> Result<Option<Self>, Box<dyn Error>> {
@@ -302,14 +307,14 @@ impl PositionPool {
 
 /// How the games of a run start.
 #[derive(Default)]
-pub(super) struct StartRules {
-    pub(super) pool: Option<MapPool>,
-    pub(super) positions: Option<PositionPool>,
-    pub(super) position_share: f32,
-    pub(super) distance_curriculum: bool,
-    pub(super) skip_opening: bool,
-    pub(super) late_start: f32,
-    pub(super) cheap_cities: f32,
+pub(crate) struct StartRules {
+    pub(crate) pool: Option<MapPool>,
+    pub(crate) positions: Option<PositionPool>,
+    pub(crate) position_share: f32,
+    pub(crate) distance_curriculum: bool,
+    pub(crate) skip_opening: bool,
+    pub(crate) late_start: f32,
+    pub(crate) cheap_cities: f32,
 }
 
 #[cfg(test)]
