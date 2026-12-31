@@ -21,8 +21,8 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 
 | Screen | Address | What it shows |
 | --- | --- | --- |
-| Menu | `/` | The name, a username, PLAY and Watch Bots. Round buttons at the top right open the replays and the controls |
-| Room | `/games/<room>` | Exit at the top left. The frame of the menu, with the link in place of the username and Force Start in place of PLAY. The players stand below. The line under the name says how to add a player while the user is alone, and what the page waits for. `?watch` joins as a spectator |
+| Menu | `/` | The name, a username and PLAY. Round buttons at the top right open the replays and the controls |
+| Room | `/games/<room>` | Exit at the top left. The frame of the menu, with the link in place of the username and Force Start in place of PLAY. The players stand below. The line under the name says how to add a player while the user is alone, and what the page waits for. Watch, under Force Start, opens the same room with `?watch`, as a spectator. A spectator has Play in place of Force Start |
 | Game | the same | The turn and a flag to surrender at the top left. The players and Bot Thoughts at the top right. Esc also asks to surrender |
 | Replays | `/replays` | One field for a player, ID or link, Open File, and saved games with their time, turns and players. The winner is bold |
 | Replay | `/replays/<id>` | The turn and Exit at the top left. Back, Play, Next and the options with the current speed in the dock. At the end, Restart replaces Play |
@@ -126,8 +126,8 @@ Live play shows the latest report of each bot for two updates, because an older 
 | Area | Local choice |
 | --- | --- |
 | Contrast | Buttons use teal text on pale teal when hovered. |
-| Menu and settings | Play and Watch Bots go straight to the local room. Replays and Controls replace the account, social, tournament, leaderboard, shop and settings menus. No ads, chat, announcements or language switch. |
-| Lobby | Show a local room link and the names of up to 16 players. Exit returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. Run `shuai join <weights>` for the default room or add `--room <name>`. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch Bots. |
+| Menu and settings | Play goes straight to the local room. Replays and Controls replace the account, social, tournament, leaderboard, shop and settings menus. No ads, chat, announcements or language switch. |
+| Lobby | Show a local room link and the names of up to 16 players. Exit returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. Run `shuai join <weights>` for the default room or add `--room <name>`. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch in the room. |
 | Board | Use the local simulator's terrain, custom vector symbols and local player colors. The turn strip also holds Surrender or Exit. Your seat is marked "You". No rank column. The map fits between the controls. The Bot Thoughts switch sits below the scores in both live games and replays. Spectators can select a POV when the server supplies visibility. |
 | Results | Show the local server's result and reason. Cap the width at 400px or 94% of the viewport, whichever is less. Long names wrap and short windows scroll inside the dialog. Spectators can watch the next game. The client does not offer account actions or chat history. |
 | Replay | A local file picker and filter replace profile history. POV reset, bot reports and 25x speed are local additions. The options hold less frequent actions. The options key shows the current speed. The spacebar button shows Play, Pause or Restart. There is no editing, GIF export, share action or map download. |

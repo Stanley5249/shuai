@@ -34,7 +34,6 @@
         bind:value={settings.username}
       />
       <button class="button large">PLAY</button>
-      <a class="button quiet" href="/games/shuai?watch">Watch Bots</a>
     </form>
   </Front>
 </main>

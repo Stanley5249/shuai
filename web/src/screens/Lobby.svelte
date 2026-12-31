@@ -35,7 +35,8 @@
     }
     setTimeout(() => (copying = "ready"), 2000);
   }
-  const invite = $derived(new URL("/games/" + encodeURIComponent(room.name), location.origin).href);
+  const address = $derived(`/games/${encodeURIComponent(room.name)}`);
+  const invite = $derived(new URL(address, location.origin).href);
 </script>
 
 <svelte:head>
@@ -78,7 +79,9 @@
         <Icon name={copying === "copied" ? "check" : "copy"} />
       </button>
     </div>
-    {#if !room.isSpectator}
+    {#if room.isSpectator}
+      <a class="button large" href={address}>Play</a>
+    {:else}
       <button
         class={{ button: true, large: true, voted: lobby?.isForcing }}
         type="button"
@@ -88,6 +91,7 @@
       >
         Force Start {ready.length} / {Math.max(players.length, 2)}
       </button>
+      <a class="button quiet" href={`${address}?watch`}>Watch</a>
     {/if}
 
     {#snippet below()}

@@ -311,7 +311,6 @@ try {
       for (const [part, height] of [
         ["input.large", 44],
         [".button.large", 58],
-        [".button.quiet", 42],
       ] as const) {
         await size(part, 354, height);
         assert.equal((await page.locator(part).boundingBox())?.x, (viewport.width - 354) / 2);
@@ -786,6 +785,11 @@ try {
     await page.goto(`${site}/games/shuai?watch`);
     await page.getByText("Waiting for the players to start").waitFor();
     assert.equal(await page.getByText(/Force Start/).count(), 0);
+    // A spectator can change their mind, and so can a player.
+    await page.getByRole("link", { name: "Play" }).click();
+    await page.getByText("Force Start 1 / 2").waitFor();
+    await page.getByRole("link", { name: "Watch" }).click();
+    await page.getByText("Waiting for the players to start").waitFor();
     send("game_start", { ...start, playerIndex: -1 });
     send("game_update", update(1));
     await page.waitForFunction(() => document.title.startsWith("Watching"));
