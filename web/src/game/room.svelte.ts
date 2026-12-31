@@ -28,15 +28,17 @@ type Defeat = { killer?: number; surrender?: boolean };
 /**
  * Where a client is in the life of a room. Only the events of the server move it on:
  *
- *   connecting -> lobby -> playing -> defeated -> over
- *       ^           ^         |                    |
- *       |           |         +-----> over         |
- *       |           +------- join() ---------------+
+ *   connecting -> lobby -> starting -> playing -> defeated -> over
+ *       ^           ^                     |                    |
+ *       |           |                     +-----> over         |
+ *       |           +------------- join() ---------------------+
  *       +-- a lost connection, from any stage but over
  */
 export type Stage =
   | { name: "connecting"; isFailing?: boolean }
-  | { name: "lobby"; lobby: Lobby | undefined; isStarting: boolean }
+  | { name: "lobby"; lobby: Lobby }
+  /** Without a lobby, the user came to watch just before the game. */
+  | { name: "starting"; lobby: Lobby | undefined }
   | { name: "playing"; live: Live }
   | { name: "defeated"; live: Live; reason: Reason }
   | { name: "over"; live: Live; title: string; reason: Reason };
@@ -69,14 +71,14 @@ export class Room {
       .on("queue_update", (lobby: Lobby) => {
         this.failure = undefined;
         this.#isSpectator = lobby.lobbyIndex === null;
-        this.stage = { name: "lobby", lobby, isStarting: false };
+        this.stage = { name: "lobby", lobby };
       })
       .on("bot_failed", (bot: string, reason: string) => {
         this.failure = { bot, reason };
       })
       .on("pre_game_start", () => {
         const lobby = this.stage.name === "lobby" ? this.stage.lobby : undefined;
-        this.stage = { name: "lobby", lobby, isStarting: true };
+        this.stage = { name: "starting", lobby };
       })
       .on("game_start", (start: GameStart) => {
         this.#won = false;

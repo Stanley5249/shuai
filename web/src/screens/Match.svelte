@@ -3,12 +3,13 @@
   import Icon from "../components/Icon.svelte";
   import Dialog from "../components/Dialog.svelte";
   import type GameMap from "../components/Map.svelte";
+  import type { Frame } from "../game/frame.ts";
   import type { Live } from "../game/live.svelte.ts";
   import type { Room, Stage } from "../game/room.svelte.ts";
   import { MAP_KEYS, PLAY_KEYS, press } from "../keys.ts";
 
-  type Props = { room: Room; stage: Extract<Stage, { live: Live }>; live: Live };
-  let { room, stage, live }: Props = $props();
+  type Props = { room: Room; stage: Extract<Stage, { live: Live }>; live: Live; frame: Frame };
+  let { room, stage, live, frame }: Props = $props();
 
   let map = $state<GameMap>();
   let pov = $state.raw<readonly number[]>([]);
@@ -57,39 +58,37 @@
   </div>
 {/snippet}
 
-{#if live.frame}
-  <Board
-    frame={live.frame}
-    player={live.player}
-    {usernames}
-    colors={playerColors}
-    {marks}
-    thoughts={live.thoughts}
-    onthoughts={(areShown) => room.showThoughts(areShown)}
-    canLook={live.player === undefined}
-    bind:pov
-    bind:map
-    onpick={isPlaying ? (tile) => live.click(tile) : undefined}
-    canPick={isPlaying ? (tile) => live.canClick(tile) : undefined}
-    dock={stage.name === "over" ? next : undefined}
-    isCovered={result !== undefined}
-  >
-    {#snippet exit()}
-      {#if isPlaying}
-        <button
-          type="button"
-          aria-label="Surrender"
-          title="Surrender [Esc]"
-          onclick={() => (isSurrendering = true)}
-        >
-          <Icon name="flag" />
-        </button>
-      {:else}
-        <a href="/" aria-label="Exit" title="Exit to the menu"><Icon name="exit" /></a>
-      {/if}
-    {/snippet}
-  </Board>
-{/if}
+<Board
+  {frame}
+  player={live.player}
+  {usernames}
+  colors={playerColors}
+  {marks}
+  thoughts={live.thoughts}
+  onthoughts={(areShown) => room.showThoughts(areShown)}
+  canLook={live.player === undefined}
+  bind:pov
+  bind:map
+  onpick={isPlaying ? (tile) => live.click(tile) : undefined}
+  canPick={isPlaying ? (tile) => live.canClick(tile) : undefined}
+  dock={stage.name === "over" ? next : undefined}
+  isCovered={result !== undefined}
+>
+  {#snippet exit()}
+    {#if isPlaying}
+      <button
+        type="button"
+        aria-label="Surrender"
+        title="Surrender [Esc]"
+        onclick={() => (isSurrendering = true)}
+      >
+        <Icon name="flag" />
+      </button>
+    {:else}
+      <a href="/" aria-label="Exit" title="Exit to the menu"><Icon name="exit" /></a>
+    {/if}
+  {/snippet}
+</Board>
 
 {#if isSurrendering && isPlaying}
   <Dialog kind="popup" title="Surrender?" onclose={cancel}>

@@ -23,6 +23,7 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 | --- | --- | --- |
 | Menu | `/` | The name, a username and PLAY. Round buttons at the top right open the games and the controls |
 | Room | `/games/<room>` | Exit at the top left. The frame of the menu, with the link in place of the username and Start in place of PLAY. Two seats stand below, and each is a choice of You, Open or a bot. A guest in a seat is text. The line under the name says which bot loads or failed, and what the page waits for. Without bots to choose, it says how to add one |
+| Game Starting | the same | The user's color, or the players for whoever watches. It stays until the board is there, so no wait looks like a freeze |
 | Game | the same | The turn and a flag to surrender at the top left. The players and Bot Thoughts at the top right. Esc also asks to surrender |
 | Games | `/replays` | One field for a player, ID or link, Open File, then running and saved games with their time, turns and players. The winner is bold |
 | Replay | `/replays/<id>` | The turn and Exit at the top left. Back, Play, Next and the options with the current speed in the dock. At the end, Restart replaces Play |

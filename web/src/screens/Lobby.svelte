@@ -9,7 +9,6 @@
   let { room, stage }: Props = $props();
 
   const lobby = $derived(stage.name === "lobby" ? stage.lobby : undefined);
-  const isStarting = $derived(stage.name === "lobby" && stage.isStarting);
   const players = $derived(lobby?.usernames ?? []);
   const ready = $derived(lobby?.numForce ?? []);
   const isAlone = $derived(players.length < 2);
@@ -20,7 +19,6 @@
     if (stage.name === "connecting") {
       return stage.isFailing ? "No answer from the server. Trying again..." : "Connecting...";
     }
-    if (isStarting) return "Game Starting...";
     if (room.failure) return `${room.failure.bot} did not start`;
     if (loading) return `Loading ${loading}...`;
     if (isWatching && people > 0) return "Waiting for the players to start";
@@ -98,7 +96,7 @@
     <button
       class={{ button: true, large: true, voted: lobby?.isForcing }}
       type="button"
-      disabled={isAlone || isStarting || (isWatching && people > 0)}
+      disabled={isAlone || (isWatching && people > 0)}
       aria-pressed={lobby?.isForcing ?? false}
       onclick={() => room.forceStart(!lobby?.isForcing)}
     >

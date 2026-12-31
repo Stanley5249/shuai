@@ -656,14 +656,19 @@ try {
     send("queue_update", lobby);
     await page.getByText("Force Start 1 / 2").waitFor();
     assert.equal(await page.locator("code").count(), 0);
-    await holdsStill("starting", async () => {
-      send("pre_game_start");
-      await page.getByText("Game Starting...").waitFor();
+    send("pre_game_start");
+    await page.getByText("Game Starting...").waitFor();
+    await page.getByText("You are:").waitFor();
+    assert.equal(await page.getByRole("button").count(), 0, "the room is still there");
+    await check("starting");
+    await holdsStill("the start of a game", async () => {
+      send("game_start", start);
+      await page.evaluate(() => new Promise(requestAnimationFrame));
     });
+    await page.getByText("Game Starting...").waitFor();
   }
 
   async function checkMatch() {
-    send("game_start", start);
     send("game_update", update(1));
     await page.getByText("Turn 0.").waitFor();
     const liveStage = await stage.boundingBox();
