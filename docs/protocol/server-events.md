@@ -1,6 +1,6 @@
 # Server events
 
-See [source locations and status codes](evidence.md) for JS1. Rust types are in `crates/shuai-client/src/server/event.rs` and routed through `server/router.rs`. A `data` field represents one direct object argument. "No interpreted slots" means the client ignores arguments; sioc still accepts additional slots. It is not a claim that every server packet has zero arguments.
+See [source locations and status codes](evidence.md) for JS1. Rust types are in `crates/shuai-client/src/server/event.rs` and routed through `server/router.rs`. "Object" means the event has one object argument, and the Rust fields are its keys. A `data` field is an object argument beside others, or a whole map. "No interpreted slots" means the client ignores arguments; sioc still accepts additional slots. It is not a claim that every server packet has zero arguments.
 
 | Event | Rust type and slots | Ack | JS1 call starts | Status |
 | --- | --- | --- | --- | --- |
@@ -18,16 +18,16 @@ See [source locations and status codes](evidence.md) for JS1. Rust types are in 
 | `error_queue_full` | `ErrorQueueFull` (no interpreted slots) | - | 91547 | C/I |
 | `error_set_username` | `ErrorSetUsername` (`message`) | - | 94387 | C/I |
 | `error_user_id` | `ErrorUserId` (no interpreted slots) | - | 91284 | C/I |
-| `friend_added` | `FriendAdded` (`data`) | - | 89222 | C/I |
-| `friend_offline` | `FriendOffline` (`data`) | - | 89143 | C/I |
-| `friend_online` | `FriendOnline` (`data`) | - | 89056 | C/I |
-| `friend_presence` | `FriendPresence` (`data`) | - | 89491 | C/I |
-| `friend_removed` | `FriendRemoved` (`data`) | - | 89316 | C/I |
-| `friend_request_received` | `FriendRequestReceived` (`data`) | - | 89395 | C/I |
-| `game_lost` | `GameLost` (`data`) | - | 90081 | C/I |
+| `friend_added` | `FriendAdded` (object) | - | 89222 | C/I |
+| `friend_offline` | `FriendOffline` (object) | - | 89143 | C/I |
+| `friend_online` | `FriendOnline` (object) | - | 89056 | C/I |
+| `friend_presence` | `FriendPresence` (object) | - | 89491 | C/I |
+| `friend_removed` | `FriendRemoved` (object) | - | 89316 | C/I |
+| `friend_request_received` | `FriendRequestReceived` (object) | - | 89395 | C/I |
+| `game_lost` | `GameLost` (object) | - | 90081 | C/I |
 | `game_over` | `GameOver` (no interpreted slots) | - | 84756 | C/I |
-| `game_start` | `GameStart` (`data`) | - | 83197 | C/I |
-| `game_update` | `GameUpdate` (`data`) | - | 84623 | C/I |
+| `game_start` | `GameStart` (object) | - | 83197 | C/I |
+| `game_update` | `GameUpdate` (object) | - | 84623 | C/I |
 | `game_won` | `GameWon` (no interpreted slots) | - | 90207 | C/I |
 | `gio_error` | `GioError` (`message`) | - | 92580 | C/I |
 | `joined_party` | `JoinedParty` (`party_id`, `is_host`) | - | 87954 | C/I |
@@ -36,11 +36,11 @@ See [source locations and status codes](evidence.md) for JS1. Rust types are in 
 | `moderation_warning` | `ModerationWarning` (no interpreted slots) | - | 91744 | C/I |
 | `notify` | `Notify` (`title`, `body`) | - | 82964 | C/I |
 | `party_chat_history` | `PartyChatHistory` (`party_id`, `messages`) | - | 88377 | C/I |
-| `party_invite` | `PartyInvite` (`data`) | - | 89608 | C/I |
-| `party_invite_request` | `PartyInviteRequest` (`data`) | - | 89866 | C/I |
+| `party_invite` | `PartyInvite` (object) | - | 89608 | C/I |
+| `party_invite_request` | `PartyInviteRequest` (object) | - | 89866 | C/I |
 | `party_join_error` | `PartyJoinError` (`message`) | - | 89753 | C/I |
 | `party_joined_queue` | `PartyJoinedQueue` (`queue_id`, `is_waiting`) | - | 88762 | C/I |
-| `party_update` | `PartyUpdate` (`data`) | - | 88181 | C/I |
+| `party_update` | `PartyUpdate` (object) | - | 88181 | C/I |
 | `party_user_left` | `PartyUserLeft` (`username`) | - | 88590 | C/I |
 | `ping_tile` | `PingTileOn` (`tile_index`, `player_color`) | - | 85123 | C/I |
 | `pong_server` | `PongServer` (no interpreted slots) | - | 79931, 85187 | C/I |
@@ -49,7 +49,7 @@ See [source locations and status codes](evidence.md) for JS1. Rust types are in 
 | `public_customs_update` | `PublicCustomsUpdate` (`game`, `removed`) | - | 99204 | C/I |
 | `queue_chat_history` | `QueueChatHistory` (`chat_room`, `messages`) | - | 87480 | C/I |
 | `queue_left` | `QueueLeft` (no interpreted slots) | - | 86063 | C/I |
-| `queue_update` | `QueueUpdate` (`data`) | - | 85588 | C/I |
+| `queue_update` | `QueueUpdate` (object) | - | 85588 | C/I |
 | `queue_waiting` | `QueueWaiting` (no interpreted slots) | - | 88919 | C/I |
 | `queue_waiting_over` | `QueueWaitingOver` (no interpreted slots) | - | 88985 | C/I |
 | `rank` | `Rank` (`data`) | - | 91093 | C/I |
@@ -58,7 +58,7 @@ See [source locations and status codes](evidence.md) for JS1. Rust types are in 
 | `server_down` | `ServerDown` (`message`, `reboot_timestamp_ms`) | - | 90265 | C/I |
 | `server_restart` | `ServerRestart` (no interpreted slots) | - | 92506 | C/I |
 | `stars` | `Stars` (`data`) | - | 90899 | C/I |
-| `stay_party_update` | `StayPartyUpdate` (`num_stay_party`, `is_staying`, `team_player_count` tail) | - | 85040 | C/I |
+| `stay_party_update` | `StayPartyUpdate` (`num_stay_party`, `is_staying`, `team_player_count`) | - | 85040 | C/I |
 | `team_joined_queue` | `TeamJoinedQueue` (no interpreted slots) | - | 85905 | C/I |
 | `team_update` | `TeamUpdate` (`num_players`) | - | 85744 | C/I |
-| `warn_popup` | `WarnPopup` (`warn_message`, `timing_ms` tail) | - | 92436 | C/I |
+| `warn_popup` | `WarnPopup` (`warn_message`, `ping_block_ms`, `popup_ms`) | - | 92436 | C/I |

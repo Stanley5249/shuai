@@ -10,7 +10,7 @@ use super::surrender::SurrenderOnce;
 /// future, and must surrender only through `surrender`.
 pub struct MatchContext<'a> {
     /// The event that started this match.
-    pub start: Box<GameStartData>,
+    pub start: Box<GameStart>,
     /// The connection's only receiver.
     pub rx: &'a mut SocketReceiver,
     /// The connection's sender.

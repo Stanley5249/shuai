@@ -31,7 +31,7 @@ enum UnsupportedGame {
 }
 
 /// Rejects matches with rules that the simulator does not have.
-fn check_supported(start: &GameStartData) -> Result<(), UnsupportedGame> {
+fn check_supported(start: &GameStart) -> Result<(), UnsupportedGame> {
     if start.player_index == INDEX_SPECTATOR {
         return Err(UnsupportedGame::Spectator);
     }
@@ -93,7 +93,7 @@ pub async fn play_whole_match(
     reason = "keeps the live match event loop and telemetry together"
 )]
 async fn play(
-    start: Box<GameStartData>,
+    start: Box<GameStart>,
     rx: &mut SocketReceiver,
     tx: &GeneralsIoSender,
     mut bot: Box<dyn Bot>,
@@ -150,7 +150,7 @@ async fn play(
                     }
                 }
                 last_update_at = Some(now);
-                game.update(payload.data).into_diagnostic()?;
+                game.update(payload).into_diagnostic()?;
                 stats.updates_received += 1;
                 if let Some(idx) = game.observation().and_then(|o| o.attack_index) {
                     last_attack_index = idx;
@@ -168,7 +168,7 @@ async fn play(
             while let Some(buffered) = try_next_event(rx)? {
                 match buffered {
                     GeneralsIoEvent::GameUpdate(Event { payload, .. }) => {
-                        game.update(payload.data).into_diagnostic()?;
+                        game.update(payload).into_diagnostic()?;
                         stats.updates_received += 1;
                         stats.stale_updates_dropped += 1;
                         if let Some(idx) = game.observation().and_then(|o| o.attack_index) {

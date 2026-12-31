@@ -6,100 +6,88 @@ use sioc::error::{CloseReason, EventError};
 use sioc::prelude::*;
 use thiserror::Error;
 
-/// Generates the router and the name table that separates unknown events from
-/// malformed known events, from a single variant list.
-macro_rules! define_event_router {
-    ($($variant:ident($payload:ty),)*) => {
-        /// Dispatches a server-to-client event by name.
-        #[derive(Debug, EventRouter)]
-        pub enum GeneralsIoEvent {
-            $($variant(Event<$payload>),)*
-        }
-
-        const KNOWN_EVENT_NAMES: &[&str] = &[$(<$payload as EventType>::NAME,)*];
-    };
-}
-
-define_event_router! {
+/// Dispatches a server-to-client event by name.
+#[derive(Debug, EventRouter)]
+pub enum GeneralsIoEvent {
     // Game state
-    PreGameStart(PreGameStart),
-    GameStart(GameStart),
-    GameUpdate(GameUpdate),
-    GameOver(GameOver),
-    GameLost(GameLost),
-    GameWon(GameWon),
+    PreGameStart(Event<PreGameStart>),
+    GameStart(Event<GameStart>),
+    GameUpdate(Event<GameUpdate>),
+    GameOver(Event<GameOver>),
+    GameLost(Event<GameLost>),
+    GameWon(Event<GameWon>),
 
     // Game mechanics
-    DisableRematch(DisableRematch),
-    RematchUpdate(RematchUpdate),
-    AfkWarning(AfkWarning),
-    WarnPopup(WarnPopup),
-    PingTile(PingTileOn),
+    DisableRematch(Event<DisableRematch>),
+    RematchUpdate(Event<RematchUpdate>),
+    AfkWarning(Event<AfkWarning>),
+    WarnPopup(Event<WarnPopup>),
+    PingTile(Event<PingTileOn>),
 
     // Queue and matchmaking
-    QueueUpdate(QueueUpdate),
-    TeamUpdate(TeamUpdate),
-    BigTeamUpdate(BigTeamUpdate),
-    TeamJoinedQueue(TeamJoinedQueue),
-    RemovedFromQueue(RemovedFromQueue),
-    QueueLeft(QueueLeft),
-    QueueWaiting(QueueWaiting),
-    QueueWaitingOver(QueueWaitingOver),
-    PartyJoinedQueue(PartyJoinedQueue),
+    QueueUpdate(Event<QueueUpdate>),
+    TeamUpdate(Event<TeamUpdate>),
+    BigTeamUpdate(Event<BigTeamUpdate>),
+    TeamJoinedQueue(Event<TeamJoinedQueue>),
+    RemovedFromQueue(Event<RemovedFromQueue>),
+    QueueLeft(Event<QueueLeft>),
+    QueueWaiting(Event<QueueWaiting>),
+    QueueWaitingOver(Event<QueueWaitingOver>),
+    PartyJoinedQueue(Event<PartyJoinedQueue>),
 
     // Chat
-    RecvChatMessage(RecvChatMessage),
-    ChatRedaction(ChatRedaction),
-    ChatColorChange(ChatColorChange),
-    QueueChatHistory(QueueChatHistory),
-    PartyChatHistory(PartyChatHistory),
-    MainMenuChatUserLeft(MainMenuChatUserLeft),
+    RecvChatMessage(Event<RecvChatMessage>),
+    ChatRedaction(Event<ChatRedaction>),
+    ChatColorChange(Event<ChatColorChange>),
+    QueueChatHistory(Event<QueueChatHistory>),
+    PartyChatHistory(Event<PartyChatHistory>),
+    MainMenuChatUserLeft(Event<MainMenuChatUserLeft>),
 
     // Connectivity
-    PongServer(PongServer),
-    PongWorker(PongWorker),
+    PongServer(Event<PongServer>),
+    PongWorker(Event<PongWorker>),
 
     // Party
-    JoinedParty(JoinedParty),
-    LeftParty(LeftParty),
-    PartyUpdate(PartyUpdate),
-    PartyUserLeft(PartyUserLeft),
-    PartyInvite(PartyInvite),
-    PartyInviteRequest(PartyInviteRequest),
-    StayPartyUpdate(StayPartyUpdate),
+    JoinedParty(Event<JoinedParty>),
+    LeftParty(Event<LeftParty>),
+    PartyUpdate(Event<PartyUpdate>),
+    PartyUserLeft(Event<PartyUserLeft>),
+    PartyInvite(Event<PartyInvite>),
+    PartyInviteRequest(Event<PartyInviteRequest>),
+    StayPartyUpdate(Event<StayPartyUpdate>),
 
     // Friends
-    FriendOnline(FriendOnline),
-    FriendOffline(FriendOffline),
-    FriendAdded(FriendAdded),
-    FriendRemoved(FriendRemoved),
-    FriendRequestReceived(FriendRequestReceived),
-    FriendPresence(FriendPresence),
+    FriendOnline(Event<FriendOnline>),
+    FriendOffline(Event<FriendOffline>),
+    FriendAdded(Event<FriendAdded>),
+    FriendRemoved(Event<FriendRemoved>),
+    FriendRequestReceived(Event<FriendRequestReceived>),
+    FriendPresence(Event<FriendPresence>),
 
     // Stats and leaderboards
-    Stars(Stars),
-    Rank(Rank),
-    Teammates2v2(Teammates2v2),
+    Stars(Event<Stars>),
+    Rank(Event<Rank>),
+    Teammates2v2(Event<Teammates2v2>),
 
     // Public customs
-    PublicCustomsUpdate(PublicCustomsUpdate),
+    PublicCustomsUpdate(Event<PublicCustomsUpdate>),
 
     // Server status and notifications
-    Notify(Notify),
-    ServerRestart(ServerRestart),
-    ServerDown(ServerDown),
+    Notify(Event<Notify>),
+    ServerRestart(Event<ServerRestart>),
+    ServerDown(Event<ServerDown>),
 
     // Errors
-    ErrorSetUsername(ErrorSetUsername),
-    ErrorUserId(ErrorUserId),
-    ErrorQueueFull(ErrorQueueFull),
-    ErrorBanned(ErrorBanned),
-    ErrorKicked(ErrorKicked),
-    GioError(GioError),
-    ErrorJoinQueue(ErrorJoinQueue),
-    ModerationWarning(ModerationWarning),
-    PartyJoinError(PartyJoinError),
-    DisableStayParty(DisableStayParty),
+    ErrorSetUsername(Event<ErrorSetUsername>),
+    ErrorUserId(Event<ErrorUserId>),
+    ErrorQueueFull(Event<ErrorQueueFull>),
+    ErrorBanned(Event<ErrorBanned>),
+    ErrorKicked(Event<ErrorKicked>),
+    GioError(Event<GioError>),
+    ErrorJoinQueue(Event<ErrorJoinQueue>),
+    ModerationWarning(Event<ModerationWarning>),
+    PartyJoinError(Event<PartyJoinError>),
+    DisableStayParty(Event<DisableStayParty>),
 }
 
 /// A server event that rejects an operation.
@@ -193,44 +181,13 @@ impl From<DynEvent> for GeneralsIoMessage {
         let payload = event.payload.clone();
         match GeneralsIoEvent::try_from(event) {
             Ok(event) => Self::Event(event),
-            Err(source) => match wire_event_name(&payload) {
-                Some(name) if !KNOWN_EVENT_NAMES.contains(&name.as_str()) => {
-                    Self::UnknownEvent { name, payload }
-                }
-                name => Self::MalformedEvent(MalformedEvent {
-                    name: name.unwrap_or_default(),
-                    source,
-                }),
-            },
+            Err(EventError::UnknownEvent(name)) => Self::UnknownEvent { name, payload },
+            Err(source) => Self::MalformedEvent(MalformedEvent {
+                name: source.event().unwrap_or_default().to_owned(),
+                source,
+            }),
         }
     }
-}
-
-fn wire_event_name(payload: &str) -> Option<String> {
-    struct FirstString;
-
-    impl<'de> serde::de::Visitor<'de> for FirstString {
-        type Value = Option<String>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a JSON array starting with an event name string")
-        }
-
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(
-            self,
-            mut seq: A,
-        ) -> Result<Self::Value, A::Error> {
-            let first: Option<String> = seq.next_element().ok().flatten();
-            // Drain remaining elements without building a Value DOM tree.
-            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-            Ok(first)
-        }
-    }
-
-    let mut de = serde_json::Deserializer::from_str(payload);
-    serde::Deserializer::deserialize_seq(&mut de, FirstString)
-        .ok()
-        .flatten()
 }
 
 /// Receives the next message from the connection.

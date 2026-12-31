@@ -142,7 +142,7 @@ fn is_critical_event(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use sioc::error::TerminalError;
+    use sioc::error::SessionError;
 
     use super::*;
 
@@ -191,13 +191,13 @@ mod tests {
             Ok(None)
         ));
         let closed = handle_message(GeneralsIoMessage::Closed(CloseReason::Connection(
-            TerminalError::HeartbeatTimeout,
+            SessionError::HeartbeatTimeout,
         )))
         .unwrap_err();
         assert!(matches!(
             closed.downcast_ref(),
             Some(SessionConnectionError(CloseReason::Connection(
-                TerminalError::HeartbeatTimeout
+                SessionError::HeartbeatTimeout
             )))
         ));
     }

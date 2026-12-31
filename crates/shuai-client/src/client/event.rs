@@ -341,14 +341,14 @@ pub struct LeaveParty;
 
 /// Invites another player to the current party.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct InviteToParty {
     pub username: String,
 }
 
 /// Requests an invitation from the named friend to that friend's party.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct RequestPartyInvite {
     pub username: String,
 }
@@ -363,14 +363,14 @@ pub struct RespondPartyInviteRequest {
 
 /// Loads friends lists and pending friend requests.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "LoadSocialDataAck"))]
+#[sioc(event(ack = "SocialData"))]
 pub struct LoadSocialData {
     pub user_id: String,
 }
 
 /// Sends a friend request to another player.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "SendFriendRequestAck"))]
+#[sioc(event(ack = "SendFriendRequestResult"))]
 pub struct SendFriendRequest {
     pub user_id: String,
     pub username: String,
@@ -378,28 +378,28 @@ pub struct SendFriendRequest {
 
 /// Accepts an incoming friend request.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "AcceptFriendRequestAck"))]
+#[sioc(event(ack = "AcceptFriendRequestResult"))]
 pub struct AcceptFriendRequest {
     pub username: String,
 }
 
 /// Declines an incoming friend request.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct DeclineFriendRequest {
     pub username: String,
 }
 
 /// Cancels an outgoing friend request.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct CancelFriendRequest {
     pub username: String,
 }
 
 /// Removes a friend from the friends list.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct RemoveFriend {
     pub username: String,
 }
@@ -502,21 +502,21 @@ pub struct MainMenuActivity;
 
 /// Removes a member from the caller's party.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct KickFromParty {
     pub username: String,
 }
 
 /// Blocks social interactions from the specified player.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct BlockSocial {
     pub username: String,
 }
 
 /// Removes a player from the social block list.
 #[derive(EventType, SerializePayload)]
-#[sioc(event(ack = "GenericSuccessAck"))]
+#[sioc(event(ack = "ActionResult"))]
 pub struct UnblockSocial {
     pub username: String,
 }

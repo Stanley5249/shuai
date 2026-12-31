@@ -34,7 +34,7 @@ Source: `https://generals.io/generals-main-prod-v31.4.6-df40179d.js`, SHA-256 `5
 | The server `attackIndex` starts at 0 and becomes `max(previous, index)` whenever an entry is taken from the queue, **whether or not the move is valid**. In `gaps`, indices 10, 30, 20, 0 reported 10, 30, 30, 30, and all four moves ran. | **O**, L | `checkAttackValidAndIncrementAttackIndex` [1329160], [1273081] |
 | So the server index means "taken from the queue up to here". It does not prove the move succeeded. In `early`, three moves with too few armies reported index 3 and moved nothing, so they are discarded rather than deferred. | **O** | deduction from the two above |
 | Every update for a player carries that player's index. | **O**, L | `sendGameUpdate` [1321111] |
-| The Rust type also allows absent and `-1`. No live update sent either. | **O** for these games | see `GameUpdateData` |
+| The Rust type also allows absent and `-1`. No live update sent either. | **O** for these games | see `GameUpdate` |
 
 ### Queue mutation
 

@@ -7,7 +7,7 @@ use std::str::FromStr;
 use miette::{IntoDiagnostic, Result, miette};
 use serde_json::Value;
 use shuai::prelude::*;
-use shuai_client::prelude::GameStartData;
+use shuai_client::prelude::GameStart;
 use shuai_store::{Setting, Store};
 use sioc::prelude::*;
 use tokio::runtime::Handle;
@@ -134,7 +134,7 @@ struct Journal {
 
 impl Journal {
     /// Returns `None` for a game that has no replay for the page.
-    fn of(at: &At, start: &GameStartData) -> Result<Option<Self>> {
+    fn of(at: &At, start: &GameStart) -> Result<Option<Self>> {
         let Some(replay) = &start.replay_id else {
             return Ok(None);
         };

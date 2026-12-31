@@ -7,7 +7,7 @@ use sioc::prelude::DynEvent;
 use super::*;
 use shuai_sim::prelude::{Grid, connected_mountains};
 
-fn start() -> Box<GameStartData> {
+fn start() -> Box<GameStart> {
     Box::new(
         serde_json::from_value(json!({
             "playerIndex": 0, "chat_room": "offline", "usernames": ["a", "b"],
@@ -17,7 +17,7 @@ fn start() -> Box<GameStartData> {
     )
 }
 
-fn update(map_diff: Vec<i64>, cities_diff: Vec<i64>) -> GameUpdateData {
+fn update(map_diff: Vec<i64>, cities_diff: Vec<i64>) -> GameUpdate {
     serde_json::from_value(json!({
         "turn": 1, "scores": [{"total": 3, "tiles": 1, "i": 0, "color": 0, "has_kill": false}],
         "attackIndex": -1, "generals": [-1, 0], "map_diff": Value::from(map_diff),
@@ -333,7 +333,7 @@ fn initial_clock_metadata_is_validated_before_reset() {
     assert_eq!(serde_json::to_value(state.metadata()).unwrap(), baseline);
 
     for case in 0..6 {
-        let mut invalid: Box<GameStartData> = serde_json::from_value(baseline.clone()).unwrap();
+        let mut invalid: Box<GameStart> = serde_json::from_value(baseline.clone()).unwrap();
         match case {
             0 => invalid.chess_clock.as_mut().unwrap().player_clocks[0] = f64::NAN,
             1 => invalid.chess_clock.as_mut().unwrap().decay_starts_at = Some(f64::INFINITY),
@@ -479,14 +479,14 @@ fn replay_live_trace(name: &str, trace: &str) {
         match event {
             GeneralsIoEvent::GameStart(event) => {
                 let mut game = GameState::default();
-                game.start(event.payload.data).unwrap();
+                game.start(Box::new(event.payload)).unwrap();
                 games.insert(client, game);
             }
             GeneralsIoEvent::GameUpdate(event) => {
                 games
                     .get_mut(&client)
                     .unwrap()
-                    .update(event.payload.data)
+                    .update(event.payload)
                     .unwrap();
                 updates += 1;
             }
