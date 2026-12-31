@@ -10,7 +10,7 @@ use shuai_store::{Contents, Setting, Store};
 use sioc::prelude::*;
 use url::Url;
 
-use crate::join::GENERALS;
+use crate::play::GENERALS;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 

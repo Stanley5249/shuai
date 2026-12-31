@@ -106,7 +106,8 @@ impl Contender {
             Self::Program(path) => Command::new(fs::canonicalize(path).into_diagnostic()?),
             Self::Bot(spec) => {
                 let mut command = Command::new(std::env::current_exe().into_diagnostic()?);
-                command.args(["join", &spec.to_string(), "--at", url, "--room", room]);
+                command.args(["play", "custom", &spec.to_string()]);
+                command.args(["--server", url, "--room", room]);
                 command.args(["--device", compute.device.name()]);
                 command.args(["--cpu-threads", &compute.threads.to_string()]);
                 command

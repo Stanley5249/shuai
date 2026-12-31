@@ -16,7 +16,7 @@ use url::Url;
 use super::context::MatchContext;
 use super::error::{LifecycleError, MatchError};
 use super::events::{SessionConnectionError, discard_received_events, log_discarded, next_event};
-use super::room::{QueueMode, random_room_id};
+use super::room::QueueMode;
 use super::surrender::SurrenderOnce;
 
 const REMATCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -25,7 +25,7 @@ const QUEUE_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 const SURRENDER_TIMEOUT: Duration = Duration::from_secs(10);
 const CLEANUP_GRACE: Duration = Duration::from_secs(5);
 
-/// The key of the 1v1 ladder in ratings and ranks.
+/// The key of the 1v1 queue in ratings and ranks.
 const DUEL: &str = "duel";
 /// Where a queue count holds the active 1v1 players, as shown in the game's menu.
 const ACTIVE_1V1: usize = 1;
@@ -64,8 +64,6 @@ pub struct Session {
     surrender_timeout: Duration,
     queue_report_interval: Duration,
     match_limit: Option<NonZeroU32>,
-    /// The address of the page that shows the rooms.
-    site: String,
     /// The match that still needs an exit, and so a surrender if the session closes.
     active_match: Option<SurrenderOnce>,
 }
@@ -78,18 +76,15 @@ impl Session {
     ///
     /// # Panics
     /// Panics outside a Tokio runtime, because the connection task starts at once.
-    pub fn connect(endpoint: Url, user_id: String, shutdown: CancellationToken) -> Result<Self> {
+    pub fn connect(
+        endpoint: Url,
+        user_id: String,
+        queue_mode: QueueMode,
+        shutdown: CancellationToken,
+    ) -> Result<Self> {
         // A new connection would have a new server session, without the queue or the
         // match, and it would miss updates that the next diff builds on. So a
         // connection loss ends the session instead of reconnecting.
-        let is_official = endpoint
-            .host_str()
-            .is_some_and(|host| host == "generals.io" || host.ends_with(".generals.io"));
-        let site = if is_official {
-            "https://generals.io".to_owned()
-        } else {
-            endpoint.origin().ascii_serialization()
-        };
         let client = ClientBuilder::new(endpoint)
             .transport(Transport::WebSocket)
             .reconnection(None)
@@ -102,13 +97,12 @@ impl Session {
             rx,
             user_id,
             username: None,
-            queue_mode: QueueMode::RandomPrivate,
+            queue_mode,
             shutdown,
             rematch_timeout: REMATCH_TIMEOUT,
             surrender_timeout: SURRENDER_TIMEOUT,
             queue_report_interval: QUEUE_REPORT_INTERVAL,
             match_limit: None,
-            site,
             active_match: None,
         })
     }
@@ -117,13 +111,6 @@ impl Session {
     #[must_use]
     pub fn with_username(mut self, username: String) -> Self {
         self.username = Some(username);
-        self
-    }
-
-    /// Selects the matchmaking queue and room policy.
-    #[must_use]
-    pub fn with_queue_mode(mut self, queue_mode: QueueMode) -> Self {
-        self.queue_mode = queue_mode;
         self
     }
 
@@ -141,7 +128,7 @@ impl Session {
         self
     }
 
-    /// Sets how often a wait on the ladder logs how busy the ladder is.
+    /// Sets how often a wait for a 1v1 logs how busy the queue is.
     ///
     /// # Panics
     /// The session panics when it queues if `interval` is zero.
@@ -279,7 +266,7 @@ impl Session {
             tracing::info!("match limit reached");
             return Ok(Handoff::Stop);
         }
-        if game_over && matches!(self.queue_mode, QueueMode::Ladder) {
+        if game_over && matches!(self.queue_mode, QueueMode::OneVsOne) {
             // Only the matchmaking queue offers rematches. A custom game's end screen
             // offers Play Again instead, which leaves and rejoins, and a private room
             // ignores votes.
@@ -340,8 +327,8 @@ impl Session {
 
     /// Joins the configured queue and waits for `GameStart`. Returns `None` on shutdown.
     ///
-    /// A long wait on the ladder logs reports. They show whether others were playing
-    /// and how their ratings compare, so a quiet ladder can be told from a refusal to
+    /// A long wait for a 1v1 logs reports. They show whether others were playing
+    /// and how their ratings compare, so a quiet queue can be told from a refusal to
     /// match this account.
     #[instrument(skip_all)]
     async fn queue(&mut self) -> Result<Option<Box<GameStart>>> {
@@ -356,7 +343,7 @@ impl Session {
         // update needs no second one. Dropping it with this phase cancels it.
         let mut pending_vote = None;
         let joined_at = Instant::now();
-        let reports = matches!(self.queue_mode, QueueMode::Ladder);
+        let reports = matches!(self.queue_mode, QueueMode::OneVsOne);
         let mut report_due = interval_at(
             joined_at + self.queue_report_interval,
             self.queue_report_interval,
@@ -438,10 +425,9 @@ impl Session {
     /// Joins the configured queue, and returns the room ID if it is a private room.
     async fn join_queue(&self) -> Result<Option<String>> {
         let room_id = match &self.queue_mode {
-            QueueMode::FixedPrivate(room_id) => room_id.clone(),
-            QueueMode::RandomPrivate => random_room_id(),
-            QueueMode::Ladder => {
-                tracing::info!("joining the ladder");
+            QueueMode::Custom(room_id) => room_id.clone(),
+            QueueMode::OneVsOne => {
+                tracing::info!("joining the 1v1 queue");
                 self.tx
                     .join_1v1(self.user_id.clone(), None, true)
                     .await
@@ -449,7 +435,7 @@ impl Session {
                 return Ok(None);
             }
         };
-        tracing::info!(url = %format!("{}/games/{room_id}", self.site), "joining private room");
+        tracing::info!(room_id, "joining private room");
         self.tx
             .join_private(room_id.clone(), self.user_id.clone())
             .await

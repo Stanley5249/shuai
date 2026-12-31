@@ -43,8 +43,20 @@ fn thoughts_path(folder: &Path, id: &str) -> PathBuf {
     folder.join(id).with_extension("thoughts.jsonl")
 }
 
+/// Writes what a bot thinks at one turn as a line of the record of its game.
+pub fn thoughts_line(player: i64, thoughts: &Value) -> String {
+    let mut thoughts = thoughts.clone();
+    // Most tiles get far less than what the page draws.
+    let general = thoughts.get_mut("general").and_then(Value::as_array_mut);
+    for chance in general.into_iter().flatten() {
+        let number = chance.as_f64().unwrap_or(0.0);
+        *chance = json!((number * 1000.0).round() / 1000.0);
+    }
+    format!("{}\n", json!([player, thoughts]))
+}
+
 /// Adds what a bot thinks at one turn to the record of its game, which the page shows with the
-/// replay `id`. Several bots may write to the same record.
+/// replay `id`.
 ///
 /// # Errors
 /// Returns an error if the ID is not valid or the file cannot be written.
@@ -52,17 +64,15 @@ pub fn keep_thoughts(folder: &Path, id: &str, player: i64, thoughts: &Value) -> 
     if !is_safe(id) {
         return Err(io::Error::other("the server sent an invalid replay ID"));
     }
-    let mut thoughts = thoughts.clone();
-    // Most tiles get far less than what the page draws.
-    for chance in thoughts["general"].as_array_mut().into_iter().flatten() {
-        let number = chance.as_f64().unwrap_or(0.0);
-        *chance = json!((number * 1000.0).round() / 1000.0);
-    }
+    append_thoughts(folder, id, &thoughts_line(player, thoughts))
+}
+
+pub fn append_thoughts(folder: &Path, id: &str, lines: &str) -> io::Result<()> {
     std::fs::create_dir_all(folder)?;
     let file =
         (std::fs::OpenOptions::new().create(true).append(true)).open(thoughts_path(folder, id));
     // One write keeps the lines of two processes apart.
-    file?.write_all(format!("{}\n", json!([player, thoughts])).as_bytes())
+    file?.write_all(lines.as_bytes())
 }
 
 /// Reads what bots thought in a game, as pairs of a player and its thoughts.

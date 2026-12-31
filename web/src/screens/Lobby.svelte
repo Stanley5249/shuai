@@ -37,7 +37,7 @@
   }
   const address = $derived(`/games/${encodeURIComponent(room.name)}`);
   const command = $derived(
-    "cargo shuai join" + (room.name === "shuai" ? "" : ` --room ${room.name}`),
+    "cargo shuai play custom" + (room.name === "shuai" ? "" : ` --room ${room.name}`),
   );
   const invite = $derived(new URL(address, location.origin).href);
 </script>

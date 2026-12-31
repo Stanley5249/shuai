@@ -16,7 +16,7 @@ pub mod prelude {
     };
     pub use crate::session::{
         LifecycleError, MatchContext, MatchError, QueueMode, Session, SessionConnectionError,
-        SurrenderOnce, cancel_on_ctrl_c, next_event,
+        SurrenderOnce, cancel_on_ctrl_c, next_event, random_room_id,
     };
     pub use crate::whole_match::{Ending, play_whole_match};
 }

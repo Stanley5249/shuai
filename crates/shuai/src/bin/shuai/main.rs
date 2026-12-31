@@ -8,15 +8,14 @@ mod arena;
 mod bot;
 mod device;
 mod duel;
-mod join;
+mod play;
 mod runs;
 mod spec;
 mod storage;
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
 use shuai_server::{Config, Server, Timing};
@@ -24,8 +23,7 @@ use shuai_store::{Setting, Store};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
-use crate::device::{Compute, ComputeArgs, Device};
-use crate::join::{At, DEFAULT_ROOM, Entry};
+use crate::device::Device;
 use crate::spec::Spec;
 
 const DEFAULT_PORT: u16 = 8080;
@@ -51,10 +49,8 @@ enum Command {
     /// Inspect and migrate research records.
     #[command(subcommand)]
     Storage(storage::Storage),
-    /// Play against a bot in the browser, or watch several bots play each other.
-    Play(PlayArgs),
-    /// Let a bot join a room on this computer or at generals.io.
-    Join(JoinArgs),
+    /// Let bots play, by default against you on this computer. The modes are those of generals.io.
+    Play(play::Play),
     /// Run the local server and its page.
     Serve(ServeArgs),
     /// Compare a bot with others on paired maps at full speed, without a server.
@@ -83,42 +79,6 @@ struct ServeArgs {
     /// Play every game on the map of this seed.
     #[arg(long)]
     seed: Option<u64>,
-}
-
-#[derive(Debug, clap::Args)]
-struct PlayArgs {
-    /// One bot to play against, or more to watch. Without any, the default bot plays.
-    bots: Vec<Spec>,
-    #[arg(long)]
-    room: Option<String>,
-    #[command(flatten)]
-    compute: ComputeArgs,
-    #[command(flatten)]
-    server: ServeArgs,
-}
-
-#[derive(Debug, clap::Args)]
-struct JoinArgs {
-    /// Without one, the default bot plays.
-    bot: Option<Spec>,
-    /// Where to play: local, generals or the URL of a server.
-    #[arg(long, default_value = "local")]
-    at: At,
-    /// The account at generals.io, instead of the default one or the user ID in
-    /// `GENERALS_IO_USER_ID`.
-    #[arg(long)]
-    account: Option<String>,
-    /// The room to stay in. Without it, each match at generals.io gets a new room.
-    #[arg(long)]
-    room: Option<String>,
-    /// Queue for the public 1v1 ladder of generals.io. Get permission for the bot first.
-    #[arg(long, conflicts_with = "room")]
-    ladder: bool,
-    /// Stop after this many matches.
-    #[arg(long)]
-    matches: Option<std::num::NonZeroU32>,
-    #[command(flatten)]
-    compute: ComputeArgs,
 }
 
 fn main() -> Result<()> {
@@ -160,27 +120,9 @@ async fn online(command: Command) -> Result<()> {
                 () = cancel_on_ctrl_c(shutdown) => {}
             }
         }
-        Command::Join(args) => {
-            tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
-            let user_id = join::user_id(&args.at, args.account.as_deref()).await?;
-            let bot = match args.bot {
-                Some(bot) => bot,
-                None => default_bot().await?,
-            };
-            let room = match &args.at {
-                At::Local(_) => Some(local_room(args.room).await?),
-                At::Generals | At::Other(_) => args.room,
-            };
-            let mut entry = Entry::new(args.at, room, args.matches, user_id);
-            if args.ladder {
-                entry = entry.on_ladder()?;
-            }
-            let compute = compute(args.compute).await?;
-            join::run(&[bot], &entry, compute, &shutdown, || {}).await?;
-        }
         Command::Play(args) => {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
-            play(args, &shutdown).await?;
+            play::run(args, &shutdown).await?;
         }
         Command::Storage(_)
         | Command::Model(_)
@@ -203,7 +145,7 @@ async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
             runs::inputs(&[bot], Device::DEFAULT)?;
         }
         if setting == Setting::Device {
-            device(&value)?;
+            Device::parse(&value)?;
         }
         return store.set(setting, &value).await;
     }
@@ -215,77 +157,6 @@ async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn device(name: &str) -> Result<Device> {
-    Device::from_str(name, false).map_err(|_| {
-        let known: Vec<_> = (Device::value_variants().iter())
-            .map(|device| device.name())
-            .collect();
-        miette!("`{name}` is not one of {}", known.join(", "))
-    })
-}
-
-/// Fills in the default device.
-async fn compute(args: ComputeArgs) -> Result<Compute> {
-    let default = match args.device {
-        Some(device) => device,
-        None => (Store::open().await?.setting(Setting::Device).await?)
-            .map_or(Ok(Device::DEFAULT), |name| device(&name))?,
-    };
-    Ok(args.or(default))
-}
-
-async fn default_bot() -> Result<Spec> {
-    (Store::open().await?.setting(Setting::Bot).await?)
-        .ok_or_else(|| miette!("name a bot, or choose a default with `shuai config bot <bot>`"))?
-        .parse()
-        .map_err(|error| miette!("{error}"))
-}
-
-/// Fills in the default room of this computer.
-async fn local_room(room: Option<String>) -> Result<String> {
-    Ok(match room {
-        Some(room) => room,
-        None => (Store::open().await?.setting(Setting::Room).await?)
-            .unwrap_or_else(|| DEFAULT_ROOM.to_owned()),
-    })
-}
-
-async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
-    let compute = compute(args.compute).await?;
-    let bots = if args.bots.is_empty() {
-        vec![default_bot().await?]
-    } else {
-        args.bots
-    };
-    let room = local_room(args.room).await?;
-    let mut url = format!("http://127.0.0.1:{}", args.server.port);
-    match bind(&args.server).await {
-        Ok(server) => {
-            url = server.url().into_diagnostic()?;
-            tokio::spawn(server.run());
-        }
-        Err(error) if error.kind() == ErrorKind::AddrInUse => {
-            println!("Using the server that already runs at {url}");
-        }
-        Err(error) => return Err(error).into_diagnostic(),
-    }
-    let watches = if bots.len() > 1 { "?watch" } else { "" };
-    let page = format!("{url}/games/{room}{watches}");
-    let entry = Entry::new(
-        At::Local(url.parse().into_diagnostic()?),
-        Some(room),
-        None,
-        None,
-    );
-    println!("Loading the bots");
-    // An earlier page would show a room without them, and ask the user for a bot.
-    let ready = || {
-        println!("Open {page}");
-        open_page(&page);
-    };
-    join::run(&bots, &entry, compute, shutdown, ready).await
 }
 
 async fn bind(args: &ServeArgs) -> std::io::Result<Server> {

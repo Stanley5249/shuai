@@ -81,6 +81,9 @@ pub struct GameStart {
     pub chess_clock: Option<ChessClockState>,
     #[serde(rename = "chessClockConfig")]
     pub chess_clock_config: Option<ChessClockConfig>,
+    /// Asks bots for `bot_thoughts`. Only Shuai's own server sends this.
+    #[serde(default)]
+    pub wants_thoughts: bool,
 }
 
 /// Starts the client's pre-game countdown state.

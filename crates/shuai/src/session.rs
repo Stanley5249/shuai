@@ -20,7 +20,7 @@ mod surrender;
 pub use context::MatchContext;
 pub use error::{LifecycleError, MatchError};
 pub use events::{SessionConnectionError, next_event, try_next_event};
-pub use room::QueueMode;
+pub use room::{QueueMode, random_room_id};
 pub use run::{Session, cancel_on_ctrl_c};
 pub use surrender::SurrenderOnce;
 

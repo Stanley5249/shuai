@@ -49,6 +49,8 @@ pub struct Match {
     viewers: Vec<Viewer>,
     attacks: Vec<u32>,
     max_turns: u32,
+    /// What the bots think, for the replay, or `None` if they should keep it to themselves.
+    thoughts: Option<String>,
     phase: Phase,
     clock: JoinHandle<()>,
 }
@@ -60,6 +62,7 @@ impl Match {
         setup: Setup,
         players: Vec<(ClientId, Client, String)>,
         max_turns: u32,
+        wants_thoughts: bool,
         clock: JoinHandle<()>,
     ) -> Self {
         let mut usernames = Vec::new();
@@ -78,6 +81,7 @@ impl Match {
             usernames,
             viewers,
             max_turns,
+            thoughts: wants_thoughts.then(String::new),
             phase: Phase::Starting,
             clock,
         }
@@ -154,7 +158,13 @@ impl Match {
                 self.show(folder);
             }
             "bot_thoughts" => {
-                let thoughts = json!([player, event.data.first()]);
+                let (Some(record), Some(thoughts)) = (&mut self.thoughts, event.data.first())
+                else {
+                    return;
+                };
+                let seat = i64::try_from(player).expect("a room has few players");
+                record.push_str(&replays::thoughts_line(seat, thoughts));
+                let thoughts = json!([player, thoughts]);
                 for viewer in self.viewers.iter().filter(|viewer| viewer.wants_thoughts) {
                     viewer.client.emit("bot_thoughts", &thoughts);
                 }
@@ -203,6 +213,7 @@ impl Match {
             "teams": self.setup.teams,
             "game_type": "custom",
             "options": {},
+            "wants_thoughts": self.thoughts.is_some(),
         })
     }
 
@@ -229,7 +240,14 @@ impl Match {
                 self.setup.clone(),
                 &self.game,
             );
-            if let Err(error) = replays::save(folder, &replay) {
+            let thoughts = self.thoughts.take().unwrap_or_default();
+            let saved = replays::save(folder, &replay).and_then(|()| {
+                if thoughts.is_empty() {
+                    return Ok(());
+                }
+                replays::append_thoughts(folder, &self.id, &thoughts)
+            });
+            if let Err(error) = saved {
                 tracing::error!(%error, id = self.id, "could not save the replay");
             }
         }
@@ -286,7 +304,7 @@ mod tests {
             (2, Client::from_sender(tx2), "C".to_owned()),
         ];
         let clock = tokio::spawn(async {});
-        let mut game = Match::new("r".to_owned(), setup, players, 100, clock);
+        let mut game = Match::new("r".to_owned(), setup, players, 100, true, clock);
         game.tick(dir.path());
         while rx0.try_recv().is_ok() {}
 

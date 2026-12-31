@@ -92,7 +92,7 @@ impl Player {
         let card_rollouts = card_rollouts.count();
         if card_rollouts > 0 && card_rollouts + networks.len() > 1 {
             return Err(miette!(
-                "`rollout` on {} needs the whole card, so no other bot can use it. Start the bots in two commands with `shuai join`, each with its own `--device`",
+                "`rollout` on {} needs the whole card, so no other bot can use it. Start the bots in two commands with `shuai play custom`, each with its own `--device`",
                 device.name()
             ));
         }

@@ -252,7 +252,15 @@ impl Rooms {
         for (id, ..) in &players {
             self.places.insert(*id, Place::Match(number));
         }
-        let mut game = Match::new(room, setup, players, max_turns, clock);
+        let mut game = Match::new(
+            room,
+            setup,
+            players,
+            max_turns,
+            // A formal game measures nothing but the moves.
+            self.config.duel.is_none(),
+            clock,
+        );
         for id in lobby.watchers {
             if let Some(client) = self.clients.get(&id) {
                 self.places.insert(id, Place::Match(number));

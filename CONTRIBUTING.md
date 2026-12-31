@@ -25,4 +25,4 @@ For simulator changes, check the [game rules](docs/game.md) and run `cargo test 
 
 For protocol changes, check the [event index](docs/protocol/README.md) and preserve wire names.
 
-`just ci` needs no live account. `cargo shuai join --at generals` and the `attack_probe` example play on the production server, so run them only when you intend to. Remove user IDs from logs before sharing them.
+`just ci` needs no live account. `cargo shuai play` at generals.io and the `attack_probe` example play on the production server, so run them only when you intend to. Remove user IDs from logs before sharing them.

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use clap::ValueEnum;
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai_net::{Evaluator, Network};
 use shuai_openvino::OpenVinoEvaluator;
@@ -33,6 +34,16 @@ impl Device {
         }
     }
 
+    /// Reads the name of a device from the settings.
+    pub fn parse(name: &str) -> Result<Self> {
+        <Self as ValueEnum>::from_str(name, false).map_err(|_| {
+            let known: Vec<_> = (Self::value_variants().iter())
+                .map(|device| device.name())
+                .collect();
+            miette!("`{name}` is not one of {}", known.join(", "))
+        })
+    }
+
     /// Tells whether `shuai-train` runs the network, because it owns the card.
     pub fn needs_trainer(self) -> bool {
         self == Self::Tt
@@ -48,10 +59,10 @@ impl Device {
 #[derive(Debug, Clone, Copy, clap::Args)]
 pub struct ComputeArgs {
     /// Where the networks run.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, global = true)]
     pub device: Option<Device>,
     /// How many threads of the processor the networks and short games share. All by default.
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub cpu_threads: Option<std::num::NonZeroUsize>,
 }
 

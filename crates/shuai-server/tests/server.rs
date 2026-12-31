@@ -147,6 +147,7 @@ async fn clients_play_while_another_watches_and_the_replay_stays() {
     let start = first.next("game_start").await;
     let seat = usize::try_from(start["playerIndex"].as_u64().unwrap()).unwrap();
     assert_eq!(start["usernames"][seat], "first");
+    assert_eq!(start["wants_thoughts"], true);
     assert_eq!(watcher.next("game_start").await["playerIndex"], -1);
     let update = watcher.next("game_update").await;
     assert!(
@@ -195,6 +196,8 @@ async fn clients_play_while_another_watches_and_the_replay_stays() {
     );
     let replay = request(&server.url, &format!("GET /api/replays/{id}"), "").await;
     assert!(replay.contains(r#""updates":[{"#), "{replay}");
+    let thoughts = format!(r#""thoughts":[[{seat},{{"win":0.5}}]]"#);
+    assert!(replay.contains(&thoughts), "{replay}");
     let refused = request(&server.url, "POST /api/replays", "nonsense").await;
     assert!(refused.starts_with("HTTP/1.1 422"), "{refused}");
 }
@@ -254,6 +257,9 @@ async fn duel(is_reversed: bool, leaves: bool) -> (Value, Result<Outcome, String
     let start = left.next("game_start").await;
     assert_eq!(start["playerIndex"], 0);
     assert_eq!(start["usernames"], json!(["Player 1", "Player 2"]));
+    // A formal game neither asks for thoughts nor keeps them.
+    assert_eq!(start["wants_thoughts"], false);
+    left.emit(json!(["bot_thoughts", { "win": 0.5 }])).await;
     let update = left.next("game_update").await;
     if leaves {
         left.socket.close(None).await.unwrap();
@@ -264,6 +270,7 @@ async fn duel(is_reversed: bool, leaves: bool) -> (Value, Result<Outcome, String
     if let Ok(outcome) = &outcome {
         let replay = server.folder.path().join(&outcome.replay);
         assert!(replay.with_extension("gior").is_file());
+        assert!(!replay.with_extension("thoughts.jsonl").exists());
     }
     (update["map_diff"].clone(), outcome)
 }

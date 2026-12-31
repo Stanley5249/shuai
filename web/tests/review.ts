@@ -92,7 +92,7 @@ async function enter(page: Page, name: string) {
   await page.getByRole("img", { name: `${name}, you` }).waitFor();
 }
 
-/** Reports in the format that `shuai join` keeps, for a replay without a bot. */
+/** Reports in the format that `shuai play` keeps, for a replay without a bot. */
 async function addThoughts(id: string) {
   const lines = Array.from({ length: 60 }, (_, turn) => {
     const start = 40 + turn;

@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -33,7 +32,7 @@ fn disable_rematch() -> Value {
 }
 
 fn fixed() -> QueueMode {
-    QueueMode::FixedPrivate("room".to_owned())
+    QueueMode::Custom("room".to_owned())
 }
 
 /// A gameplay stub that plays until `GameOver`, or until the test makes it fail.
@@ -116,11 +115,15 @@ impl Harness {
         surrender_timeout: Duration,
     ) -> Self {
         let shutdown = CancellationToken::new();
-        let mut session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-            .unwrap()
-            .with_queue_mode(mode)
-            .with_rematch_timeout(rematch_timeout)
-            .with_surrender_timeout(surrender_timeout);
+        let mut session = Session::connect(
+            server.url.clone(),
+            "user".to_owned(),
+            mode,
+            shutdown.clone(),
+        )
+        .unwrap()
+        .with_rematch_timeout(rematch_timeout)
+        .with_surrender_timeout(surrender_timeout);
         if let Some(limit) = match_limit {
             session = session.with_match_limit(limit);
         }
@@ -184,25 +187,8 @@ async fn fixed_room_id_persists_across_requeues() {
 }
 
 #[tokio::test]
-async fn random_room_id_changes_for_every_match() {
-    let mut h = Harness::start(QueueMode::RandomPrivate).await;
-    let mut room_ids = HashSet::new();
-    for round in 0..3 {
-        let room_id = h.server.expect_private_join().await;
-        room_ids.insert(room_id.as_str().unwrap().to_owned());
-        h.start_match(&format!("game{round}")).await;
-        h.server.send(&game_over());
-        h.server.expect_leave().await;
-    }
-    h.server.expect_private_join().await;
-    assert!(room_ids.len() > 1, "requeues must create new room IDs");
-    h.shutdown.cancel();
-    h.finish(&[CLIENT_DISCONNECT]).await.unwrap();
-}
-
-#[tokio::test]
 async fn one_vs_one_rejoins_its_queue() {
-    let mut h = Harness::start(QueueMode::Ladder).await;
+    let mut h = Harness::start(QueueMode::OneVsOne).await;
     let join = h.server.expect("join_1v1").await;
     assert_eq!((&join[0], &join[4]), (&json!("user"), &json!(true)));
     h.start_match("game0").await;
@@ -216,15 +202,15 @@ async fn one_vs_one_rejoins_its_queue() {
 }
 
 #[tokio::test]
-async fn a_long_ladder_wait_asks_how_busy_it_is_and_still_plays() {
+async fn a_long_one_vs_one_wait_asks_how_busy_it_is_and_still_plays() {
     let server = FakeServer::start_without_username_ack().await;
     let session = Session::connect(
         server.url.clone(),
         "user".to_owned(),
+        QueueMode::OneVsOne,
         CancellationToken::new(),
     )
     .unwrap()
-    .with_queue_mode(QueueMode::Ladder)
     .with_queue_report_interval(SHORT)
     .with_match_limit(NonZeroU32::MIN);
     let mut h = Harness::spawn(server, session, CancellationToken::new());
@@ -249,7 +235,7 @@ async fn a_long_ladder_wait_asks_how_busy_it_is_and_still_plays() {
 
 #[tokio::test]
 async fn a_failed_1v1_is_left_without_a_rematch() {
-    let mut h = Harness::start(QueueMode::Ladder).await;
+    let mut h = Harness::start(QueueMode::OneVsOne).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.fail_match(MatchError::Abandon(miette!("no plan")));
@@ -267,7 +253,7 @@ async fn a_failed_1v1_is_left_without_a_rematch() {
 
 #[tokio::test]
 async fn rematch_timeout_requeues() {
-    let mut h = Harness::start_with_timeouts(QueueMode::Ladder, SHORT, LONG).await;
+    let mut h = Harness::start_with_timeouts(QueueMode::OneVsOne, SHORT, LONG).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.server.send(&game_over());
@@ -280,7 +266,7 @@ async fn rematch_timeout_requeues() {
 
 #[tokio::test]
 async fn game_start_during_rematch_reaches_the_next_match() {
-    let mut h = Harness::start(QueueMode::Ladder).await;
+    let mut h = Harness::start(QueueMode::OneVsOne).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.server.send(&game_over());
@@ -315,7 +301,7 @@ async fn shutdown_in_game_surrenders_then_disconnects() {
 
 #[tokio::test]
 async fn shutdown_in_rematch_only_disconnects() {
-    let mut h = Harness::start(QueueMode::Ladder).await;
+    let mut h = Harness::start(QueueMode::OneVsOne).await;
     h.server.expect("join_1v1").await;
     h.start_match("game0").await;
     h.server.send(&game_over());
@@ -405,10 +391,14 @@ async fn missing_username_fails_early_and_still_releases_the_client() {
 async fn successful_registration_answer_does_not_stop_the_session() {
     let server = FakeServer::start_with_username(None).await;
     let shutdown = CancellationToken::new();
-    let session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-        .unwrap()
-        .with_username("name".to_owned())
-        .with_queue_mode(fixed());
+    let session = Session::connect(
+        server.url.clone(),
+        "user".to_owned(),
+        fixed(),
+        shutdown.clone(),
+    )
+    .unwrap()
+    .with_username("name".to_owned());
     let mut server = server;
     let run = tokio::spawn(session.run(async |_context: MatchContext<'_>| Ok(())));
     server.expect("get_username").await;
@@ -451,9 +441,13 @@ async fn transport_loss_in_queue_reports_its_cause() {
 async fn transport_loss_behind_unread_events_is_reported_on_shutdown() {
     let mut server = FakeServer::start().await;
     let shutdown = CancellationToken::new();
-    let session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-        .unwrap()
-        .with_queue_mode(fixed());
+    let session = Session::connect(
+        server.url.clone(),
+        "user".to_owned(),
+        fixed(),
+        shutdown.clone(),
+    )
+    .unwrap();
     // Gameplay stops after the connection ended, but before it read that far.
     let run = session.run(async |context: MatchContext<'_>| {
         while context.rx.close_reason().is_none() {
@@ -513,7 +507,7 @@ async fn late_game_start_from_a_left_match_is_discarded() {
 
 #[tokio::test]
 async fn game_start_after_requeue_is_played_without_a_queue_update() {
-    for mode in [fixed(), QueueMode::Ladder] {
+    for mode in [fixed(), QueueMode::OneVsOne] {
         let join = if mode == fixed() {
             "join_private"
         } else {
@@ -597,7 +591,7 @@ async fn private_room_votes_again_when_a_join_clears_the_force_start() {
 
 #[tokio::test]
 async fn one_vs_one_never_votes_for_force_start() {
-    let mut h = Harness::start(QueueMode::Ladder).await;
+    let mut h = Harness::start(QueueMode::OneVsOne).await;
     h.server.expect("join_1v1").await;
     h.server
         .send(&json!(["queue_update", {"numPlayers": 1, "isForcing": false}]));
@@ -640,10 +634,10 @@ async fn run_one_failing_match(
     let session = Session::connect(
         server.url.clone(),
         "user".to_owned(),
+        fixed(),
         CancellationToken::new(),
     )
-    .unwrap()
-    .with_queue_mode(fixed());
+    .unwrap();
     let mut prepare = Some(prepare);
     let run = session.run(async |context: MatchContext<'_>| {
         (prepare.take().expect("only one match runs"))(context.rx, context.tx, context.surrender)
@@ -711,9 +705,13 @@ async fn gameplay_surrender_is_not_repeated_by_cleanup_after_a_failure() {
 async fn gameplay_surrender_is_not_repeated_by_cleanup_on_shutdown() {
     let mut server = FakeServer::start().await;
     let shutdown = CancellationToken::new();
-    let session = Session::connect(server.url.clone(), "user".to_owned(), shutdown.clone())
-        .unwrap()
-        .with_queue_mode(fixed());
+    let session = Session::connect(
+        server.url.clone(),
+        "user".to_owned(),
+        fixed(),
+        shutdown.clone(),
+    )
+    .unwrap();
     let run = tokio::spawn(session.run(async |context: MatchContext<'_>| {
         context.surrender.send(context.tx).await.unwrap();
         context.shutdown.cancelled().await;

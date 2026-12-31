@@ -11,7 +11,7 @@ Install [Bun](https://bun.sh/docs/installation) and [just](https://just.systems/
 ```sh
 cd web && bun install && cd ..
 just build-web
-cargo shuai play path/to/model.safetensors
+cargo shuai play custom path/to/model.safetensors
 ```
 
 This starts a server on your computer, connects the bot and opens the page in your browser. Press Force Start there. The page looks and plays like generals.io, and "Bot Thoughts" draws where the bot expects your general and which moves it prefers.
@@ -20,8 +20,9 @@ This starts a server on your computer, connects the bot and opens the page in yo
 
 | Command | What it does |
 | --- | --- |
-| `cargo shuai play [bot]...` | Play against a bot, or watch several |
-| `cargo shuai join [bot]` | Let a bot join a room, on this computer or at generals.io |
+| `cargo shuai play` | Play against the default bot on this computer |
+| `cargo shuai play custom [bot] [bot]` | Play a custom game against a bot, or watch two. `--server generals.io` plays there |
+| `cargo shuai play 1v1 [bot]` | Let a bot queue for the 1v1 of generals.io |
 | `cargo shuai serve` | Run only the server and its page |
 | `cargo shuai arena <bot> <bot>...` | Compare a bot with others at full speed, without a server |
 | `cargo shuai duel <bot> <bot> --seed <seed>` | Play [formal games](docs/evaluation.md#test-a-frozen-candidate) between processes and audit them |
@@ -53,13 +54,13 @@ The page also lists saved replays and opens `.gior` files and replay IDs from ge
 
 ```sh
 pixi install
-cargo shuai play rollout:L20000 --device openvino
+cargo shuai play custom rollout:L20000 --device openvino
 ```
 
 Each move has to fit in a 500 ms turn. On a slower computer, let the bot search less or use fewer threads. `rollout` alone looks at the board from eight sides, plays 64 short games per move and starts no new batch after 150 ms.
 
 ```sh
-cargo shuai play "rollout[games=32]:L20000" --device openvino --cpu-threads 4
+cargo shuai play custom "rollout[games=32]:L20000" --device openvino --cpu-threads 4
 ```
 
 ## Play at generals.io
@@ -70,10 +71,10 @@ The bot needs its own account. A username is permanent.
 cargo shuai account add "My Bot"
 cargo shuai account register "My Bot"
 cargo shuai config account "My Bot"
-cargo shuai join rollout:L20000 --at generals --room my-room --device openvino
+cargo shuai play custom rollout:L20000 --server generals.io --room my-room --device openvino
 ```
 
-Open the room URL from the log with your player account and press Force Start. Without `--room`, each match gets a new room. `--ladder` queues for the public 1v1 ladder instead. The [official FAQ](https://dev.generals.io/faq) allows bots only on the bot server, so get permission first. `--matches <n>` stops after that many. After a match, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
+Open the room URL that it prints with your player account and press Force Start. Without `--room`, the bot picks a random room and stays in it. `cargo shuai play 1v1` queues for the public 1v1 instead. The [official FAQ](https://dev.generals.io/faq) allows bots only on the bot server, so get permission first. `--games <n>` stops after that many. After a game, the log prints the replay at generals.io and the address on your own page, which adds the bot's thoughts. To use an account that you already have, set `GENERALS_IO_USER_ID` to its user ID instead. A user ID works like a password, so keep it private.
 
 Press Ctrl+C to stop. If a match is in progress, Shuai tries to surrender before it disconnects. A lost connection ends the session. Set `RUST_LOG=shuai=debug` to see each attack and why the bot waits between moves.
 
