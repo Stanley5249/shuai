@@ -22,8 +22,7 @@
   const playback = new Playback(replay);
   let map = $state<GameMap>();
   let jump = $state<HTMLInputElement>();
-  let controls = $state<"dock" | "options" | "hidden">("dock");
-  const hidden = $derived(controls === "hidden");
+  let showsOptions = $state(false);
   const step = $derived(steps.find((name) => STEPS[name] === playback.stepSize) ?? "Move");
   const action = $derived.by(() => {
     if (playback.isPlaying) return { label: "Pause", icon: "pause" } as const;
@@ -41,9 +40,9 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (event.code === "Escape" && controls === "options") {
+    if (event.code === "Escape" && showsOptions) {
       event.preventDefault();
-      controls = "dock";
+      showsOptions = false;
       return;
     }
     if (map) press(MAP_KEYS, map, event);
@@ -63,7 +62,7 @@
     jump.value = "";
     // The keyboard goes back to the replay.
     jump.blur();
-    controls = "dock";
+    showsOptions = false;
   }
 </script>
 
@@ -76,7 +75,7 @@
   frame={playback.frame}
   usernames={replay.usernames}
   colors={replay.colors}
-  thoughts={hidden || !replay.thoughts.length ? undefined : playback.thoughts}
+  thoughts={replay.thoughts.length ? playback.thoughts : undefined}
   canLook
   bind:pov={playback.pov}
   bind:map
@@ -85,7 +84,7 @@
     <a href="/replays" aria-label="Exit" title="Exit to the replays [Esc]"><Icon name="exit" /></a>
   {/snippet}
   {#snippet dock()}
-    {#if controls === "options"}
+    {#if showsOptions}
       <div class="block options" id="options">
         <span>Speed</span>
         <Tabs
@@ -109,57 +108,48 @@
           />
           <span class="muted">of {formatTurn(replay.updates[playback.last]?.turn ?? 0)}</span>
           <button class="link">Go</button>
-          <button class="link hide" type="button" onclick={() => (controls = "hidden")}>
-            Hide Controls
-          </button>
         </form>
       </div>
     {/if}
     <div class="strip keys">
-      {#if hidden}
-        <button type="button" class="wide" onclick={() => (controls = "dock")}>
-          Show Controls
-        </button>
-      {:else}
-        <button
-          type="button"
-          aria-label="Back"
-          title={`Back one ${step.toLowerCase()} [←]`}
-          disabled={playback.index === 0}
-          onclick={() => playback.step(-1)}
-        >
-          <Icon name="back" />
-        </button>
-        <button
-          type="button"
-          class="wide"
-          aria-pressed={playback.isPlaying}
-          title={`${action.label} [Space]`}
-          onclick={() => playback.toggle()}
-        >
-          <Icon name={action.icon} />{action.label}
-        </button>
-        <button
-          type="button"
-          aria-label="Next"
-          title={`Next ${step.toLowerCase()} [→]`}
-          disabled={playback.index === playback.last}
-          onclick={() => playback.step(1)}
-        >
-          <Icon name="next" />
-        </button>
-        <button
-          type="button"
-          class="options-key"
-          aria-label="Replay Options"
-          title="Speed, steps and turns"
-          aria-expanded={controls === "options"}
-          aria-controls="options"
-          onclick={() => (controls = controls === "options" ? "dock" : "options")}
-        >
-          <Icon name="options" />{playback.speed}x
-        </button>
-      {/if}
+      <button
+        type="button"
+        aria-label="Back"
+        title={`Back one ${step.toLowerCase()} [←]`}
+        disabled={playback.index === 0}
+        onclick={() => playback.step(-1)}
+      >
+        <Icon name="back" />
+      </button>
+      <button
+        type="button"
+        class="wide"
+        aria-pressed={playback.isPlaying}
+        title={`${action.label} [Space]`}
+        onclick={() => playback.toggle()}
+      >
+        <Icon name={action.icon} />{action.label}
+      </button>
+      <button
+        type="button"
+        aria-label="Next"
+        title={`Next ${step.toLowerCase()} [→]`}
+        disabled={playback.index === playback.last}
+        onclick={() => playback.step(1)}
+      >
+        <Icon name="next" />
+      </button>
+      <button
+        type="button"
+        class="options-key"
+        aria-label="Replay Options"
+        title="Speed, steps and turns"
+        aria-expanded={showsOptions}
+        aria-controls="options"
+        onclick={() => (showsOptions = !showsOptions)}
+      >
+        <Icon name="options" />{playback.speed}x
+      </button>
     </div>
   {/snippet}
 </Board>
@@ -188,10 +178,6 @@
   /* The names meet their controls at one line, as in the options of the site. */
   .options > :is(span, label) {
     justify-self: end;
-  }
-
-  .hide {
-    margin-left: auto;
   }
 
   @media (width < 500px) {

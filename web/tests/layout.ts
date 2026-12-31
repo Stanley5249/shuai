@@ -468,13 +468,7 @@ try {
   }
 
   async function checkPlayback() {
-    await options.click();
-    await page.getByRole("button", { name: "Hide Controls", exact: true }).click();
-    assert.equal(await page.locator(".dock button").count(), 1);
-    assert.equal(await page.getByRole("button", { name: "Bot Thoughts" }).count(), 0);
-    await wins();
-    await page.getByRole("button", { name: "Show Controls", exact: true }).click();
-    // The switch keeps its state here, and in the next game or replay.
+    // The switch keeps its state in the next game or replay.
     await wins("50%", "40%");
     await page.getByRole("button", { name: "Bot Thoughts" }).click();
     const back = page.getByRole("button", { name: "Back" });
