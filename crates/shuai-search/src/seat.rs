@@ -34,9 +34,6 @@ impl Seat {
     /// Panics if a slot does not fit its type, which no 24x24 board has.
     pub fn from_view(view: &View, rng: &mut Rng) -> Option<Self> {
         let frame = Frame::new(view.grid)?;
-        if !frame.is_fast_board() {
-            return None;
-        }
         let frame = Frame::random(frame.grid(), rng);
         let observer = Observer::new(view, frame)?;
         let valid_slots = (0..view.grid.size())

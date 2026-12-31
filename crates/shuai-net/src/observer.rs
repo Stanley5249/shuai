@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use shuai_sim::prelude::{Attack, Game, Position, Terrain, View};
 
-use crate::{CELLS, CHANNELS, Frame, GLOBALS, INPUTS};
+use crate::{CELLS, CHANNELS, Frame, GLOBALS, INPUTS, TOKENS};
 
 /// Generals start at least this many steps apart in a game for two.
 const HOME_DISTANCE: usize = 9;
@@ -554,7 +554,7 @@ impl Observer {
     /// Writes what the network reads: [`INPUTS`] numbers for each token of [`Self::frame`].
     ///
     /// # Panics
-    /// Panics if `inputs.len() != self.frame().tokens() * INPUTS`.
+    /// Panics if `inputs` has another length.
     pub fn encode(&self, inputs: &mut [f32]) {
         self.encode_for(&self.frame, inputs);
     }
@@ -562,9 +562,9 @@ impl Observer {
     /// Writes what the network reads using an alternate [`Frame`] over the same board grid.
     ///
     /// # Panics
-    /// Panics if `frame.grid() != self.frame().grid()` or `inputs.len() != frame.tokens() * INPUTS`.
+    /// Panics if `frame.grid() != self.frame().grid()` or `inputs` has another length.
     pub fn encode_for(&self, frame: &Frame, inputs: &mut [f32]) {
-        assert_eq!(inputs.len(), frame.tokens() * INPUTS);
+        assert_eq!(inputs.len(), TOKENS * INPUTS);
         inputs.fill(0.0);
         let globals = self.encode_each(
             frame,
@@ -1103,7 +1103,6 @@ mod tests {
     use shuai_sim::prelude::*;
 
     use super::*;
-    use crate::TOKENS;
 
     /// What a player reads must not depend on anything that the fog hides.
     #[test]
@@ -1223,7 +1222,7 @@ mod tests {
         view.terrain[1] = Terrain::Player(1);
         let frame = Frame::new(view.grid).unwrap();
         let observer = Observer::new(&view, frame.clone()).unwrap();
-        let mut inputs = vec![0.0; frame.tokens() * INPUTS];
+        let mut inputs = vec![0.0; TOKENS * INPUTS];
         observer.encode(&mut inputs);
 
         let slot = frame.slot(0);
@@ -1263,32 +1262,6 @@ mod tests {
             "inferred={}",
             observer.inferred_enemy_cities()
         );
-    }
-
-    #[test]
-    fn observer_encodes_32x32_and_50x50_maps() {
-        for side in [32, 50] {
-            let grid = Grid {
-                width: side,
-                height: side,
-            };
-            let setup = Setup {
-                grid,
-                generals: vec![0, grid.size() - 1],
-                teams: vec![1, 2],
-                mountains: vec![side + 2],
-                cities: vec![],
-                neutrals: vec![],
-                speed: 1.0,
-            };
-            let game = Game::new(&setup).unwrap();
-            let view = game.view(0, false);
-            let frame = Frame::new(grid).unwrap();
-            let observer = Observer::new(&view, frame.clone()).unwrap();
-            let mut inputs = vec![0.0; frame.tokens() * INPUTS];
-            observer.encode(&mut inputs);
-            assert!(inputs.iter().all(|x| x.is_finite()));
-        }
     }
 
     #[test]
@@ -1334,7 +1307,7 @@ mod tests {
         view.armies[1] = 20;
         let frame = Frame::new(view.grid).unwrap();
         let observer = Observer::new(&view, frame.clone()).unwrap();
-        let mut inputs = vec![0.0; frame.tokens() * INPUTS];
+        let mut inputs = vec![0.0; TOKENS * INPUTS];
         observer.encode(&mut inputs);
         let slot = frame.slot(0);
         let cell = &inputs[slot / CELLS * INPUTS + slot % CELLS * CHANNELS..];

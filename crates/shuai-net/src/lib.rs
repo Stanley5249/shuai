@@ -24,14 +24,14 @@ pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::{ObservationSchema, Observer};
 pub use tactics::{OpeningPlan, OpeningStep, tactical_move};
 
-/// The default fast-path board side in tiles (24x24 -> 8x8 = 64 tokens).
+/// How many tiles one side of the board has.
 /// Larger maps scale dynamically by `PATCH` without fixed padding.
 pub const SIDE: usize = 24;
 /// The rows and columns of the tiles that share a token.
 pub const PATCH: usize = 3;
 /// The tiles that share a token.
 pub const CELLS: usize = PATCH * PATCH;
-/// The tokens of the fast-path 24x24 board (8x8).
+/// The tokens of the board.
 pub const TOKENS: usize = (SIDE / PATCH) * (SIDE / PATCH);
 /// The numbers that describe a tile (including directional edges and action outcomes).
 pub const CHANNELS: usize = 52;

@@ -182,7 +182,7 @@ pub fn write(network: &Network, boards: usize) -> Model {
         writer.each("Add", embedded, place)
     };
     let shift_matrix = spatial.then(|| {
-        // 6-group `[I, I, N, S, W, E]` 64x64 shift matrices matching `shift5_2d_into`.
+        // 6-group `[I, I, N, S, W, E]` 64x64 shift matrices matching `Network`.
         let mut data = vec![0.0_f32; 6 * TOKENS * TOKENS];
         for r in 0..8_usize {
             for c in 0..8_usize {

@@ -75,7 +75,6 @@ libc = "0.2"
 lz-str = "0.2"
 
 # The network
-matrixmultiply = "0.3"
 memmap2 = "0.9"
 # Loads the OpenVINO library when it starts, so building needs none
 openvino = { version = "0.11", features = ["runtime-linking"] }

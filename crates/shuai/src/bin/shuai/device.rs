@@ -122,7 +122,7 @@ impl Compute {
             Device::Tt => return Err(miette!("`tt` only runs `rollout`. Choose another --device")),
         };
         let open = |network: &Arc<Network>, device| -> Result<Arc<dyn Evaluator>> {
-            let evaluator = OpenVinoEvaluator::new(Arc::clone(network), device);
+            let evaluator = OpenVinoEvaluator::new(network, device);
             Ok(Arc::new(evaluator.into_diagnostic()?))
         };
         (models.iter())

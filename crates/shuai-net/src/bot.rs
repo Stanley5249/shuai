@@ -4,18 +4,18 @@ use fastrand::Rng;
 use shuai_sim::prelude::{Attack, Bot, Terrain, View};
 
 use crate::{
-    Answer, CELLS, Evaluator, Frame, INPUTS, Network, OUTPUTS, Observer, OpeningPlan, OpeningStep,
-    tactical_move,
+    Answer, CELLS, Evaluator, Frame, INPUTS, OUTPUTS, ObservationSchema, Observer, OpeningPlan,
+    OpeningStep, PASS, TOKENS, tactical_move,
 };
 
 /// Plays a whole game for two with a network, backed by optional opening planning and exact
 /// tactical checks.
 ///
-/// Supports `24x24` fast-path maps as well as larger grids (`32x32`, `50x50+`) for 1v1 games.
+/// It makes no move on a map that does not fit on the board of [`Frame`].
 #[derive(Clone)]
 pub struct Shuai {
-    network: Arc<Network>,
-    evaluator: Option<Arc<dyn Evaluator>>,
+    evaluator: Arc<dyn Evaluator>,
+    schema: ObservationSchema,
     observer: Option<Observer>,
     opening: Option<OpeningPlan>,
     planned_opening: bool,
@@ -61,9 +61,8 @@ impl Thoughts {
         let frame = observer.frame();
         let answer = Answer::new(outputs);
 
-        let pass_action = frame.pass_action();
         let actions: Vec<usize> = (observer.actions().into_iter().map(usize::from))
-            .chain([pass_action])
+            .chain([PASS])
             .collect();
         let chances = softmax(
             actions
@@ -92,10 +91,10 @@ impl Thoughts {
 }
 
 impl Shuai {
-    fn new(network: Arc<Network>, mode: Mode) -> Self {
+    fn new(evaluator: Arc<dyn Evaluator>, schema: ObservationSchema, mode: Mode) -> Self {
         Self {
-            network,
-            evaluator: None,
+            evaluator,
+            schema,
             observer: None,
             opening: None,
             planned_opening: false,
@@ -105,14 +104,6 @@ impl Shuai {
             thoughts: None,
             mode,
         }
-    }
-
-    /// Replaces the forward-pass evaluator (for example, a Tenstorrent inference backend)
-    /// while keeping the CPU [`Network`] as the reference weights and metadata source.
-    #[must_use]
-    pub fn with_evaluator(mut self, evaluator: Arc<dyn Evaluator>) -> Self {
-        self.evaluator = Some(evaluator);
-        self
     }
 
     /// Averages the answers for this many turned and shifted views of the board.
@@ -133,14 +124,14 @@ impl Shuai {
 
     /// Starts a pure-network instance without the opening planner or tactical overrides.
     #[must_use]
-    pub fn raw(network: Arc<Network>) -> Self {
-        Self::new(network, Mode::Raw)
+    pub fn raw(evaluator: Arc<dyn Evaluator>, schema: ObservationSchema) -> Self {
+        Self::new(evaluator, schema, Mode::Raw)
     }
 
     /// Plays the network's most likely move after the planned opening and exact tactical checks.
     #[must_use]
-    pub fn planned(network: Arc<Network>) -> Self {
-        Self::new(network, Mode::Planned)
+    pub fn planned(evaluator: Arc<dyn Evaluator>, schema: ObservationSchema) -> Self {
+        Self::new(evaluator, schema, Mode::Planned)
     }
 
     /// Returns what the network thought at the last decision, unless a planned opening or an
@@ -159,28 +150,17 @@ impl Shuai {
         self.evaluate(view).map(|(_, thoughts)| thoughts)
     }
 
-    fn evaluator(&self) -> &dyn Evaluator {
-        self.evaluator
-            .as_deref()
-            .unwrap_or_else(|| self.network.as_ref())
-    }
-
     fn evaluate(&self, view: &View) -> Option<(Vec<f32>, Thoughts)> {
         let observer = self.observer.as_ref()?;
-        let frame = observer.frame();
-        let (token_rows, token_cols) = frame.token_grid();
         let views = self.views.max(1);
         if views > 1
-            && frame.is_fast_board()
             && let Some(result) = self.evaluate_multiview(view, observer, views)
         {
             return Some(result);
         }
-        let mut inputs = vec![0.0; frame.tokens() * INPUTS];
+        let mut inputs = vec![0.0; TOKENS * INPUTS];
         observer.encode(&mut inputs);
-        let outputs = self
-            .evaluator()
-            .forward_grid_batch(&inputs, 1, token_rows, token_cols);
+        let outputs = self.evaluator.forward_batch(&inputs, 1);
         let thoughts = Thoughts::read(observer, &outputs);
         Some((outputs, thoughts))
     }
@@ -202,9 +182,8 @@ impl Shuai {
             return None;
         }
         let canonical = observer.frame();
-        let (token_rows, token_cols) = canonical.token_grid();
-        let board_in = canonical.tokens() * INPUTS;
-        let board_out = canonical.tokens() * OUTPUTS;
+        let board_in = TOKENS * INPUTS;
+        let board_out = TOKENS * OUTPUTS;
         let mut batch_inputs = vec![0.0_f32; count * board_in];
         for (idx, sym_frame) in frames.iter().enumerate() {
             observer.encode_for(
@@ -212,15 +191,12 @@ impl Shuai {
                 &mut batch_inputs[idx * board_in..(idx + 1) * board_in],
             );
         }
-        let batch_outputs =
-            self.evaluator()
-                .forward_grid_batch(&batch_inputs, count, token_rows, token_cols);
+        let batch_outputs = self.evaluator.forward_batch(&batch_inputs, count);
 
         let inv_k = 1.0 / count as f32;
         let size = view.grid.size();
-        let canonical_pass = canonical.pass_action();
         let canonical_actions: Vec<usize> = (observer.actions().into_iter().map(usize::from))
-            .chain([canonical_pass])
+            .chain([PASS])
             .collect();
         let attacks: Vec<Option<Attack>> = canonical_actions
             .iter()
@@ -240,11 +216,10 @@ impl Shuai {
             avg_win += sigmoid(ans.win()) * inv_k;
             avg_value += ans.value() * inv_k;
 
-            let sym_pass = sym_frame.pass_action();
             let act_logits: Vec<f32> = attacks
                 .iter()
                 .map(|&attack| {
-                    let code = attack.map_or(sym_pass, |a| sym_frame.action(a).unwrap_or(sym_pass));
+                    let code = attack.map_or(PASS, |a| sym_frame.action(a).unwrap_or(PASS));
                     ans.action(code)
                 })
                 .collect();
@@ -280,8 +255,8 @@ impl Shuai {
         for token in merged_outputs.as_chunks_mut::<OUTPUTS>().0 {
             token[..8 * CELLS].fill(-1e9);
         }
-        let mut token_army_sum = vec![0.0_f32; canonical.tokens()];
-        let mut token_army_cnt = vec![0_u32; canonical.tokens()];
+        let mut token_army_sum = vec![0.0_f32; TOKENS];
+        let mut token_army_cnt = vec![0_u32; TOKENS];
         for tile in 0..size {
             let slot = canonical.slot(tile);
             merged_outputs[Answer::land_output(slot)] = avg_land_logits[tile];
@@ -306,7 +281,7 @@ impl Shuai {
         }
         for (&code, &prob) in canonical_actions.iter().zip(&avg_move_probs) {
             let lp = prob.max(1e-7).ln();
-            if code == canonical_pass {
+            if code == PASS {
                 for out_idx in Answer::pass_outputs() {
                     merged_outputs[out_idx] = lp;
                 }
@@ -330,10 +305,9 @@ impl Shuai {
         if let Some(observer) = &mut self.observer {
             observer.update(view);
         } else {
-            let schema = self.network.schema();
             self.observer = Frame::new(view.grid)
                 .and_then(|frame| Observer::new(view, frame))
-                .map(|obs| obs.with_schema(schema));
+                .map(|obs| obs.with_schema(self.schema));
         }
     }
 
@@ -346,6 +320,7 @@ impl Shuai {
     fn choose(&mut self, view: &View) -> Option<Attack> {
         self.thoughts = None;
         self.observe(view);
+        self.observer.as_ref()?;
         if self.mode == Mode::Planned {
             if let Some(attack) = tactical_move(view) {
                 self.opening = None;
@@ -454,7 +429,7 @@ fn softmax(mut logits: Vec<f32>) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Shape;
+    use crate::{Network, Shape};
     use shuai_sim::prelude::{Game, Grid, Setup, random_map};
 
     #[test]
@@ -469,7 +444,7 @@ mod tests {
         };
         let network = Arc::new(Network::random(shape, &mut Rng::with_seed(0)));
         let mut game = Game::new(&random_map(&[1, 2], 7)).unwrap();
-        let mut planned = Shuai::planned(network);
+        let mut planned = Shuai::planned(network, ObservationSchema::default());
         let mut moves = 0;
         for _ in 0..40 {
             let view = game.view(0, false);
@@ -506,46 +481,38 @@ mod tests {
     }
 
     #[test]
-    fn planned_and_raw_play_32x32_and_50x50_maps() {
+    fn a_map_that_does_not_fit_gets_no_move() {
         let shape = Shape {
-            width: 32,
+            width: 16,
             layers: 1,
             heads: 2,
-            hidden: 64,
+            hidden: 32,
             dynamics: 0,
             spatial: false,
         };
         let network = Arc::new(Network::random(shape, &mut Rng::with_seed(4)));
-        for side in [32, 50] {
-            let grid = Grid {
-                width: side,
-                height: side,
-            };
-            let setup = Setup {
-                grid,
-                generals: vec![0, grid.size() - 1],
-                teams: vec![1, 2],
-                mountains: vec![side + 3, 2 * side + 5],
-                cities: vec![],
-                neutrals: vec![],
-                speed: 1.0,
-            };
+        let grid = Grid {
+            width: 25,
+            height: 20,
+        };
+        let setup = Setup {
+            grid,
+            generals: vec![0, grid.size() - 1],
+            teams: vec![1, 2],
+            mountains: vec![],
+            cities: vec![],
+            neutrals: vec![],
+            speed: 1.0,
+        };
+        let schema = ObservationSchema::default();
+        for mut bot in [
+            Shuai::raw(network.clone(), schema),
+            Shuai::planned(network, schema),
+        ] {
             let mut game = Game::new(&setup).unwrap();
-            for _ in 0..10 {
+            for _ in 0..60 {
+                assert_eq!(bot.decide(&game.view(0, false)), None);
                 game.tick();
-            }
-            let mut bot = Shuai::planned(Arc::clone(&network));
-            let mut raw = Shuai::raw(Arc::clone(&network));
-            let view0 = game.view(0, false);
-            let view1 = game.view(1, false);
-            let m0 = bot.decide(&view0);
-            let m1 = raw.decide(&view1);
-            // Both policies must run without panicking and produce valid legal moves or pass.
-            if let Some(a) = m0 {
-                assert!(view0.grid.neighbors(a.start).any(|n| n == a.end));
-            }
-            if let Some(a) = m1 {
-                assert!(view1.grid.neighbors(a.start).any(|n| n == a.end));
             }
         }
     }
@@ -567,7 +534,7 @@ mod tests {
             game.tick();
         }
         let view = game.view(0, false);
-        let mut bot4 = Shuai::raw(Arc::clone(&network)).with_views(4);
+        let mut bot4 = Shuai::raw(network, ObservationSchema::default()).with_views(4);
         let thoughts = bot4.think(&view).expect("multiview thoughts");
         assert!((0.0..=1.0).contains(&thoughts.win));
         let move_sum: f32 = thoughts.moves.iter().map(|&(_, p)| p).sum();

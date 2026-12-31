@@ -157,8 +157,7 @@ impl Player {
                     _ => Shuai::planned,
                 };
                 Box::new(Reporting {
-                    bot: build(Arc::clone(&loaded.network))
-                        .with_evaluator(Arc::clone(&loaded.evaluators[0]))
+                    bot: build(Arc::clone(&loaded.evaluators[0]), loaded.network.schema())
                         .with_views(*views)
                         .with_sharpness(*sharpness),
                     report,
@@ -174,8 +173,7 @@ impl Player {
                 schema: loaded.network.schema(),
                 game: Game::New,
                 planned: Reporting {
-                    bot: Shuai::planned(Arc::clone(&loaded.network))
-                        .with_evaluator(Arc::clone(&loaded.evaluators[0])),
+                    bot: Shuai::planned(Arc::clone(&loaded.evaluators[0]), loaded.network.schema()),
                     report,
                 },
             }),

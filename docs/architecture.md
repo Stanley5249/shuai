@@ -122,7 +122,7 @@ View -> Observer -> 64 tokens -> Network -> Answer -> move, win, general
 
 `Network` is a transformer without biases or trained norms, which keeps the backward pass short. For each token it answers eight moves per tile, where the general and the opponent's land may be, and its share in the pass and in the chance to win. The rollout policy samples hidden positions from these predictions. No policy receives the true location.
 
-`shuai` runs the forward pass with OpenVINO, on the processor, an Intel GPU or both. On the Tenstorrent card, `shuai-train` owns the chips for [training](evaluation.md#train) and for `rollout`. `Network` has a slow forward pass in Rust as the reference, which also plays on maps above 24x24.
+`shuai` runs the forward pass with OpenVINO, on the processor, an Intel GPU or both. On the Tenstorrent card, `shuai-train` owns the chips for [training](evaluation.md#train) and for `rollout`. `Network` also has a slow forward pass in Rust. Tests compare OpenVINO with it, and no bot plays with it.
 
 ## Server and page
 
@@ -164,7 +164,7 @@ Run `cargo shuai storage paths` to find local data, disposable caches and tempor
 | `models/` | One read-only inference file per SHA-256 |
 | `training/<id>/` | Resume state, current weights, snapshots and round tables |
 | `pools/` | Map pools and human replays for training and evaluation |
-| `runs/<run>/` | Arena measurements, replays and map samples for auditing |
+| `runs/<run>/` | Replays, map samples and arena measurements |
 | `replays/` | Games listed on the page |
 
 Runs from before 2026-12-30 keep only merged tables of rounds, updates, gradients, games, players and metrics. Their states, moves and sampled decisions are gone, so read these tables with `read_parquet` instead of `recording.sql`. `training/2026-12-26` holds early runs that had no ID.

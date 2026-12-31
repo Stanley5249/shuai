@@ -1,6 +1,6 @@
 use crate::{CELLS, HORIZONS, OUTPUTS, RESOURCES, TOKENS};
 
-/// The fast-path `24x24` action code that makes no move. Larger boards use `Frame::pass_action`.
+/// The action that makes no move.
 pub const PASS: usize = TOKENS * CELLS * 8;
 
 /// Where the outputs of a token are, after eight moves for each of its tiles.
@@ -19,39 +19,23 @@ const _: () = assert!(HORIZONS.len() * RESOURCES <= 2 * TOKENS / ECONOMY_ROW);
 #[derive(Debug, Clone, Copy)]
 pub struct Answer<'a> {
     outputs: &'a [f32],
-    tokens: usize,
 }
 
 impl<'a> Answer<'a> {
-    /// Reads the network's outputs for one position (`tokens * OUTPUTS` floats).
+    /// Reads the network's outputs for one position ([`OUTPUTS`] floats for each token).
     ///
     /// # Panics
-    /// Panics if `outputs` is empty or not a whole multiple of [`OUTPUTS`].
+    /// Panics if `outputs` has another length.
     #[must_use]
     pub fn new(outputs: &'a [f32]) -> Self {
-        assert!(!outputs.is_empty() && outputs.len().is_multiple_of(OUTPUTS));
-        Self {
-            outputs,
-            tokens: outputs.len() / OUTPUTS,
-        }
-    }
-
-    /// Returns the number of tokens represented by this answer.
-    #[must_use]
-    pub fn tokens(self) -> usize {
-        self.tokens
-    }
-
-    /// Returns the pass action code matching this answer's token count.
-    #[must_use]
-    pub fn pass_action(self) -> usize {
-        self.tokens * CELLS * 8
+        assert_eq!(outputs.len(), TOKENS * OUTPUTS);
+        Self { outputs }
     }
 
     /// Returns the logit of an action (including pass).
     #[must_use]
     pub fn action(self, action: usize) -> f32 {
-        if action == self.pass_action() {
+        if action == PASS {
             self.mean(PASSING)
         } else {
             self.outputs[Self::action_output(action)]
@@ -101,7 +85,7 @@ impl<'a> Answer<'a> {
     #[expect(clippy::cast_precision_loss, reason = "token counts are small")]
     fn mean(self, output: usize) -> f32 {
         let sum: f32 = self.outputs.iter().skip(output).step_by(OUTPUTS).sum();
-        sum / self.tokens as f32
+        sum / TOKENS as f32
     }
 
     /// How much each of its outputs counts in a number of the economy.
@@ -117,7 +101,7 @@ impl<'a> Answer<'a> {
         (0..ECONOMY_ROW).map(move |token| (row * ECONOMY_ROW + token) * OUTPUTS + ECONOMY + column)
     }
 
-    /// How much each token counts in the logits of a pass and of winning on the `24x24` fast path.
+    /// How much each token counts in the logits of a pass and of winning.
     pub const SHARE: f32 = 1.0 / 64.0;
 
     /// Returns which output is the logit of a move.
@@ -144,17 +128,17 @@ impl<'a> Answer<'a> {
         token * OUTPUTS + ENEMY_ARMY
     }
 
-    /// Iterates over the outputs whose mean is the logit of a pass on the `24x24` fast path.
+    /// Iterates over the outputs whose mean is the logit of a pass.
     pub fn pass_outputs() -> impl Iterator<Item = usize> {
         (0..TOKENS).map(|token| token * OUTPUTS + PASSING)
     }
 
-    /// Iterates over the outputs whose mean is the logit of winning on the `24x24` fast path.
+    /// Iterates over the outputs whose mean is the logit of winning.
     pub fn win_outputs() -> impl Iterator<Item = usize> {
         (0..TOKENS).map(|token| token * OUTPUTS + WINNING)
     }
 
-    /// Iterates over the outputs whose mean is the expected return on the `24x24` fast path.
+    /// Iterates over the outputs whose mean is the expected return.
     pub fn value_outputs() -> impl Iterator<Item = usize> {
         (0..TOKENS).map(|token| token * OUTPUTS + VALUE)
     }

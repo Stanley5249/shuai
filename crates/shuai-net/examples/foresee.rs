@@ -87,7 +87,7 @@ fn count(game: &Game) -> [f32; RESOURCES] {
 /// Returns the ticks after the opening and whether player 0 won, if somebody did.
 fn play(networks: [&Arc<Network>; 2], seed: u64) -> (Vec<Tick>, Option<bool>) {
     let mut game = Game::new(&random_map(&[1, 2], seed)).expect("generated maps are valid");
-    let mut bots = networks.map(|network| Shuai::planned(Arc::clone(network)));
+    let mut bots = networks.map(|network| Shuai::planned(network.clone(), network.schema()));
     let frame = Frame::new(game.view(0, false).grid).expect("generated maps fit");
     let mut observer = Observer::new(&game.view(0, false), frame.clone())
         .expect("two players")
@@ -117,7 +117,7 @@ fn play(networks: [&Arc<Network>; 2], seed: u64) -> (Vec<Tick>, Option<bool>) {
                 .collect();
             ticks.push(Tick {
                 turn: game.turn(),
-                latent: networks[0].represent(&inputs, 1, 8, 8),
+                latent: networks[0].represent(&inputs, 1),
                 actions: (observer.actions().into_iter().map(usize::from))
                     .chain([PASS])
                     .collect(),

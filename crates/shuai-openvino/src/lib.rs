@@ -10,13 +10,13 @@ mod ir;
 use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Condvar, Mutex};
 
 use openvino::{
     Core, DeviceType, ElementType, InferRequest, InferenceError, Model, PropertyKey, RwPropertyKey,
     SetupError, Shape, Tensor,
 };
-use shuai_net::{Evaluator, INPUTS, Network, OUTPUTS, PATCH, SIDE, TOKENS};
+use shuai_net::{Evaluator, INPUTS, Network, OUTPUTS, TOKENS};
 use thiserror::Error;
 
 /// The numbers that describe a board to the network.
@@ -60,14 +60,11 @@ pub enum OpenVinoError {
 }
 
 /// Runs a [`Network`] with OpenVINO, equal to the reference up to rounding.
-///
-/// Larger maps than 24x24 run on the reference instead.
 pub struct OpenVinoEvaluator {
     core: Mutex<Core>,
     /// One for each of [`BATCHES`].
     pools: [Pool; BATCHES.len()],
     device: Device,
-    fallback: Arc<Network>,
 }
 
 /// The network for one number of boards, and the requests that no thread uses.
@@ -123,7 +120,7 @@ impl OpenVinoEvaluator {
     ///
     /// # Panics
     /// Panics if the network has more weights than a tensor can hold.
-    pub fn new(network: Arc<Network>, device: Device) -> Result<Self, OpenVinoError> {
+    pub fn new(network: &Network, device: Device) -> Result<Self, OpenVinoError> {
         // Without the environment of the project, the next call looks in the system.
         let _ = openvino_sys::library::load_from(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -166,7 +163,7 @@ impl OpenVinoEvaluator {
         }
         let mut pools = Vec::with_capacity(BATCHES.len());
         for boards in BATCHES {
-            let model = ir::write(&network, boards);
+            let model = ir::write(network, boards);
             let size = i64::try_from(model.numbers.len()).expect("a network is small");
             let mut numbers = Tensor::new(ElementType::U8, &Shape::new(&[size])?)?;
             numbers.get_raw_data_mut()?.copy_from_slice(&model.numbers);
@@ -184,7 +181,6 @@ impl OpenVinoEvaluator {
             core: Mutex::new(core),
             pools: (pools.try_into().ok()).expect("each batch has a pool"),
             device,
-            fallback: network,
         })
     }
 
@@ -228,29 +224,12 @@ fn batch(count: usize) -> usize {
 }
 
 impl Evaluator for OpenVinoEvaluator {
-    fn forward(&self, inputs: &[f32]) -> Vec<f32> {
-        self.forward_batch(inputs, 1)
-    }
-
     fn forward_batch(&self, inputs: &[f32], count: usize) -> Vec<f32> {
         assert_eq!(inputs.len(), count * BOARD);
         let mut outputs = Vec::with_capacity(count * ANSWER);
         self.infer(inputs, &mut outputs)
             .expect("a compiled network answers until its driver fails");
         outputs
-    }
-
-    fn forward_grid_batch(
-        &self,
-        inputs: &[f32],
-        count: usize,
-        token_rows: usize,
-        token_cols: usize,
-    ) -> Vec<f32> {
-        if [token_rows, token_cols] == [SIDE / PATCH; 2] {
-            return self.forward_batch(inputs, count);
-        }
-        (self.fallback).forward_grid_batch(inputs, count, token_rows, token_cols)
     }
 }
 
@@ -290,7 +269,7 @@ mod tests {
             dynamics: 1,
             spatial: false,
         };
-        let network = Arc::new(Network::random(shape, &mut rng));
+        let network = Network::random(shape, &mut rng);
         let count = 43;
         let inputs: Vec<f32> = (0..count * BOARD)
             .map(|_| f32::from(u8::from(rng.f32() < 0.05)))
@@ -307,7 +286,7 @@ mod tests {
             ),
             (Device::Gpu, 1e-2),
         ] {
-            let evaluator = match OpenVinoEvaluator::new(Arc::clone(&network), device) {
+            let evaluator = match OpenVinoEvaluator::new(&network, device) {
                 Err(OpenVinoError::Device { .. }) if device == Device::Gpu => continue,
                 evaluator => evaluator.unwrap(),
             };

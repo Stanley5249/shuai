@@ -2,7 +2,7 @@
 name = "shuai-net"
 version.workspace = true
 edition.workspace = true
-description = "What the Shuai network sees, how it answers, and a forward pass for the CPU"
+description = "What the Shuai network sees and how it answers, with a slow forward pass for tests"
 repository.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -11,7 +11,6 @@ categories = ["games", "science"]
 
 [dependencies]
 fastrand.workspace = true
-matrixmultiply.workspace = true
 safetensors.workspace = true
 shuai-sim.workspace = true
 thiserror.workspace = true

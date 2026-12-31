@@ -145,8 +145,8 @@ fn evaluate(network: &Arc<Network>) {
                 assert_eq!(best, swap.max(defend));
                 assert_eq!(swap > defend, reserve == 60);
                 for (i, mut bot) in [
-                    Shuai::raw(Arc::clone(network)),
-                    Shuai::planned(Arc::clone(network)),
+                    Shuai::raw(network.clone(), network.schema()),
+                    Shuai::planned(network.clone(), network.schema()),
                 ]
                 .into_iter()
                 .enumerate()
