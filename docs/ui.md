@@ -6,7 +6,7 @@ The local page uses Svelte 5 and Vite. The Rust server serves the built files. W
 
 Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Compare the same state in the reference and the local page. Check which controls the player needs before adding one. Describe any deliberate difference [below](#differences-from-the-reference).
 
-- Keep the map unframed on a dark background. Fog is a continuous #393939 field with thin black obstacle marks. Bright outlines and grid lines compete with visible armies. Mountains are #acacac. Draw army counts above any tint, so a bot's guess never hides one.
+- Keep the map unframed on a dark background. Fog is a continuous #393939 field with thin black obstacle marks. Bright outlines and grid lines compete with visible armies. Mountains are #acacac. Keep the colors of tiles in sight pure, and draw army counts above any tint in fog.
 - Let [Board](../web/src/components/Board.svelte) reserve space for the turn, scores and dock. Fit the map in the remaining area. Drawing and picking must agree at fractional zoom. A change of turn, score, vote or point of view must not shift other controls.
 - Give each container a layout rule. The result dialog sizes to its message and stacks its actions. The dock is one centered row under the map. Replay options open over the map and do not resize it. Avoid per-button offsets and utility classes that depend on the current text.
 - Do not write what a control already shows. The turn stands alone at the top left, because the flag, the dock and the POV column tell the modes apart. The room names no state that its players and Force Start already show.
@@ -101,9 +101,10 @@ A bot reports up to four options for its next move. It does not report a path, s
 
 | Mark | Meaning |
 | --- | --- |
-| Teal tint | The bot may expect the general of its opponent here. The likeliest tile of each bot has the strongest tint, and its three likeliest tiles show the percentage. If several bots suspect a tile, it shows the highest chance |
-| Teal arrow | The army may make this move. A thicker arrow is more likely |
-| Half of a teal arrow | The bot would rather move half of the army. The chances of the full and the half move count together |
+| Teal tint in fog | The bot may expect the general of its opponent here. The likeliest tile of each bot has the strongest tint, and its three likeliest tiles show the percentage |
+| Teal label on a tile in sight | The same guess, for the three likeliest tiles only. A tint would mix with the color of the owner. If several bots suspect a tile, it shows the guess closest to the best guess of its bot |
+| Teal triangle on a border | The army may cross here. A larger triangle is more likely, and its shape stays the same |
+| Hollow triangle | The bot would rather move half of the army. The chances of the full and the half move count together |
 | Two bars on the crown | The bot may make no move. Taller bars are more likely |
 
 The marks of the player's own moves are white, so they never look like a bot's.
@@ -111,12 +112,12 @@ The marks of the player's own moves are white, so they never look like a bot's.
 | Mark | Meaning |
 | --- | --- |
 | White border with a glow | The selected army. "50%" replaces its count when half of it will move. The tiles that it can enter are 20% darker, except under fog |
-| Small white arrow | A queued move, inside the tile that the army leaves. Half of an arrow moves half of the army |
+| Small white arrow | A queued move, inside the tile that the army leaves. A hollow head moves half of the army |
 | Thin white border | The mouse is over a tile that a click would select or move to |
 
 The mouse shows a hand over such a tile and a closed hand while it drags the map. Only the left button selects, moves and drags. A finger has no hover.
 
-Chances under 2% are left out. [draw.ts](../web/src/game/draw.ts) draws the tints under the army counts and the rest over them. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then draw it there. A value that belongs to a player, such as the chance to win, is a column of the [Leaderboard](../web/src/components/Leaderboard.svelte) instead. Do not add a switch for each view.
+Chances under 2% are left out. [draw.ts](../web/src/game/draw.ts) draws the guesses under the army counts and the rest over them. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then draw it there. A value that belongs to a player, such as the chance to win, is a column of the [Leaderboard](../web/src/components/Leaderboard.svelte) instead. Do not add a switch for each view.
 
 Live play shows the latest report of each bot for two updates, because an older one says nothing about the current board. A defeated bot has no marks. Replay shows only reports for the current update. Bots play the first 25 turns or so from an opening plan and report nothing. The player of a game sees the reports of an opponent too, including moves that start under fog. The browser remembers the switch for every game and replay. The table keeps space for the Win column, so the switch moves nothing. A POV leaves only the marks of the selected players on the map. A prediction under fog is the bot's estimate. The board still hides the actual army there.
 
