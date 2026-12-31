@@ -25,20 +25,22 @@ export type Marks = {
 /** Where the map's top left corner is on the canvas, and how wide a tile is. */
 export type Camera = { x: number; y: number; cell: number };
 
-// Icons are strokes on a tile of 32 units.
+// Icons are thin strokes on a tile of 32 units, with the proportions of the site, so that a map full
+// of mountains stays quiet behind the numbers.
 const ICONS = {
   crown: new Path2D(
-    "M9 25V20H23V25ZM9 20L7 11L12.5 15.5L16 8L19.5 15.5L25 11L23 20M7 11a1.5 1.5 0 1 1 .01 0" +
-      "M16 8a1.5 1.5 0 1 1 .01 0M25 11a1.5 1.5 0 1 1 .01 0",
+    "M8 25.5V21.5H24V25.5ZM8 23.5H24M8 21.5L6 14.5L11.6 17L16 10.5L20.4 17L26 14.5L24 21.5" +
+      "M6 14.5a1.3 1.3 0 1 1 .01 0M16 10.5a1.3 1.3 0 1 1 .01 0M26 14.5a1.3 1.3 0 1 1 .01 0",
   ),
   city: new Path2D(
-    "M16 4V7M11 13a5 6 0 0 1 10 0ZM12 13V18M16 13V18M20 13V18M5 21L8 18H24L27 21Z" +
-      "M7 21V27H13V25.5a3 3 0 0 1 6 0V27H25V21",
+    "M16 4V6.5M11.5 11.5a4.5 5 0 0 1 9 0ZM12.5 11.5V16.7M19.5 11.5V16.7" +
+      "M6.5 20V18.7L16 15.3L25.5 18.7V20ZM8 20V27H13V24a3 3 0 0 1 6 0V27H24V20",
   ),
-  mountain: new Path2D("M5 25L13 9L19 21M17 17L20 13L27 25"),
+  mountain: new Path2D("M4.5 24L12 9.5L19 21M17.3 18L21 13.5L28 24"),
   /** Something under the fog that armies cannot cross, which can be a city. */
   unknown: new Path2D(
-    "M5 25L13 9L19 21M17 17L20 13L27 25M17.5 7.5a2 2 0 1 1 3 1.7q-1 .6-1 1.8M19.5 12.6v.4",
+    "M4.5 24L12 9.5L19 21M17.3 18L21 13.5L28 24M15.3 10a1.7 1.7 0 1 1 2.5 1.6q-.9 .5 -.9 1.4" +
+      "M16.9 14.8v.3",
   ),
 };
 
@@ -72,9 +74,9 @@ function drawText(context: CanvasRenderingContext2D, text: string) {
   context.fillText(text, 16, 16, 30);
 }
 
-/** Returns the width of a border: a whole number of pixels, which grows with the tile. */
+/** Returns the width of a border: whole pixels that grow with the tile, two at the usual size. */
 function line(cell: number): number {
-  return (Math.max(1, Math.round(cell / 32)) * 32) / cell;
+  return (Math.max(1, Math.round(cell / 20)) * 32) / cell;
 }
 
 const isFog = (terrain: number | undefined) =>
@@ -114,7 +116,7 @@ function drawFeatures(
   }
   const shape = icon(board, tile, sets);
   if (shape) {
-    context.lineWidth = 1.2;
+    context.lineWidth = 0.9;
     context.stroke(shape);
   }
 }
@@ -268,7 +270,7 @@ function drawMoves(
 
 /** Shows which army the user holds, with the glow of the site. */
 function drawSelection(context: CanvasRenderingContext2D, cell: number) {
-  context.lineWidth = 2 * line(cell);
+  context.lineWidth = line(cell);
   context.strokeStyle = BOARD.mark;
   context.shadowColor = BOARD.mark;
   // The blur is in pixels of the canvas, whatever the scale.
