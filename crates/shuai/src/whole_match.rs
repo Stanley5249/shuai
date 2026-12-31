@@ -113,6 +113,7 @@ async fn play(
     let mut stats = ExecutionStats::default();
     let mut last_update_at: Option<Instant> = None;
     let mut tick_period = DEFAULT_TICK_PERIOD;
+    let mut knows_stars = false;
 
     let finish = |won: bool, last_turn: i64, stats: ExecutionStats| -> Ending {
         tracing::info!(
@@ -150,6 +151,10 @@ async fn play(
                     }
                 }
                 last_update_at = Some(now);
+                if !knows_stars && let Some(stars) = &payload.stars {
+                    tracing::info!(?stars, "players rated");
+                    knows_stars = true;
+                }
                 game.update(payload).into_diagnostic()?;
                 stats.updates_received += 1;
                 if let Some(idx) = game.observation().and_then(|o| o.attack_index) {

@@ -4,9 +4,11 @@ use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use miette::{IntoDiagnostic, Report, Result};
+use serde_json::Value;
 use shuai_client::prelude::*;
 use sioc::error::CloseReason;
 use sioc::prelude::*;
+use tokio::time::{Instant, interval_at};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, instrument};
 use url::Url;
@@ -18,8 +20,17 @@ use super::room::{QueueMode, random_room_id};
 use super::surrender::SurrenderOnce;
 
 const REMATCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// Matches usually start sooner, so most waits need no report.
+const QUEUE_REPORT_INTERVAL: Duration = Duration::from_secs(60);
 const SURRENDER_TIMEOUT: Duration = Duration::from_secs(10);
 const CLEANUP_GRACE: Duration = Duration::from_secs(5);
+
+/// The key of the 1v1 ladder in ratings and ranks.
+const DUEL: &str = "duel";
+/// Where a queue count holds the active 1v1 players, as shown in the game's menu.
+const ACTIVE_1V1: usize = 1;
+/// Where a queue count holds the rating of the best 1v1 player to watch.
+const TOP_STARS_1V1: usize = 7;
 
 /// Cancels `shutdown` on the first Ctrl+C. This is the single shutdown trigger.
 pub async fn cancel_on_ctrl_c(shutdown: CancellationToken) {
@@ -51,6 +62,7 @@ pub struct Session {
     shutdown: CancellationToken,
     rematch_timeout: Duration,
     surrender_timeout: Duration,
+    queue_report_interval: Duration,
     match_limit: Option<NonZeroU32>,
     /// The address of the page that shows the rooms.
     site: String,
@@ -94,6 +106,7 @@ impl Session {
             shutdown,
             rematch_timeout: REMATCH_TIMEOUT,
             surrender_timeout: SURRENDER_TIMEOUT,
+            queue_report_interval: QUEUE_REPORT_INTERVAL,
             match_limit: None,
             site,
             active_match: None,
@@ -125,6 +138,16 @@ impl Session {
     #[must_use]
     pub fn with_surrender_timeout(mut self, timeout: Duration) -> Self {
         self.surrender_timeout = timeout;
+        self
+    }
+
+    /// Sets how often a wait on the ladder logs how busy the ladder is.
+    ///
+    /// # Panics
+    /// The session panics when it queues if `interval` is zero.
+    #[must_use]
+    pub fn with_queue_report_interval(mut self, interval: Duration) -> Self {
+        self.queue_report_interval = interval;
         self
     }
 
@@ -316,6 +339,10 @@ impl Session {
     }
 
     /// Joins the configured queue and waits for `GameStart`. Returns `None` on shutdown.
+    ///
+    /// A long wait on the ladder logs reports. They show whether others were playing
+    /// and how their ratings compare, so a quiet ladder can be told from a refusal to
+    /// match this account.
     #[instrument(skip_all)]
     async fn queue(&mut self) -> Result<Option<Box<GameStart>>> {
         if self.shutdown.is_cancelled() {
@@ -328,6 +355,16 @@ impl Session {
         // A vote still being sent lands after the join that prompted it, so a later
         // update needs no second one. Dropping it with this phase cancels it.
         let mut pending_vote = None;
+        let joined_at = Instant::now();
+        let reports = matches!(self.queue_mode, QueueMode::Ladder);
+        let mut report_due = interval_at(
+            joined_at + self.queue_report_interval,
+            self.queue_report_interval,
+        );
+        let (tx, user_id) = (&self.tx, &self.user_id);
+        let mut pending_counts = None;
+        let mut stars = None;
+        let mut rank = None;
         loop {
             tokio::select! {
                 biased;
@@ -337,6 +374,7 @@ impl Session {
                         tracing::info!(
                             game_type = payload.game_type,
                             usernames = ?payload.usernames,
+                            waited_seconds = joined_at.elapsed().as_secs(),
                             "game started"
                         );
                         return Ok(Some(Box::new(payload)));
@@ -356,14 +394,42 @@ impl Session {
                                 Some(Box::pin(self.tx.set_force_start(room.clone(), true)));
                         }
                     }
+                    GeneralsIoEvent::Stars(Event { payload, .. }) => {
+                        stars = payload.data.get(DUEL).and_then(Value::as_f64).or(stars);
+                    }
+                    GeneralsIoEvent::Rank(Event { payload, .. }) => {
+                        rank = payload.data.get(DUEL).and_then(Value::as_i64).or(rank);
+                    }
                     GeneralsIoEvent::RemovedFromQueue(_) | GeneralsIoEvent::QueueLeft(_) => {
                         return Err(LifecycleError::RemovedFromQueue.into());
                     }
                     _ => {}
                 },
-                result = vote_sent(&mut pending_vote) => {
+                result = settled(&mut pending_vote) => {
                     pending_vote = None;
                     result.into_diagnostic()?;
+                }
+                result = settled(&mut pending_counts) => {
+                    pending_counts = None;
+                    let counts: sioc::error::Result<Vec<f64>> = result;
+                    match counts {
+                        Ok(counts) => tracing::info!(
+                            waited_seconds = joined_at.elapsed().as_secs(),
+                            active_players = counts.get(ACTIVE_1V1),
+                            top_stars = counts.get(TOP_STARS_1V1),
+                            stars,
+                            rank,
+                            "still waiting for an opponent"
+                        ),
+                        // The report is only for the reader, so the wait goes on.
+                        Err(error) => tracing::warn!(%error, "failed to read the queue counts"),
+                    }
+                }
+                _ = report_due.tick(), if reports && pending_counts.is_none() => {
+                    pending_counts = Some(Box::pin(async {
+                        tx.stars_and_rank(user_id.clone()).await?;
+                        tx.queue_count().await
+                    }));
                 }
             }
         }
@@ -552,13 +618,10 @@ impl Session {
     }
 }
 
-/// Waits for the force-start vote being sent, or forever if there is none.
-async fn vote_sent<F>(pending_vote: &mut Option<Pin<Box<F>>>) -> sioc::error::Result<()>
-where
-    F: Future<Output = sioc::error::Result<()>>,
-{
-    match pending_vote {
-        Some(vote) => vote.as_mut().await,
+/// Waits for a request in progress, or forever if there is none.
+async fn settled<F: Future>(request: &mut Option<Pin<Box<F>>>) -> F::Output {
+    match request {
+        Some(request) => request.as_mut().await,
         None => pending().await,
     }
 }

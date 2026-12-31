@@ -124,6 +124,11 @@ impl Harness {
         if let Some(limit) = match_limit {
             session = session.with_match_limit(limit);
         }
+        Self::spawn(server, session, shutdown)
+    }
+
+    /// Runs a configured session with scripted gameplay.
+    fn spawn(server: FakeServer, session: Session, shutdown: CancellationToken) -> Self {
         let (played_tx, played) = mpsc::unbounded_channel();
         let (failures, mut failures_rx) = mpsc::unbounded_channel();
         let run = tokio::spawn(session.run(async move |context: MatchContext<'_>| {
@@ -207,6 +212,38 @@ async fn one_vs_one_rejoins_its_queue() {
     h.server.expect_leave().await;
     h.server.expect("join_1v1").await;
     h.shutdown.cancel();
+    h.finish(&[CLIENT_DISCONNECT]).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_long_ladder_wait_asks_how_busy_it_is_and_still_plays() {
+    let server = FakeServer::start_without_username_ack().await;
+    let session = Session::connect(
+        server.url.clone(),
+        "user".to_owned(),
+        CancellationToken::new(),
+    )
+    .unwrap()
+    .with_queue_mode(QueueMode::Ladder)
+    .with_queue_report_interval(SHORT)
+    .with_match_limit(NonZeroU32::MIN);
+    let mut h = Harness::spawn(server, session, CancellationToken::new());
+    let id = h.server.expect_username_request().await;
+    h.server.acknowledge_username(&id, Some("bot"));
+    h.server.expect("join_1v1").await;
+    for _ in 0..2 {
+        assert_eq!(h.server.expect("stars_and_rank").await, [json!("user")]);
+        let id = h.server.expect_queue_count_request().await;
+        h.server.send(&json!(["stars", {"duel": 84.0}]));
+        h.server.send(&json!(["rank", {"duel": 14}]));
+        h.server
+            .acknowledge(&id, &json!([[69, 14, 1, 0, 0, 0, 56, 83, 0, 0]]));
+    }
+    // A match can start while a report is unanswered.
+    h.server.expect("stars_and_rank").await;
+    h.server.expect_queue_count_request().await;
+    h.start_match("game0").await;
+    h.server.send(&game_over());
     h.finish(&[CLIENT_DISCONNECT]).await.unwrap();
 }
 

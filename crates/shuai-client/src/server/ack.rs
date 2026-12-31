@@ -156,7 +156,14 @@ pub struct GetSeasonAck {
 
 /// Returns queue counts and highest-player ratings in a positional numeric array.
 ///
-/// The array is one acknowledgement argument. Its indexes are deployment-specific.
+/// The array is one acknowledgement argument. Its indexes are deployment-specific. In
+/// client 31.4.6 they are:
+///
+/// - 0 to 3: active players in FFA, 1v1, 2v2 and big team
+/// - 4 and 5: custom games, and players waiting in them
+/// - 6 to 9: the stars of the best player to watch in FFA, 1v1, 2v2 and big team
+///
+/// The menu says "players active", which does not tell who plays and who waits.
 #[derive(Debug, AckType, DeserializePayload)]
 pub struct QueueCountAck {
     pub counts: Vec<f64>,

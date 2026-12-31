@@ -93,7 +93,11 @@ impl FakeServer {
 
     /// Acknowledges a username request.
     pub fn acknowledge_username(&self, id: &str, username: Option<&str>) {
-        let answer = json!([username]);
+        self.acknowledge(id, &json!([username]));
+    }
+
+    /// Acknowledges a request with the complete JSON array of its answer.
+    pub fn acknowledge(&self, id: &str, answer: &Value) {
         self.server_tx.send(format!("43{id}{answer}")).unwrap();
     }
 
@@ -118,6 +122,13 @@ impl FakeServer {
     pub async fn expect_username_request(&mut self) -> String {
         let (_, ack_id) = self.expect_command("get_username").await;
         ack_id.expect("a username request needs an acknowledgement")
+    }
+
+    /// Requires a queue count request as the very next client command, and returns the
+    /// ID that acknowledges it.
+    pub async fn expect_queue_count_request(&mut self) -> String {
+        let (_, ack_id) = self.expect_command("queue_count").await;
+        ack_id.expect("a queue count request needs an acknowledgement")
     }
 
     async fn expect_command(&mut self, name: &str) -> Command {
