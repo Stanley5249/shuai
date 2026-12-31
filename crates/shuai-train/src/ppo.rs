@@ -8,6 +8,7 @@ mod batches;
 mod checkpoint;
 mod decision;
 mod dream;
+mod game_source;
 mod gate;
 mod grade;
 mod journal;
@@ -15,7 +16,6 @@ mod league;
 mod options;
 mod play;
 mod settings;
-mod starts;
 
 use std::error::Error;
 use std::fs;
@@ -33,12 +33,12 @@ use shuai_store::layout::Training;
 use self::batches::{Coverage, batches_of, training_pools};
 use self::checkpoint::{PpoCheckpoint, Progress};
 use self::decision::{Decision, explained, judge, spread};
+use self::game_source::GameSource;
 use self::gate::Gate;
 use self::grade::{Grader, Score};
 use self::journal::{BackgroundRecorder, PpoUpdate, RecordJob};
 use self::league::League;
 use self::play::{PlayTiming, Rollout, Table, play};
-use self::starts::StartSource;
 use crate::curriculum::Tier;
 use crate::device::{BOARDS, Batch, HALF, HALVES, RIVAL_STRIDE, SPARE_CORES, Stream};
 use crate::networks::save;
@@ -144,7 +144,7 @@ pub fn train(run: &Run<'_>, python: &str, mut rng: Rng) -> Result<(), Box<dyn Er
     if positions.is_some() != (settings.positions > 0.0) {
         return Err("use a pool of positions and the positions setting together".into());
     }
-    let starts = StartSource::new(train_maps, positions, 0.0, settings, schema);
+    let starts = GameSource::new(train_maps, positions, 0.0, settings, schema);
     starts.plan_openings();
     let cores = Cores::split(SPARE_CORES);
     cores.leave_team();

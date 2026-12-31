@@ -13,11 +13,11 @@ use shuai_search::tick_with_moves;
 use shuai_sim::prelude::Attack;
 
 use super::TABLES;
+use super::game_source::{GameOrigin, GameSource};
 use super::gate::Gate;
 use super::league::League;
 use super::play::{GROWTH, Table};
 use super::settings::Settings;
-use super::starts::{StartSource, TableOrigin};
 use crate::device::Stream;
 
 #[derive(Serialize, Deserialize)]
@@ -46,7 +46,7 @@ pub(super) fn default_legacy_obs() -> String {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct SavedTable {
-    origin: TableOrigin,
+    origin: GameOrigin,
     moves: [Vec<Option<Attack>>; 2],
     rng: u64,
     potential: f32,
@@ -154,7 +154,7 @@ impl PpoCheckpoint {
 
     pub(super) fn restore_tables(
         self,
-        starts: &StartSource,
+        starts: &GameSource,
     ) -> Result<(Progress, Vec<Table>, SavedLeague), Box<dyn Error>> {
         if self.tables.len() != TABLES {
             return Err(format!(
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn ppo_checkpoint_round_trips_active_tables_bit_for_bit() {
-        let starts = StartSource::new(
+        let starts = GameSource::new(
             Vec::new(),
             None,
             0.25,

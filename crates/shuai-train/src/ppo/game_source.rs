@@ -10,15 +10,15 @@ use shuai_sim::prelude::Setup;
 use super::settings::Settings;
 use crate::starts::{MapPool, PositionPool, Start, StartRules};
 
-/// What [`StartSource::rebuild`] needs to make a game again.
+/// What [`GameSource::rebuild`] needs to make a game again.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(super) struct TableOrigin {
+pub(super) struct GameOrigin {
     seed: u64,
     progress_bits: u32,
 }
 
 /// Makes the games of a run, always the same ones for a seed.
-pub(super) struct StartSource {
+pub(super) struct GameSource {
     small_maps: f32,
     rules: StartRules,
     schema: ObservationSchema,
@@ -26,7 +26,7 @@ pub(super) struct StartSource {
     progress: AtomicU32,
 }
 
-impl StartSource {
+impl GameSource {
     pub(super) fn new(
         train_maps: Vec<Setup>,
         positions: Option<PositionPool>,
@@ -60,15 +60,15 @@ impl StartSource {
         }
     }
 
-    pub(super) fn next(&self, rng: &mut Rng) -> (Start, TableOrigin) {
-        let origin = TableOrigin {
+    pub(super) fn next(&self, rng: &mut Rng) -> (Start, GameOrigin) {
+        let origin = GameOrigin {
             seed: rng.u64(..),
             progress_bits: self.progress.load(Ordering::Relaxed),
         };
         (self.rebuild(origin), origin)
     }
 
-    pub(super) fn rebuild(&self, origin: TableOrigin) -> Start {
+    pub(super) fn rebuild(&self, origin: GameOrigin) -> Start {
         Start::with_rules(
             origin.seed,
             f32::from_bits(origin.progress_bits),

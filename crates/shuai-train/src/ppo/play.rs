@@ -10,9 +10,9 @@ use shuai_sim::prelude::{Attack, Game};
 
 use super::batches::Coverage;
 use super::decision::{Decision, Source};
+use super::game_source::{GameOrigin, GameSource};
 use super::grade::log_softmax_into;
 use super::settings::Settings;
-use super::starts::{StartSource, TableOrigin};
 use crate::bf16::Bf16;
 use crate::curriculum::Tier;
 use crate::device::{BOARD_OUTPUTS, BOARDS, CHIPS, HALF, HALVES, Stream};
@@ -29,7 +29,7 @@ pub(super) const GROWTH: [u32; 3] = [100, 150, 200];
 const _: () = assert!(PASS <= u16::MAX as usize);
 
 pub(super) struct Table {
-    pub(super) origin: TableOrigin,
+    pub(super) origin: GameOrigin,
     pub(super) now: Start,
     pub(super) moves: [Vec<Option<Attack>>; 2],
     pub(super) rng: Rng,
@@ -43,7 +43,7 @@ pub(super) struct Table {
 
 impl Table {
     pub(super) fn new(
-        starts: &StartSource,
+        starts: &GameSource,
         settings: Settings,
         has_rival: bool,
         mut rng: Rng,
@@ -67,7 +67,7 @@ impl Table {
         [0, 1].map(|seat| sheet.add(2 * table + seat, &self.now.seats[seat].observer))
     }
 
-    fn restart(&mut self, starts: &StartSource, settings: Settings) {
+    fn restart(&mut self, starts: &GameSource, settings: Settings) {
         let (now, origin) = starts.next(&mut self.rng);
         self.origin = origin;
         self.now = now;
@@ -170,7 +170,7 @@ pub(super) fn play(
     stream: &mut Stream,
     team: &mut Team,
     tables: &mut [Table],
-    starts: &StartSource,
+    starts: &GameSource,
     settings: Settings,
     ticks: usize,
     rollout: &mut Rollout,
@@ -272,7 +272,7 @@ pub(super) fn play(
 pub(super) fn play_table(
     table: &mut Table,
     outputs: &[Bf16],
-    starts: &StartSource,
+    starts: &GameSource,
     settings: Settings,
     recording: bool,
 ) -> ([Decision; 2], Option<Finish>) {
