@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 repository = "https://github.com/Stanley5249/shuai"
 license = "MIT OR Apache-2.0"
@@ -11,13 +11,13 @@ publish = false
 
 [workspace.dependencies]
 cpsat = { git = "https://github.com/Stanley5249/cpsat" }
-shuai-client = { path = "./crates/shuai-client", version = "0.1.0" }
-shuai-net = { path = "./crates/shuai-net", version = "0.1.0" }
-shuai-openvino = { path = "./crates/shuai-openvino", version = "0.1.0" }
-shuai-search = { path = "./crates/shuai-search", version = "0.1.0" }
-shuai-server = { path = "./crates/shuai-server", version = "0.1.0" }
-shuai-sim = { path = "./crates/shuai-sim", version = "0.1.0" }
-shuai-store = { path = "./crates/shuai-store", version = "0.1.0" }
+shuai-client = { path = "./crates/shuai-client", version = "0.2.0" }
+shuai-net = { path = "./crates/shuai-net", version = "0.2.0" }
+shuai-openvino = { path = "./crates/shuai-openvino", version = "0.2.0" }
+shuai-search = { path = "./crates/shuai-search", version = "0.2.0" }
+shuai-server = { path = "./crates/shuai-server", version = "0.2.0" }
+shuai-sim = { path = "./crates/shuai-sim", version = "0.2.0" }
+shuai-store = { path = "./crates/shuai-store", version = "0.2.0" }
 
 # Socket.IO client
 sioc = "0.6"

@@ -3073,7 +3073,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shuai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "fastrand",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytestring",
  "serde",
@@ -3115,7 +3115,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-cpsat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpsat",
  "shuai-sim",
@@ -3123,7 +3123,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fastrand",
  "matrixmultiply",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-openvino"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fastrand",
  "openvino",
@@ -3146,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-search"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fastrand",
  "libc",
@@ -3159,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "fastrand",
@@ -3177,7 +3177,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fastrand",
  "lz-str",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "getrandom 0.4.4",
@@ -3208,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "shuai-train"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fastrand",
  "getrandom 0.4.4",
