@@ -46,7 +46,7 @@ Games lists the running games of this server first, as Now, and a click on one w
 
 Click names or checkboxes in a replay to choose whose sight is on the map. Several players show every tile that any of them sees, and the rest stays under fog. That is why all players together differ from no player, which shows the whole map. POV in the header clears the choice, or selects everyone if nobody is selected. P goes through each player in the original order, then all of them, then the whole map. The selection follows the players when the scores change. A defeated player sees the revealed board alone, but adds nothing to the sight of the others. The sole survivor sees the revealed board too. A city that replaced a general stays hidden until one of the selected players sees the city. Rewinding restores what was known at that update.
 
-The last key of the dock shows the speed and opens Speed and Go to turn. Escape closes the options first and then leaves the replay. Go to turn pauses playback. Back, Next and the arrow keys move one update. With Ctrl, the arrow keys go to where a round begins, such as turn 0, 25 or 50. With Shift, they change the speed between 1x, 5x, 10x and 25x, and playback goes on. At the end, Restart plays from the beginning without opening a result dialog.
+The last key of the dock shows the speed and opens Speed and Go to turn. A click anywhere else closes the options, and so does Escape, which otherwise leaves the replay. Go to turn pauses playback. Back, Next and the arrow keys move one update. With Ctrl, the arrow keys go to where a round begins, such as turn 0, 25 or 50. With Shift, they change the speed between 1x, 5x, 10x and 25x, and playback goes on. At the end, Restart plays from the beginning without opening a result dialog.
 
 ## Type
 
@@ -85,11 +85,11 @@ Local widths never exceed 94% of the window. The result dialog leaves the board 
 | Strip | Cells in one row with black lines between them. The turn, tabs, dock and Bot Thoughts are strips. A chosen cell is teal |
 | Field | White with teal text. An action on the field, such as Copy, is an icon at its right end |
 | Side button | A round white button with a teal icon and a gray label at its left |
-| Leaderboard | Player, Army and Land occupy white cells with 2px black gaps. Players who are out are faded |
+| Leaderboard | Player, Army and Land occupy white cells with 2px black gaps. Players who are out are faded. The color tells whose row it is, as on the site |
 | List and sheet | A teal bar with a centered white title and an X at its right, over a near-white body |
 | Popup and result | A centered title and message over the actions. The result has an X, and the popup needs an answer |
 | Name | `shuai` as an outline of Quicksand Bold with a crown for the dot of the i. "shu" has a gray shadow, and "ai" has the teal shadow that the site puts under its whole name |
-| Player in the room | A square of the player's color beside the name, as text on the ground. A white check on the square and a white name mean ready. Otherwise the name is gray. The user's own name is bold and starts with "You:", as in the scores |
+| Player in the room | A square of the player's color beside the name, as text on the ground. A white check on the square and a white name mean ready. Otherwise the name is gray. The user's own name is bold |
 | Icon | One set in [Icon](../web/src/components/Icon.svelte), drawn on a 24px tile |
 
 A turn on the site is two updates of the server. A dot after the number marks the second half, so "42." is update 85.

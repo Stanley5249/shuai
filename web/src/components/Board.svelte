@@ -12,7 +12,6 @@
 
   type Props = {
     frame: Frame;
-    player?: number | undefined;
     usernames: string[];
     colors: number[];
     marks?: Omit<Marks, "thoughts">;
@@ -35,7 +34,6 @@
   };
   let {
     frame,
-    player,
     usernames,
     colors,
     marks = {},
@@ -97,7 +95,6 @@
     <div class="scores">
       <Leaderboard
         scores={frame.scores}
-        {player}
         {usernames}
         {colors}
         {pov}

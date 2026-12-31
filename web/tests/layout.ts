@@ -348,6 +348,10 @@ try {
     await check("controls");
     await size(".sheet", 620, 480);
     await page.keyboard.press("Escape");
+    // A click beside a sheet closes it too.
+    await page.getByRole("button", { name: "Controls" }).click();
+    await page.mouse.click(2, 2);
+    assert.equal(await page.getByRole("dialog").count(), 0);
     await page.locator(".side-button:focus").waitFor();
   }
 
@@ -495,6 +499,13 @@ try {
     await jump.fill("4.");
     await page.keyboard.press("Enter");
     await page.getByText("Turn 4.").waitFor();
+    assert.equal(await page.locator(".options").count(), 0);
+
+    // A click beside the options closes them, and one inside keeps them.
+    await options.click();
+    await page.getByText("Go to turn").click();
+    assert.equal(await page.locator(".options").count(), 1);
+    await page.getByText("Turn 4.").click();
     assert.equal(await page.locator(".options").count(), 0);
 
     await page.keyboard.press("Control+ArrowRight");
@@ -679,7 +690,7 @@ try {
     await check("game");
     await page.getByRole("button", { name: "Surrender" }).waitFor();
     await size(".leaderboard", 400, 107);
-    await page.getByText("You: You", { exact: true }).waitFor();
+    await page.getByRole("cell", { name: "You", exact: true }).waitFor();
     await holdsStill("a new turn", async () => {
       send("game_update", { ...update(9), map_diff: [2 + 2 * TILES] });
       await page.getByText("Turn 4.").waitFor();

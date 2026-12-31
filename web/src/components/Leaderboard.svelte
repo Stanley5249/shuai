@@ -4,7 +4,6 @@
 
   type Props = {
     scores: Score[];
-    player?: number | undefined;
     usernames: string[];
     colors: number[];
     /** The players whose sight is on the board. Without `onlook`, nobody can choose. */
@@ -13,7 +12,7 @@
     wins?: ReadonlyMap<number, number> | undefined;
     onlook?: ((players: readonly number[]) => void) | undefined;
   };
-  let { player, scores, usernames, colors, pov = [], wins, onlook }: Props = $props();
+  let { scores, usernames, colors, pov = [], wins, onlook }: Props = $props();
   const id = $props.id();
 </script>
 
@@ -59,7 +58,7 @@
           {#if onlook}
             <label for={`${id}-${i}`}>{usernames[i]}</label>
           {:else}
-            {player === i ? "You: " : ""}{usernames[i]}
+            {usernames[i]}
           {/if}
         </td>
         {#if wins}

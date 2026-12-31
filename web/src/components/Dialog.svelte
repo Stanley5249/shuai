@@ -26,6 +26,7 @@
 <dialog
   class={kind}
   aria-label={title}
+  closedby={kind === "list" || kind === "sheet" ? "any" : undefined}
   {@attach open}
   oncancel={(event) => {
     event.preventDefault();

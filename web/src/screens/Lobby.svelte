@@ -125,7 +125,7 @@
               <i class="swatch">
                 {#if isReady}<Icon name="check" />{/if}
               </i>
-              {isYou ? "You: " : ""}{username}
+              {username}
             </span>
           </li>
         {/each}

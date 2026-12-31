@@ -40,6 +40,12 @@
     press(REPLAY_KEYS, { playback, exit: () => router.go("/replays") }, event);
   }
 
+  /** A click anywhere else is done with the options. */
+  function pointerdown({ target }: PointerEvent) {
+    if (!(target instanceof Element && target.closest("#options, .options-key")))
+      showsOptions = false;
+  }
+
   function submit(event: SubmitEvent) {
     event.preventDefault();
     if (!jump) return;
@@ -60,7 +66,7 @@
 <svelte:head>
   <title>{replay.usernames.join(" vs ")} | shuai</title>
 </svelte:head>
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={keydown} onpointerdown={pointerdown} />
 
 <Board
   frame={playback.frame}
