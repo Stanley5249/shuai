@@ -1,5 +1,3 @@
-import "@fontsource/quicksand/latin-400.css";
-import "@fontsource/quicksand/latin-700.css";
 import { mount } from "svelte";
 import App from "./App.svelte";
 import "./parts.css";

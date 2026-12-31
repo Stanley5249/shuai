@@ -13,7 +13,14 @@ class Router {
     addEventListener("click", (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest("a") : null;
       const isPlain = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey;
-      if (!link || !isPlain || link.origin !== location.origin) return;
+      if (
+        !link ||
+        link.target === "_blank" ||
+        event.defaultPrevented ||
+        !isPlain ||
+        link.origin !== location.origin
+      )
+        return;
       event.preventDefault();
       this.go(link.href);
     });

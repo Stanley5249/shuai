@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from "svelte";
   import { devicePixelRatio, innerHeight, innerWidth } from "svelte/reactivity/window";
   import { drawBoard } from "../game/draw.ts";
   import type { Camera, Marks } from "../game/draw.ts";
@@ -14,7 +13,7 @@
   };
   let { board, colors, marks, onpick }: Props = $props();
 
-  const ZOOM = { min: 10, max: 80 };
+  const ZOOM = { min: 5, max: 80 };
   /** Larger tiles only make the way of the mouse longer. */
   const LARGEST_FIT = 48;
   const ZOOM_PRESETS: Record<1 | 2 | 3, number> = { 1: 24, 2: 36, 3: 52 };
@@ -34,22 +33,25 @@
   /** Where the user moved the map, or `undefined` to fit it on the stage. */
   let moved = $state.raw<Camera>();
   let drag: { x: number; y: number; camera: Camera; moving: boolean } | undefined;
-  let frame = 0;
-
   const fitted = $derived.by((): Camera => {
     const boardW = Math.max(board.width, 1);
     const boardH = Math.max(board.height, 1);
-    const largest = Math.floor(Math.min(free.width / boardW, free.height / boardH));
+    const largest = Math.floor(Math.min(free.width / boardW, free.height / boardH) * ratio) / ratio;
     const cell = Math.min(Math.max(largest, ZOOM.min), LARGEST_FIT);
-    const spare = free.right - boardW * cell;
     return {
-      // In the middle of the window, or as near as the blocks beside it allow.
-      x: Math.max(free.x, Math.min((width - boardW * cell) / 2, spare)),
+      x: center.x - (boardW * cell) / 2,
       y: center.y - (boardH * cell) / 2,
       cell,
     };
   });
   const camera = $derived(moved ?? fitted);
+
+  // Picking and drawing share tile boundaries at fractional browser zoom.
+  const pixels = $derived({
+    x: Math.round(camera.x * ratio),
+    y: Math.round(camera.y * ratio),
+    cell: Math.round(camera.cell * ratio),
+  });
 
   export function fit() {
     moved = undefined;
@@ -81,37 +83,30 @@
     };
   }
 
-  function render() {
-    frame = 0;
-    const context = canvas.getContext("2d");
-    if (!context) return;
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    const { x, y, cell } = camera;
-    const scaled = { x: x * ratio, y: y * ratio, cell: cell * ratio };
-    drawBoard(context, board, colors, marks, scaled);
-  }
-
-  function scheduleRender() {
-    if (frame) return;
-    frame = requestAnimationFrame(render);
-  }
-
-  // Only reallocate the canvas backing buffer when the viewport or DPI changes.
   $effect(() => {
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-    untrack(scheduleRender);
-  });
+    const bufferWidth = Math.round(width * ratio);
+    const bufferHeight = Math.round(height * ratio);
+    const view = board;
+    const palette = colors;
+    const overlays = marks;
+    const transform = pixels;
+    function paint() {
+      if (canvas.width !== bufferWidth) canvas.width = bufferWidth;
+      if (canvas.height !== bufferHeight) canvas.height = bufferHeight;
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      drawBoard(context, view, palette, overlays, transform);
+    }
 
-  // Redraw on any change without reallocating the canvas.
-  $effect(() => {
-    const tracked = [board, colors, marks, camera];
-    if (tracked.length > 0) scheduleRender();
+    const frame = requestAnimationFrame(paint);
+    // A paused replay will not get another update when the font replaces its fallback.
+    if (document.fonts.status === "loading") {
+      document.fonts.addEventListener("loadingdone", paint, { once: true });
+    }
     return () => {
-      if (frame) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      }
+      cancelAnimationFrame(frame);
+      document.fonts.removeEventListener("loadingdone", paint);
     };
   });
 
@@ -131,8 +126,8 @@
     const clicked = drag?.moving === false;
     drag = undefined;
     if (!clicked) return;
-    const column = Math.floor((event.clientX - camera.x) / camera.cell);
-    const row = Math.floor((event.clientY - camera.y) / camera.cell);
+    const column = Math.floor((event.clientX * ratio - pixels.x) / pixels.cell);
+    const row = Math.floor((event.clientY * ratio - pixels.y) / pixels.cell);
     const inside = column >= 0 && column < board.width && row >= 0 && row < board.height;
     if (inside) onpick?.(row * board.width + column);
   }
@@ -161,10 +156,10 @@
   }
 
   /* There is no room between the turn and the players, so the map goes below them. */
-  @media (width < 900px) {
+  @media (width < 680px) {
     .stage {
       grid-column: 1 / -1;
-      margin-top: var(--space-players);
+      grid-row: 2;
     }
   }
 

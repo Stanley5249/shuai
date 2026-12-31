@@ -19,15 +19,22 @@
 
   const { usernames, playerColors } = $derived(live.start);
   const isPlaying = $derived(stage.name === "playing" && live.player !== undefined);
+  const result = $derived(stage.name !== "playing" && dismissed !== stage.name ? stage : undefined);
+  const mode = $derived.by(() => {
+    if (isPlaying) return "Playing";
+    if (stage.name === "over") return result ? undefined : "Game Over";
+    return "Watching";
+  });
+  const again = $derived(room.isSpectator ? "Watch Next" : "Play Again");
   const replay = $derived(`/replays/${encodeURIComponent(live.start.replay_id)}`);
   const thoughts = $derived(
-    settings.showsThoughts
+    settings.showsThoughts && !result
       ? [...live.thoughts].filter(([player]) => pov === undefined || pov === player)
       : [],
   );
   const marks = $derived({
     cursor: isPlaying ? live.cursor : undefined,
-    queue: live.queue,
+    queue: isPlaying ? live.queue : [],
     thoughts: thoughts.map(([, each]) => each),
   });
 
@@ -48,6 +55,8 @@
 {#if live.frame}
   <Board
     frame={live.frame}
+    player={live.player}
+    {mode}
     {usernames}
     colors={playerColors}
     {marks}
@@ -57,19 +66,26 @@
     onpick={isPlaying ? (tile) => live.click(tile) : undefined}
   >
     {#snippet left()}
-      {#if !isPlaying}<a class="button" href="/">Exit</a>{/if}
+      {#if !isPlaying && !result}
+        {#if stage.name === "over"}
+          <button class="button" type="button" onclick={() => room.join()}>
+            {again}
+          </button>
+        {/if}
+        <a class="button" href="/">Exit</a>
+      {/if}
     {/snippet}
-    {#snippet corner()}
-      <div class="thoughts">
-        <Thoughts {thoughts} {usernames} colors={playerColors} />
+    {#snippet reports()}
+      {#if !result}
         <button
-          class="button"
+          class="button compact"
           type="button"
           onclick={() => room.showThoughts(!settings.showsThoughts)}
         >
           {settings.showsThoughts ? "Hide" : "Show"} Bot Thoughts
         </button>
-      </div>
+        <Thoughts {thoughts} {usernames} colors={playerColors} />
+      {/if}
     {/snippet}
   </Board>
 {/if}
@@ -84,27 +100,23 @@
       <button class="button" type="button" onclick={cancel}>Cancel</button>
     {/snippet}
   </Dialog>
-{:else if stage.name !== "playing" && dismissed !== stage.name}
-  <Dialog kind="popup" title={stage.name === "over" ? stage.title : "Game Over"} onclose={close}>
-    <p>{stage.reason}</p>
+{:else if result}
+  <Dialog kind="result" title={result.name === "over" ? result.title : "Game Over"} onclose={close}>
+    {#if typeof result.reason !== "string"}
+      <p>You were defeated by <strong>{result.reason.killer}</strong>.</p>
+    {:else if result.reason}
+      <p>{result.reason}</p>
+    {/if}
     {#snippet footer()}
-      <button class="button inverted" type="button" onclick={() => room.join()}>
-        {room.isSpectator ? "Watch Next" : "Play Again"}
+      <button class="button" type="button" onclick={() => room.join()}>
+        {again}
       </button>
-      {#if stage.name === "over"}
-        <a class="button" href={replay}>Watch Replay</a>
+      {#if result.name === "over"}
+        <a class="button" href={replay} target="_blank" rel="noopener">Watch Replay</a>
       {:else}
         <button class="button" type="button" onclick={close}>Keep Watching</button>
       {/if}
-      <a class="button" href="/">Exit</a>
+      <a class="button exit" href="/">Exit</a>
     {/snippet}
   </Dialog>
 {/if}
-
-<style>
-  .thoughts {
-    display: grid;
-    gap: var(--space-1);
-    justify-items: start;
-  }
-</style>

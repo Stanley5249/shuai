@@ -34,7 +34,7 @@ code {
   overflow-wrap: anywhere;
 }
 
-:is(button, input) {
+:is(button, input, select) {
   box-sizing: border-box;
   margin: 0;
   font: inherit;
@@ -48,9 +48,24 @@ code {
 }
 
 /* The name of the page, as large as the name of the site. */
+h1,
+.side-button,
+.result h2,
+.result strong {
+  font-family: var(--font-bold);
+}
+
 h1 {
+  display: grid;
+  align-content: center;
+  height: var(--size-hero);
   font-size: var(--text-hero);
-  text-shadow: var(--shadow);
+}
+
+.menu p {
+  height: var(--size-subtitle);
+  margin-top: var(--space-1);
+  font-weight: bold;
 }
 
 h2 {
@@ -73,7 +88,7 @@ h2 {
 
 .button {
   display: inline-block;
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-small) var(--space-3);
   font-size: var(--text-button);
   text-align: center;
   text-decoration: none;
@@ -83,7 +98,9 @@ h2 {
   transition: var(--motion);
 }
 
-.button:hover {
+.button:hover,
+.side-button:hover svg {
+  color: var(--accent-hover);
   background: var(--bar);
   box-shadow: var(--shadow-hover);
 }
@@ -99,18 +116,30 @@ h2 {
   color: var(--accent);
 }
 
-.button.large {
-  padding: var(--space-2) var(--space-4);
+.choices .button {
+  display: grid;
+  place-items: center;
+  width: var(--size-action);
+  height: var(--size-secondary);
+  font-size: var(--text-button);
+}
+
+.choices .button.large {
+  height: var(--size-play);
+  padding: var(--space-2) var(--space-play);
   font-size: var(--text-title);
 }
 
-.button.inverted {
+.button.inverted,
+.result footer .button {
   color: var(--paper);
   background: var(--accent);
   box-shadow: var(--shadow-inverted);
 }
 
-.button.inverted:hover {
+.button.inverted:hover,
+.result footer .button:hover {
+  color: var(--paper);
   background: var(--accent-hover);
   box-shadow: var(--shadow-inverted-hover);
 }
@@ -143,17 +172,12 @@ h2 {
 .side-button svg {
   width: var(--size-icon);
   height: var(--size-icon);
-  padding: var(--space-2);
+  padding: var(--space-icon);
   color: var(--accent);
   background: var(--paper);
   border-radius: var(--round);
   box-shadow: var(--shadow);
   transition: var(--motion);
-}
-
-.side-button:hover svg {
-  background: var(--bar);
-  box-shadow: var(--shadow-hover);
 }
 
 /* One choice of several, or the keys of a replay. */
@@ -164,8 +188,20 @@ h2 {
   box-shadow: var(--shadow);
 }
 
+.playback select {
+  padding: 0 var(--space-1);
+  color: var(--accent);
+  background: var(--paper);
+  cursor: pointer;
+}
+
+.joined[role="group"] button {
+  height: var(--size-tab);
+}
+
 .joined button {
-  padding: var(--space-2);
+  font-weight: bold;
+  padding: var(--space-tab);
   font-size: var(--text);
   color: var(--ink);
   background: transparent;
@@ -177,13 +213,22 @@ h2 {
   background: var(--hover);
 }
 
-.joined button:is([aria-pressed="true"], [aria-selected="true"]) {
+.joined button[aria-pressed="true"],
+.joined button.playing {
   color: var(--paper);
   background: var(--accent);
 }
 
-.joined button:has(kbd) {
+.transport button {
   font-size: var(--text-button);
+  width: var(--size-control);
+  height: var(--size-tab);
+  padding: 0;
+}
+
+.turn button {
+  font-size: var(--text-small);
+  color: var(--accent);
 }
 
 /* A ring outside would disappear against the shadow and the chosen button. */
@@ -197,10 +242,6 @@ kbd {
   font-weight: bold;
 }
 
-.joined kbd {
-  display: block;
-}
-
 /* What the user fills in: large in the menu, and with an edge on white. */
 input:is([type="text"], :not([type])) {
   padding: var(--space-1);
@@ -210,8 +251,11 @@ input:is([type="text"], :not([type])) {
 }
 
 input.large {
+  height: var(--size-field);
+  padding: var(--space-1) var(--space-field);
+  color: var(--accent);
   font-size: var(--text-field);
-  font-weight: bold;
+  font-weight: 900;
 }
 
 :is(.block, dialog) input:not([type="checkbox"]) {
@@ -227,7 +271,9 @@ input[type="checkbox"] {
 
 /* The leaderboard of a game: white cells on black. */
 .leaderboard {
-  font-size: var(--text);
+  width: var(--size-table);
+  table-layout: fixed;
+  font-size: var(--text-score);
   color: var(--ink);
   background: var(--ink);
   border-spacing: var(--line);
@@ -235,8 +281,9 @@ input[type="checkbox"] {
 
 .leaderboard :is(td, th) {
   box-sizing: border-box;
-  padding: var(--space-1) var(--space-2);
-  font-weight: normal;
+  height: var(--size-row);
+  padding: var(--space-score) var(--space-cell);
+  font-weight: bold;
   font-variant-numeric: tabular-nums;
   text-align: center;
   white-space: nowrap;
@@ -245,17 +292,24 @@ input[type="checkbox"] {
 
 /* As wide as a large number, so that the table keeps its width while numbers grow. */
 .leaderboard .number {
-  min-width: var(--size-number);
+  width: var(--size-number);
+}
+
+.leaderboard th {
+  height: var(--size-heading);
+}
+
+.leaderboard th:has(.pov) {
+  width: var(--size-pov);
 }
 
 .leaderboard .name {
-  min-width: var(--size-name-least);
-  max-width: var(--size-name);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.leaderboard td.name {
+.leaderboard td.name,
+.chip {
   color: var(--paper);
   background: var(--player);
 }
@@ -289,34 +343,29 @@ input[type="checkbox"] {
   color: var(--accent);
 }
 
-/* Who waits in a room. */
-.lobby {
-  box-sizing: border-box;
-  padding: var(--space-2);
-  overflow: auto;
-  background: var(--panel);
+.action .button {
+  display: grid;
+  place-items: center;
+  height: var(--size-vote);
 }
 
-.seat {
-  padding: var(--space-1) var(--space-2) var(--space-2);
-  background: var(--ground);
+.lobby .chip {
+  min-width: 0;
+  font-size: var(--text-small);
+  padding: var(--space-1) var(--space-2);
 }
 
-.seat h3 {
-  padding: var(--space-1);
-  margin-bottom: var(--space-1);
+.lobby .username {
+  font-weight: bold;
+  font-size: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--paper);
-  background: var(--player);
 }
 
 /* The name of a player in a line of text, or its color alone. */
 .chip {
   padding: 0 var(--space-1);
-  color: var(--paper);
-  background: var(--player);
 }
 
 .muted {
@@ -361,10 +410,38 @@ dialog::backdrop {
 }
 
 /* A short message or question. */
+:is(.popup, .result) .body {
+  font-weight: bold;
+}
+
 .popup {
   width: var(--size-popup);
   max-width: var(--size-sheet-width);
   padding: var(--space-3);
+}
+
+.result::backdrop {
+  background: transparent;
+}
+
+.result {
+  min-width: var(--size-result-min);
+  max-width: var(--size-result-max);
+  padding: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.result header {
+  margin-top: var(--space-heading);
+}
+
+.result footer {
+  padding-bottom: var(--space-1);
+}
+
+.result .exit {
+  font-size: var(--text-field);
+  padding: var(--space-2) var(--space-field);
 }
 
 .keys {
@@ -373,4 +450,157 @@ dialog::backdrop {
 
 .keys dt {
   text-align: right;
+}
+
+.room-name {
+  overflow-wrap: anywhere;
+}
+
+.invite,
+.roster {
+  font-size: var(--text-button);
+  font-weight: bold;
+}
+
+.invite input[type="text"] {
+  height: var(--size-link);
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text);
+}
+
+.button.force {
+  min-width: var(--size-force);
+  padding: var(--space-2) var(--space-field);
+  font-size: var(--text-field);
+}
+
+.list .chip {
+  overflow-wrap: anywhere;
+}
+
+.list th {
+  position: sticky;
+  top: 0;
+  background: var(--sheet);
+}
+
+dialog .close {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--size-close);
+  height: var(--size-close);
+  color: var(--ink);
+  background: transparent;
+  font-size: var(--text-field);
+  cursor: pointer;
+}
+
+.result .close {
+  top: var(--space-1);
+  left: var(--space-1);
+}
+
+dialog .close:hover {
+  background: var(--hover);
+}
+
+.leaderboard label {
+  cursor: pointer;
+}
+
+.leaderboard .pov {
+  padding: 0;
+  color: var(--accent);
+  background: transparent;
+  cursor: pointer;
+}
+
+.leaderboard .pov:disabled {
+  color: var(--ink);
+  cursor: default;
+}
+
+.button.compact {
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text);
+}
+
+.estimate {
+  font-size: var(--text);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.estimate .chip {
+  max-width: var(--size-estimate);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (width < 680px) {
+  .estimate {
+    padding: var(--space-1);
+  }
+
+  .estimate .chip {
+    width: 0;
+    color: transparent;
+    text-overflow: clip;
+  }
+}
+
+.playback,
+.jump {
+  font-size: var(--text-jump);
+  font-weight: bold;
+}
+
+.jump {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: var(--size-form);
+  height: var(--size-form-height);
+}
+
+.jump input:not([type]) {
+  font-weight: 900;
+  width: var(--size-jump);
+  height: var(--size-entry);
+  padding: var(--space-entry);
+  color: var(--accent);
+}
+
+.turn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--size-badge);
+  font-variant-numeric: tabular-nums;
+  font-weight: bold;
+}
+
+@media (width < 680px) {
+  .turn {
+    flex-direction: column;
+    gap: 0;
+    padding: var(--space-1);
+    justify-content: center;
+    font-size: var(--text-small);
+  }
+}
+
+.turn small {
+  font-weight: normal;
+  font-size: var(--text-small);
+}
+
+@media (width < 900px) {
+  .transport button {
+    font-size: var(--text);
+    width: var(--size-transport-key);
+    white-space: nowrap;
+  }
 }

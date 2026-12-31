@@ -103,19 +103,31 @@ export const PLAY_KEYS: Key<Playing>[] = [
   },
 ];
 
-export const REPLAY_KEYS: Key<Playback>[] = [
-  { label: "Space", does: "Toggle auto play", codes: ["Space"], run: (replay) => replay.toggle() },
+export const REPLAY_KEYS: Key<{ playback: Playback; exit: () => void }>[] = [
+  { label: "Esc", does: "Exit replay", codes: ["Escape"], run: ({ exit }) => exit() },
+  {
+    label: "P",
+    does: "Cycle through player views and the full map",
+    codes: ["KeyP"],
+    run: ({ playback }) => playback.cyclePov(),
+  },
+  {
+    label: "Space",
+    does: "Toggle auto play",
+    codes: ["Space"],
+    run: ({ playback }) => playback.toggle(),
+  },
   {
     label: "\u2190",
     does: "Back. Hold Shift for 5 turns or Ctrl for 25",
     codes: ["ArrowLeft", "KeyA"],
-    run: (replay, event) => replay.step(-stride(event)),
+    run: ({ playback }, event) => playback.step(-stride(event)),
   },
   {
     label: "\u2192",
     does: "Next move, also with Shift or Ctrl",
     codes: ["ArrowRight", "KeyD"],
-    run: (replay, event) => replay.step(stride(event)),
+    run: ({ playback }, event) => playback.step(stride(event)),
   },
 ];
 
@@ -124,16 +136,13 @@ export function press<Target>(keys: Key<Target>[], target: Target, event: Keyboa
   if (event.defaultPrevented || event.altKey || event.metaKey) return;
   if (document.querySelector("dialog[open]")) return;
   const element = event.target;
-  if (
-    (element instanceof HTMLInputElement && element.type !== "checkbox") ||
-    element instanceof HTMLTextAreaElement ||
-    element instanceof HTMLSelectElement ||
-    (element instanceof HTMLElement && element.isContentEditable)
-  ) {
-    return;
-  }
-  if (event.code === "Space" && element instanceof Element && element.matches(":focus-visible")) {
-    return;
+  if (element instanceof HTMLElement) {
+    if (
+      element.isContentEditable ||
+      element.matches("input:not([type=checkbox]), textarea, select")
+    )
+      return;
+    if (event.code === "Space" && element.matches("button, [type=checkbox]")) return;
   }
   // Only the strides of a replay use Ctrl. The browser keeps the rest, such as Ctrl+C.
   if (event.ctrlKey && !event.code.startsWith("Arrow")) return;

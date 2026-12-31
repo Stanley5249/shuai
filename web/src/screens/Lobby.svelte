@@ -8,50 +8,63 @@
   const lobby = $derived(stage.name === "lobby" ? stage.lobby : undefined);
   const isStarting = $derived(stage.name === "lobby" && stage.isStarting);
   const players = $derived(lobby?.usernames ?? []);
-  const title = $derived(
-    stage.name === "connecting"
-      ? "Connecting..."
-      : isStarting
-        ? "Game Starting..."
-        : players.length < 2
-          ? "Waiting for Players..."
-          : "Custom Game",
-  );
-  const place = $derived(room.name === "shuai" ? "" : ` --room ${room.name}`);
+  const title = $derived.by(() => {
+    if (stage.name === "connecting") return "Connecting...";
+    if (isStarting) return "Game Starting...";
+    if (players.length < 2) return "Waiting for Players...";
+    return `Room ${room.name}`;
+  });
+  const invite = $derived(new URL("/games/" + encodeURIComponent(room.name), location.origin).href);
 </script>
 
 <main>
-  <h2>{title}</h2>
-  <section class="lobby">
-    <ul>
+  <h2 class="room-name" aria-live="polite">{title}</h2>
+  <label class="invite">
+    {room.isSpectator ? "Spectating" : "Invite a Player"}
+    <input
+      type="text"
+      readonly
+      value={invite}
+      aria-label="Room link"
+      title="Click to select the room link, then copy it"
+      onfocus={({ currentTarget }) => currentTarget.select()}
+      onclick={({ currentTarget }) => currentTarget.select()}
+    />
+  </label>
+  <div class="roster">
+    <span>Players</span>
+    <ul class="lobby" aria-label="Players">
       {#each players as username, player (player)}
-        <li class="seat" style:--player={colorOf(lobby?.playerColors[player])}>
-          <h3 title={username}>{username}</h3>
-          <p>{lobby?.numForce.includes(player) ? "Ready" : "Not ready"}</p>
-        </li>
-      {/each}
-      {#each { length: Math.max(0, 2 - players.length) }, seat (seat)}
-        <li class="seat">
-          <h3>Empty</h3>
-          <p>Waiting for a player</p>
+        <li class="chip" title={username} style:--player={colorOf(lobby?.playerColors[player])}>
+          <span class="username">
+            {lobby?.lobbyIndex === player && !room.isSpectator ? "You: " : ""}{username}
+          </span>
+          <span>{lobby?.numForce.includes(player) ? "Voted" : "Waiting"}</span>
         </li>
       {/each}
     </ul>
-  </section>
-  <p>To add a bot, run <code>shuai join &lt;weights&gt;{place}</code></p>
-  <div class="actions">
-    {#if !room.isSpectator}
+  </div>
+  {#if lobby && players.length < 2 && !isStarting}
+    <p>
+      To add a bot, run
+      <code>shuai join &lt;weights&gt;{room.name === "shuai" ? "" : " --room <name>"}</code>
+    </p>
+  {/if}
+  <div class="action">
+    {#if !room.isSpectator && players.length >= 2}
       <button
-        class={{ button: true, inverted: lobby?.isForcing }}
+        class={{ button: true, force: true, inverted: lobby?.isForcing }}
         type="button"
-        disabled={players.length < 2 || isStarting}
+        disabled={isStarting}
         aria-pressed={lobby?.isForcing ?? false}
         onclick={() => room.forceStart(!lobby?.isForcing)}
       >
         Force Start {lobby?.numForce.length ?? 0} / {players.length}
       </button>
+    {:else if room.isSpectator && players.length >= 2}
+      <p>Waiting for the players to start.</p>
     {/if}
-    <a class="button" href="/">Cancel</a>
+    <a class="button" href="/">Leave Room</a>
   </div>
 </main>
 
@@ -60,25 +73,42 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-3);
-    align-content: center;
+    align-content: safe center;
+    overflow: auto;
     justify-items: center;
     height: 100%;
     text-align: center;
   }
 
-  section {
-    width: var(--size-popup);
+  .invite,
+  .roster,
+  .lobby,
+  .action {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+  }
+
+  .invite input {
+    width: var(--size-invite);
+    min-width: 0;
+  }
+
+  .roster {
     max-width: var(--size-sheet-width);
   }
 
-  ul {
+  .lobby li {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) var(--size-status);
+    align-items: center;
     gap: var(--space-2);
   }
 
-  .actions {
-    display: flex;
-    gap: var(--space-2);
+  .lobby {
+    min-width: 0;
+    max-width: 100%;
   }
 </style>

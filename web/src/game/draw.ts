@@ -136,6 +136,7 @@ function drawArrow(
   if (!arrow) return;
   context.translate(arrow.x * 32, arrow.y * 32);
   context.rotate(arrow.angle);
+  if (scale > 1) context.translate(4, 0);
   context.scale(scale, scale);
   context.lineWidth = 1.5;
   context.strokeStyle = BOARD.outline;
@@ -156,12 +157,12 @@ function drawThoughts(context: CanvasRenderingContext2D, board: Frame, thoughts:
       context.fillStyle = BOARD.thought;
       context.fillRect(0, 0, 32, 32);
       context.globalAlpha = 1;
-      drawText(context, `${String(Math.round(100 * chance))}%`, 26);
+      if (!board.armies[tile]) drawText(context, `${Math.round(100 * chance)}%`);
     });
   }
   for (const { attack, chance } of thoughts.moves) {
     if (!attack || chance < SHOWN_CHANCE) continue;
-    at(attack.start, () => drawArrow(context, board, attack, BOARD.thought, 1 + 1.5 * chance));
+    at(attack.start, () => drawArrow(context, board, attack, BOARD.thought, 1 + 0.5 * chance));
   }
 }
 
@@ -199,12 +200,7 @@ export function drawBoard(
     reachable: new Set(cursor ? neighbors(board, cursor.tile) : []),
     generals: new Set(board.generals),
   };
-  // Whole pixels leave no seams between tiles.
-  const [x, y, cell] = [camera.x, camera.y, camera.cell].map(Math.round) as [
-    number,
-    number,
-    number,
-  ];
+  const { x, y, cell } = camera;
   context.save();
   context.font = "700 13px Quicksand, sans-serif";
   context.textAlign = "center";

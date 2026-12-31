@@ -48,7 +48,8 @@
   /* Somewhat above the middle, as on the site. */
   main {
     display: grid;
-    grid-template-rows: 1fr auto 2fr;
+    grid-template-rows: var(--space-above) auto 1fr;
+    overflow: auto;
     justify-items: center;
     height: 100%;
     text-align: center;
@@ -75,11 +76,24 @@
     display: grid;
     gap: var(--space-2);
     justify-items: center;
-    margin-top: var(--space-4);
+    margin-top: var(--space-menu);
   }
 
   input {
     width: var(--size-column);
     margin-bottom: var(--space-1);
+  }
+  @media (width < 700px) {
+    nav {
+      position: static;
+      grid-auto-flow: column;
+      justify-self: end;
+      margin: var(--space-2);
+    }
+
+    .menu {
+      align-self: start;
+      padding-bottom: var(--space-4);
+    }
   }
 </style>

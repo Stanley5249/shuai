@@ -1,30 +1,32 @@
 <script lang="ts">
+  import { router } from "../route.svelte.ts";
   import Board from "../components/Board.svelte";
   import type GameMap from "../components/Map.svelte";
   import Thoughts from "../components/Thoughts.svelte";
-  import Tabs from "../components/Tabs.svelte";
   import { Playback } from "../game/playback.svelte.ts";
   import type { Replay } from "../game/playback.svelte.ts";
   import { formatTurn, parseTurn } from "../game/turn.ts";
   import { MAP_KEYS, press, REPLAY_KEYS } from "../keys.ts";
-  import { settings } from "../settings.svelte.ts";
 
   let { replay }: { replay: Replay } = $props();
 
   /** The site plays two updates a second, which is 1x here. */
   const UPDATE = 500;
   const SPEEDS = [0.5, 1, 2, 5, 10, 25];
-
   // The page makes a new component for another replay.
   // svelte-ignore state_referenced_locally
   const playback = new Playback(replay);
   let map = $state<GameMap>();
-  let pov = $state<number>();
-  let jump: HTMLInputElement;
+  let jump = $state<HTMLInputElement>();
+  let controls = $state<"compact" | "options" | "hidden">("compact");
+  const hidden = $derived(controls === "hidden");
+  let showsThoughts = $state(false);
 
   const thoughts = $derived(
-    settings.showsThoughts
-      ? playback.thoughts.filter(([player]) => pov === undefined || pov === player)
+    showsThoughts && !hidden
+      ? playback.thoughts.filter(
+          ([player]) => playback.pov === undefined || playback.pov === player,
+        )
       : [],
   );
 
@@ -36,18 +38,19 @@
 
   function keydown(event: KeyboardEvent) {
     if (map) press(MAP_KEYS, map, event);
-    press(REPLAY_KEYS, playback, event);
+    press(REPLAY_KEYS, { playback, exit: () => router.go("/replays") }, event);
   }
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
+    if (!jump) return;
     const turn = parseTurn(jump.value);
     if (turn === undefined) {
       jump.setCustomValidity("Enter a turn, such as 42. A dot after it adds half a turn.");
       jump.reportValidity();
       return;
     }
-    playback.seek(turn - (replay.updates[0]?.turn ?? 0));
+    playback.jump(turn);
     jump.value = "";
     // The keyboard goes back to the replay.
     jump.blur();
@@ -62,63 +65,106 @@
   colors={replay.colors}
   marks={{ thoughts: thoughts.map(([, each]) => each) }}
   canLook
-  bind:pov
+  bind:pov={playback.pov}
   bind:map
 >
+  {#snippet menu()}
+    <button
+      type="button"
+      aria-label={hidden ? "Show Controls" : "Replay Options"}
+      title={hidden ? "Show Controls" : "Replay options"}
+      aria-expanded={controls === "options"}
+      onclick={() => (controls = controls === "compact" ? "options" : "compact")}
+    >
+      {hidden ? "Show" : "Replay"}
+    </button>
+  {/snippet}
   {#snippet left()}
-    <form class="block" onsubmit={submit}>
-      <label for="jump">Jump to turn:</label>
-      <input
-        bind:this={jump}
-        id="jump"
-        aria-label="Jump to turn"
-        inputmode="decimal"
-        autocomplete="off"
-        placeholder={formatTurn(playback.frame.turn)}
-        oninput={() => jump.setCustomValidity("")}
-      />
-      <button aria-label="Jump">&rarr;</button>
-    </form>
-    <a class="button" href="/replays">Exit</a>
+    {#if controls === "options"}
+      <div class="options">
+        <div class="block playback">
+          <label for="speed">Speed</label>
+          <select
+            id="speed"
+            bind:value={playback.speed}
+            onchange={({ currentTarget }) => currentTarget.blur()}
+          >
+            {#each SPEEDS as speed (speed)}
+              <option value={speed}>{speed}x</option>
+            {/each}
+          </select>
+          <label for="step">Step by</label>
+          <select
+            id="step"
+            bind:value={playback.stepSize}
+            onchange={({ currentTarget }) => currentTarget.blur()}
+          >
+            <option value={1}>Move</option>
+            <option value={2}>Turn</option>
+            <option value={50}>Round</option>
+          </select>
+        </div>
+        <form class="block jump" onsubmit={submit}>
+          <label for="jump">Jump to turn:</label>
+          <input
+            bind:this={jump}
+            id="jump"
+            aria-label="Jump to turn"
+            inputmode="decimal"
+            autocomplete="off"
+            placeholder={formatTurn(playback.frame.turn)}
+            oninput={({ currentTarget }) => currentTarget.setCustomValidity("")}
+          />
+          <button aria-label="Jump">&rarr;</button>
+        </form>
+
+        {#if replay.thoughts.length}
+          <button class="button compact" onclick={() => (showsThoughts = !showsThoughts)}>
+            {showsThoughts ? "Hide" : "Show"} Bot Thoughts
+          </button>
+        {/if}
+        <button class="button compact" onclick={() => (controls = "hidden")}>Hide Controls</button>
+        <a class="button compact" href="/replays">Exit [Esc]</a>
+      </div>
+    {/if}
+  {/snippet}
+  {#snippet reports()}
+    {#if !hidden && replay.thoughts.length && showsThoughts}
+      {#if thoughts.length}
+        <Thoughts {thoughts} usernames={replay.usernames} colors={replay.colors} />
+      {:else}
+        <span class="block estimate">No prediction</span>
+      {/if}
+    {/if}
   {/snippet}
   {#snippet bottom()}
-    <Thoughts {thoughts} usernames={replay.usernames} colors={replay.colors} />
-    {#if replay.thoughts.length > 0}
-      <button
-        class="button"
-        type="button"
-        onclick={() => (settings.showsThoughts = !settings.showsThoughts)}
-      >
-        {settings.showsThoughts ? "Hide" : "Show"} Bot Thoughts
-      </button>
+    {#if !hidden}
+      <div class="joined transport">
+        <button type="button" title="Back [←]" onclick={() => playback.step(-1)}>Back</button>
+        <button
+          type="button"
+          title="Play or pause [Space]"
+          class={{ playing: playback.isPlaying }}
+          onclick={() => playback.toggle()}
+        >
+          {playback.isPlaying ? "Pause" : playback.index === playback.last ? "Restart" : "Play"}
+        </button>
+        <button type="button" title="Next [→]" onclick={() => playback.step(1)}>Next</button>
+      </div>
     {/if}
-    <Tabs
-      label="Speed"
-      options={SPEEDS}
-      suffix="x"
-      selected={playback.speed}
-      onselect={(speed) => (playback.speed = speed)}
-    />
-    <div class="joined">
-      <button type="button" onclick={() => playback.step(-1)}><kbd>[&larr;]</kbd>Back</button>
-      <button type="button" onclick={() => playback.toggle()}>
-        <kbd>[spacebar]</kbd>Toggle Auto Play
-      </button>
-      <button type="button" onclick={() => playback.step(1)}><kbd>[&rarr;]</kbd>Next Move</button>
-    </div>
   {/snippet}
 </Board>
 
 <style>
-  input {
-    width: var(--size-jump);
+  .playback {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: var(--space-1);
   }
-
-  /* The players need the space. */
-  @media (width < 500px) {
-    label,
-    form > button {
-      display: none;
-    }
+  .options {
+    display: grid;
+    width: var(--size-form);
+    gap: var(--space-1);
   }
 </style>

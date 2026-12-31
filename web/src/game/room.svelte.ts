@@ -7,12 +7,15 @@ import { Live } from "./live.svelte.ts";
 import type { GameStart } from "./live.svelte.ts";
 
 export type Lobby = {
+  lobbyIndex: number | null;
   usernames: string[];
   playerColors: number[];
   /** The players who want to start. */
   numForce: number[];
   isForcing: boolean;
 };
+
+type Reason = string | { killer: string };
 
 type Defeat = { killer?: number; surrender?: boolean };
 
@@ -29,8 +32,8 @@ export type Stage =
   | { name: "connecting" }
   | { name: "lobby"; lobby: Lobby | undefined; isStarting: boolean }
   | { name: "playing"; live: Live }
-  | { name: "defeated"; live: Live; reason: string }
-  | { name: "over"; live: Live; title: string; reason: string };
+  | { name: "defeated"; live: Live; reason: Reason }
+  | { name: "over"; live: Live; title: string; reason: Reason };
 
 /** One client in one room, for as many games as it stays. */
 export class Room {
@@ -75,7 +78,7 @@ export class Room {
         const { live } = this.stage;
         const killer = live.start.usernames[defeat.killer ?? -1];
         const reason = killer
-          ? `You were defeated by ${killer}.`
+          ? { killer }
           : defeat.surrender
             ? "You surrendered."
             : "You were defeated.";
@@ -122,7 +125,7 @@ export class Room {
     this.stage = {
       name: "over",
       live,
-      title: hasWon ? "You Win!" : isDraw ? "Draw" : "Game Over",
+      title: hasWon ? "You won!" : isDraw ? "Draw" : "Game Over",
       reason:
         this.stage.name === "defeated"
           ? this.stage.reason

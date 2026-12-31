@@ -2,6 +2,19 @@
  * Every color, size and space of the page, as docs/ui.md describes them.
  * Lint rejects raw values anywhere else. The colors of the board are in game/theme.ts.
  */
+/* The reference uses separate families. A bold weight on Quicksand still uses Regular. */
+@font-face {
+  font-family: Quicksand;
+  font-display: swap;
+  src: url("./fonts/Quicksand-Regular.otf") format("opentype");
+}
+
+@font-face {
+  font-family: Quicksand-Bold;
+  font-display: swap;
+  src: url("./fonts/Quicksand-Bold.otf") format("opentype");
+}
+
 :root {
   --ground: #222;
   --panel: #333;
@@ -13,14 +26,18 @@
   --muted: #999;
   --line-color: gray;
   --accent: teal;
-  --accent-hover: #006e6e;
+  --accent-hover: #004d4d;
   --shade: rgb(0 0 0 / 50%);
   /* The markup sets it to the color of one player. */
   --player: gray;
   --faded: 0.4;
-  --motion: 0.2s ease-in-out;
+  --motion: color 0.2s ease-in-out, background-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out;
 
-  --font: Quicksand, "Liberation Sans", sans-serif;
+  --fallback:
+    "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC",
+    "WenQuanYi Micro Hei", "Liberation Sans", sans-serif;
+  --font: Quicksand, var(--fallback);
+  --font-bold: Quicksand-Bold, var(--fallback);
   --font-code: monospace;
   --text-small: 14px;
   --text: 16px;
@@ -33,6 +50,16 @@
   --space-2: 10px;
   --space-3: 20px;
   --space-4: 40px;
+  --space-menu: clamp(24px, 11vh, 84px);
+  --space-above: max(64px, 30vh - 124px);
+  --size-invite: min(361px, 94vw);
+  --size-link: 29px;
+  --size-hero: 84px;
+  --size-subtitle: 19px;
+  --space-icon: 10px;
+  --space-play: 50px;
+  --size-status: 55px;
+  --size-force: 254px;
   --line: 2px;
   --line-thin: 1px;
   --line-inset: -2px;
@@ -43,45 +70,87 @@
   --shadow-inverted: 2px 2px var(--ink);
   --shadow-inverted-hover: 3px 3px var(--ink);
 
+  --size-control: 80px;
+  --size-badge: 31px;
+  --space-entry: 3px;
+  --size-estimate: 118px;
   --size-icon: 40px;
-  --size-check: 16px;
+  --size-check: 13px;
+  --size-table: 350px;
+  --size-row: 33px;
+  --size-heading: 33px;
+  --size-pov: 50px;
+  --text-score: 16px;
+  --space-score: 5px;
+  --space-cell: 5px;
+  --space-tab: 10px;
+  --size-tab: 39px;
+  --size-action: 174px;
+  --size-play: 58px;
+  --size-secondary: 37px;
+  --size-field: 38px;
+  --size-vote: 48px;
+  --space-small: 8px;
+  --space-field: 30px;
+  --size-form: 200px;
+  --size-form-height: 46px;
+  --size-entry: 25px;
+  --text-jump: 14px;
+  --size-header: 64px;
   --size-turn: 84px;
-  --size-jump: 48px;
+  --size-jump: 40px;
   --size-number: 70px;
-  --size-name-least: 110px;
-  --size-name: 180px;
   --size-key: 110px;
-  --size-column: 360px;
-  --size-sheet: 1000px;
+  --size-column: min(354px, 94vw);
+  --size-sheet: 1020px;
   --size-sheet-width: 85%;
-  --size-sheet-height: 80%;
-  /* The height of a leaderboard of two players. */
-  --space-players: 100px;
+  --size-sheet-height: min(660px, 90%);
+  /* Scroll long leaderboards on narrow screens. */
+  --size-scores: 150px;
   --size-popup: 480px;
+  --size-result-min: min(240px, 94vw);
+  --size-result-max: min(400px, 94vw);
+  --space-heading: 15px;
+  --size-close: 30px;
 }
 
 /* The site also shrinks its text in small windows. */
 @media (width < 900px) {
   :root {
     --text: 14px;
-    --text-button: 15px;
-    --text-field: 20px;
-    --text-title: 26px;
-    --text-hero: 56px;
-    --size-icon: 28px;
+    --space-icon: 6px;
+    --size-icon: 26px;
     --size-turn: 70px;
     --size-number: 62px;
-    --size-name-least: 60px;
-    --size-name: 110px;
     --size-key: 90px;
-    --size-column: 280px;
+    --size-transport-key: 72px;
+    --space-tab: 8px;
+    --size-tab: 33px;
     --size-sheet-width: 96%;
+  }
+}
+
+@media (width < 680px) {
+  :root {
+    --size-table: min(250px, 100vw - 85px);
+    --size-row: 19px;
+    --size-heading: 18px;
+    --size-pov: 33px;
+    --size-number: 48px;
+    --text-score: 12px;
+    --space-score: 0px;
+    --space-cell: 2px;
+    --size-form: 180px;
+    --size-form-height: 30px;
+    --size-jump: 32px;
+    --size-entry: 20px;
+    --space-entry: 2px;
+    --text-jump: 12px;
   }
 }
 
 @media (width < 500px) {
   :root {
-    --size-name: 60px;
-    --size-number: 56px;
+    --size-transport-key: 66px;
   }
 }

@@ -12,8 +12,8 @@
 </script>
 
 {#each thoughts as [player, { win }] (player)}
-  <p class="block">
-    <span class="chip" style:--player={colorOf(colors[player])}>
+  <p class="block estimate">
+    <span title={usernames[player]} class="chip" style:--player={colorOf(colors[player])}>
       {usernames[player]}
     </span>
     {Math.round(100 * win)}% to win
@@ -21,10 +21,9 @@
 {/each}
 
 <style>
-  /* The board needs the space, and choosing a player shows only its thoughts. */
-  @media (width < 500px) {
-    .chip {
-      display: none;
-    }
+  .estimate {
+    display: flex;
+    gap: var(--space-1);
+    align-items: center;
   }
 </style>

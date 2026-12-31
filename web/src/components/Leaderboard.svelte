@@ -4,19 +4,34 @@
 
   type Props = {
     scores: Score[];
+    player?: number | undefined;
     usernames: string[];
     colors: number[];
     /** The player whose view is on the board. Without `onlook`, nobody can choose. */
     pov?: number | undefined;
     onlook?: ((player: number | undefined) => void) | undefined;
   };
-  let { scores, usernames, colors, pov, onlook }: Props = $props();
+  let { player, scores, usernames, colors, pov, onlook }: Props = $props();
+  const id = $props.id();
 </script>
 
 <table class="leaderboard">
   <thead>
     <tr>
-      {#if onlook}<th>POV</th>{/if}
+      {#if onlook}
+        <th>
+          <button
+            class="pov"
+            type="button"
+            title="Show the full map"
+            aria-label="Show full map"
+            disabled={pov === undefined}
+            onclick={() => onlook(undefined)}
+          >
+            POV
+          </button>
+        </th>
+      {/if}
       <th class="name">Player</th>
       <th class="number">Army</th>
       <th class="number">Land</th>
@@ -28,15 +43,20 @@
         {#if onlook}
           <td>
             <input
+              id={`${id}-${i}`}
               type="checkbox"
               aria-label={`Show what ${usernames[i] ?? ""} sees`}
               checked={pov === i}
-              onchange={() => onlook(pov === i ? undefined : i)}
+              onchange={({ currentTarget }) => onlook(currentTarget.checked ? i : undefined)}
             />
           </td>
         {/if}
         <td class="name" title={usernames[i]} style:--player={colorOf(colors[i])}>
-          {usernames[i]}
+          {#if onlook}
+            <label for={`${id}-${i}`}>{usernames[i]}</label>
+          {:else}
+            {player === i ? "You: " : ""}{usernames[i]}
+          {/if}
         </td>
         <td class="number">{total}</td>
         <td class="number">{tiles}</td>

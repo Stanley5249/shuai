@@ -1,15 +1,23 @@
 <script lang="ts">
+  import type { Entry } from "../replays.ts";
   import { listReplays, openFile } from "../replays.ts";
   import { formatTurn } from "../game/turn.ts";
   import { colorOf } from "../game/theme.ts";
   import { router } from "../route.svelte.ts";
   import Dialog from "./Dialog.svelte";
 
+  let file: HTMLInputElement;
   let error = $state<string>();
   let id = $state("");
+  let filter = $state("");
   const list = listReplays();
+  const query = $derived(filter.trim().toLowerCase());
   const close = () => router.go("/");
   const saved = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+  function matches(entry: Entry) {
+    return [entry.id, ...entry.usernames].some((text) => text.toLowerCase().includes(query));
+  }
 
   function find(event: SubmitEvent) {
     event.preventDefault();
@@ -35,21 +43,27 @@
   <form onsubmit={find}>
     <input bind:value={id} aria-label="Replay ID" placeholder="Replay ID or link" />
     <button class="button">Watch</button>
-    <label class="button">
-      Open File
-      <input
-        type="file"
-        accept=".gior,.json"
-        hidden
-        onchange={({ currentTarget }) => void choose(currentTarget)}
-      />
-    </label>
+    <button type="button" class="button" onclick={() => file.click()}>Open File</button>
+    <input
+      bind:this={file}
+      type="file"
+      accept=".gior,.json"
+      hidden
+      onchange={({ currentTarget }) => void choose(currentTarget)}
+    />
   </form>
   {#if error}<p role="alert">{error}</p>{/if}
   {#await list}
     <p>Loading...</p>
   {:then entries}
     {#if entries.length > 0}
+      <input
+        class="filter"
+        type="search"
+        aria-label="Filter saved games"
+        placeholder="Filter by player or replay ID"
+        bind:value={filter}
+      />
       <table class="list">
         <thead>
           <tr>
@@ -60,7 +74,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each entries as entry (entry.id)}
+          {#each entries.filter(matches) as entry (entry.id)}
             <tr>
               <td><a href={`/replays/${encodeURIComponent(entry.id)}`}>{entry.id}</a></td>
               <td>
@@ -72,6 +86,10 @@
               </td>
               <td>{formatTurn(entry.turns)}</td>
               <td>{saved.format(entry.saved)}</td>
+            </tr>
+          {:else}
+            <tr>
+              <td colspan="4">No matching games.</td>
             </tr>
           {/each}
         </tbody>
@@ -88,6 +106,13 @@
 </Dialog>
 
 <style>
+  .filter {
+    width: var(--size-column);
+    max-width: 100%;
+    padding: var(--space-1);
+    margin-bottom: var(--space-2);
+  }
+
   .names {
     display: flex;
     flex-wrap: wrap;

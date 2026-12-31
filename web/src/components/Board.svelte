@@ -10,6 +10,8 @@
 
   type Props = {
     frame: Frame;
+    mode?: "Playing" | "Watching" | "Game Over" | undefined;
+    player?: number | undefined;
     usernames: string[];
     colors: number[];
     marks?: Marks;
@@ -18,13 +20,15 @@
     pov?: number | undefined;
     map?: GameMap | undefined;
     onpick?: ((tile: number) => void) | undefined;
-    /** Under the turn, and in the lower left and middle. */
+    menu?: Snippet;
     left?: Snippet;
-    corner?: Snippet;
     bottom?: Snippet;
+    reports?: Snippet;
   };
   let {
     frame,
+    mode,
+    player,
     usernames,
     colors,
     marks = {},
@@ -32,9 +36,10 @@
     pov = $bindable(),
     map = $bindable(),
     onpick,
+    menu,
     left,
-    corner,
     bottom,
+    reports,
   }: Props = $props();
 
   const seen = $derived(seenBy(frame, pov));
@@ -44,9 +49,9 @@
   function releaseFocus(event: MouseEvent) {
     const focused = document.activeElement;
     if (
-      event.detail > 0 &&
+      event.detail &&
       focused instanceof HTMLElement &&
-      focused.matches(":is(button, a, [type=checkbox])")
+      focused.matches("button, a, [type=checkbox]")
     ) {
       focused.blur();
     }
@@ -58,27 +63,31 @@
 <main>
   <GameMap bind:this={map} board={seen} colors={palette} {marks} {onpick} />
   <div class="left">
-    <div class="block turn">Turn {formatTurn(frame.turn)}</div>
+    <div class="block turn">
+      <span>Turn {formatTurn(frame.turn)}</span>{#if mode}
+        <small>{mode}</small>
+      {/if}{@render menu?.()}
+    </div>
     {@render left?.()}
   </div>
   <div class="players">
-    <Leaderboard
-      scores={frame.scores}
-      {usernames}
-      {colors}
-      {pov}
-      onlook={canLook ? (player) => (pov = player) : undefined}
-    />
+    <div class="scores">
+      <Leaderboard
+        scores={frame.scores}
+        {player}
+        {usernames}
+        {colors}
+        {pov}
+        onlook={canLook && frame.visible ? (player) => (pov = player) : undefined}
+      />
+    </div>
+    <div class="reports">{@render reports?.()}</div>
   </div>
-  <div class="bottom">
-    <div class="corner">{@render corner?.()}</div>
-    {@render bottom?.()}
-  </div>
+  {#if bottom}<div class="bottom">{@render bottom()}</div>{/if}
 </main>
 
 <style>
   main {
-    position: relative;
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto;
     grid-template-columns: auto minmax(0, 1fr) auto;
@@ -93,7 +102,6 @@
     gap: var(--space-1);
     align-items: flex-start;
     align-self: start;
-    min-width: var(--size-turn);
   }
 
   .turn {
@@ -108,20 +116,60 @@
     overflow: auto;
   }
 
+  .reports {
+    display: grid;
+    justify-items: end;
+    gap: var(--space-1);
+    padding: var(--space-1);
+  }
+
   .bottom {
-    display: flex;
-    grid-row: 2;
+    grid-row: -2;
     grid-column: 1 / -1;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    align-items: flex-end;
-    justify-content: center;
+    justify-self: center;
     padding-bottom: var(--space-1);
   }
 
-  .corner {
-    position: absolute;
-    bottom: var(--space-1);
-    left: 0;
+  @media (width >= 900px) {
+    .left {
+      width: var(--size-form);
+    }
+    .bottom {
+      grid-column: 2;
+      padding-bottom: var(--space-2);
+    }
+  }
+
+  @media (width < 680px) {
+    main {
+      grid-template-rows: auto minmax(0, 1fr) auto auto;
+    }
+
+    .left {
+      width: var(--size-turn);
+    }
+
+    .turn {
+      min-height: var(--size-header);
+    }
+
+    .players {
+      display: contents;
+    }
+
+    .scores {
+      grid-row: 1;
+      grid-column: 3;
+      overflow: auto;
+      max-height: var(--size-scores);
+    }
+
+    .reports {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      grid-row: 3;
+      grid-column: 1 / -1;
+    }
   }
 </style>
