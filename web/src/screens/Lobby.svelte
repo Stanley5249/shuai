@@ -24,6 +24,8 @@
   let copying = $state<"ready" | "copied" | "failed">("ready");
   let link: HTMLInputElement;
 
+  // Browsers leave out the usual port of the web.
+  const port = location.port || "80";
   const quote = (name: string) =>
     /^[\w.-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
 
@@ -41,8 +43,8 @@
   const address = $derived(`/games/${encodeURIComponent(room.name)}`);
   const command = $derived(
     // The settings of the command line may name another room, so this always says which one.
-    `cargo shuai play custom --room ${quote(room.name)}` +
-      (["", "8080"].includes(location.port) ? "" : ` --port ${location.port}`),
+    `cargo shuai play custom --room=${quote(room.name)}` +
+      (port === "8080" ? "" : ` --port ${port}`),
   );
   const invite = $derived(new URL(address, location.origin).href);
 </script>

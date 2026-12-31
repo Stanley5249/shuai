@@ -595,7 +595,7 @@ try {
       send("queue_update", { ...lobby, lobbyIndex: 0, usernames: ["Guest"], numForce: [] });
       await page.getByText("Invite a player, or run").waitFor();
     });
-    await page.getByText("cargo shuai play custom --room shuai").waitFor();
+    await page.getByText("cargo shuai play custom --room=shuai").waitFor();
     assert(sent.some((event) => event.startsWith('["visit_private","shuai"')));
     assert(await vote.isDisabled());
     const crowd = Array.from({ length: 16 }, (_, seat) => `Player number ${seat}`);
