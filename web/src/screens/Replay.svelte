@@ -4,7 +4,7 @@
   import type GameMap from "../components/Map.svelte";
   import Icon from "../components/Icon.svelte";
   import Tabs from "../components/Tabs.svelte";
-  import { Playback } from "../game/playback.svelte.ts";
+  import { Playback, SPEEDS } from "../game/playback.svelte.ts";
   import type { Replay } from "../game/playback.svelte.ts";
   import { formatTurn, parseTurn } from "../game/turn.ts";
   import { MAP_KEYS, press, REPLAY_KEYS } from "../keys.ts";
@@ -13,17 +13,12 @@
 
   /** The site plays two updates a second, which is 1x here. */
   const UPDATE = 500;
-  const SPEEDS = [0.5, 1, 2, 5, 10, 25];
-  /** How many updates Back and Next cross. */
-  const STEPS = { Move: 1, Turn: 2, Round: 50 } as const;
-  const steps = Object.keys(STEPS) as (keyof typeof STEPS)[];
   // The page makes a new component for another replay.
   // svelte-ignore state_referenced_locally
   const playback = new Playback(replay);
   let map = $state<GameMap>();
   let jump = $state<HTMLInputElement>();
   let showsOptions = $state(false);
-  const step = $derived(steps.find((name) => STEPS[name] === playback.stepSize) ?? "Move");
   const action = $derived.by(() => {
     if (playback.isPlaying) return { label: "Pause", icon: "pause" } as const;
     if (playback.index === playback.last) return { label: "Restart", icon: "restart" } as const;
@@ -34,10 +29,6 @@
     const timer = setInterval(() => playback.tick(), UPDATE / playback.speed);
     return () => clearInterval(timer);
   });
-
-  function stepBy(name: keyof typeof STEPS) {
-    playback.stepSize = STEPS[name];
-  }
 
   function keydown(event: KeyboardEvent) {
     if (event.code === "Escape" && showsOptions) {
@@ -94,8 +85,6 @@
           suffix="x"
           onselect={(speed) => (playback.speed = speed)}
         />
-        <span>Step by</span>
-        <Tabs label="Step by" options={steps} selected={step} onselect={stepBy} />
         <label for="jump">Go to turn</label>
         <form onsubmit={submit}>
           <input
@@ -115,7 +104,7 @@
       <button
         type="button"
         aria-label="Back"
-        title={`Back one ${step.toLowerCase()} [←]`}
+        title="Back [←]"
         disabled={playback.index === 0}
         onclick={() => playback.step(-1)}
       >
@@ -133,7 +122,7 @@
       <button
         type="button"
         aria-label="Next"
-        title={`Next ${step.toLowerCase()} [→]`}
+        title="Next [→]"
         disabled={playback.index === playback.last}
         onclick={() => playback.step(1)}
       >
@@ -143,7 +132,7 @@
         type="button"
         class="options-key"
         aria-label="Replay Options"
-        title="Speed, steps and turns"
+        title="Speed and turns"
         aria-expanded={showsOptions}
         aria-controls="options"
         onclick={() => (showsOptions = !showsOptions)}

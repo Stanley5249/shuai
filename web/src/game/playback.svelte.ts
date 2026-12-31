@@ -13,6 +13,11 @@ export type Replay = {
   thoughts: [player: number, thoughts: Thoughts][];
 };
 
+/** How many times faster than a game a replay can play. */
+export const SPEEDS = [1, 5, 10, 25];
+/** The updates between two rounds, in which every tile gains an army. */
+const ROUND = 50;
+
 /** A replay and the place in it. */
 export class Playback {
   readonly replay: Replay;
@@ -20,7 +25,6 @@ export class Playback {
   index = $state(0);
   isPlaying = $state(false);
   speed = $state(1);
-  stepSize = $state<1 | 2 | 50>(1);
   /** The players whose sight is on the board, or none for the whole map. */
   pov = $state.raw<readonly number[]>([]);
   readonly #byTurn;
@@ -49,10 +53,21 @@ export class Playback {
     this.seek(index < 0 ? this.last : index);
   }
 
-  step(count: number) {
+  step(by: 1 | -1) {
     this.isPlaying = false;
-    const delta = Math.abs(count) === 1 ? count * this.stepSize : count;
-    this.seek(this.index + delta);
+    this.seek(this.index + by);
+  }
+
+  /** Goes to where the next round begins, or to the last beginning before this frame. */
+  stepRound(by: 1 | -1) {
+    const from =
+      by > 0 ? this.frame.turn + ROUND : (this.replay.updates[this.index - 1]?.turn ?? 0);
+    this.jump(Math.floor(from / ROUND) * ROUND);
+  }
+
+  /** Takes the next speed, up to the last one. */
+  changeSpeed(by: 1 | -1) {
+    this.speed = SPEEDS[SPEEDS.indexOf(this.speed) + by] ?? this.speed;
   }
 
   cyclePov() {

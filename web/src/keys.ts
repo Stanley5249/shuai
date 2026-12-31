@@ -38,10 +38,10 @@ function moveBy(live: Live, event: KeyboardEvent, onlyCursor: boolean) {
   live.move(...(DIRECTIONS[event.code] ?? [0, 0]), onlyCursor);
 }
 
-/** How many updates an arrow key steps over: half a turn, five turns or a round. */
-function stride(event: KeyboardEvent): number {
-  if (event.ctrlKey) return 50;
-  return event.shiftKey ? 10 : 1;
+function movePlayback(playback: Playback, event: KeyboardEvent, by: 1 | -1) {
+  if (event.ctrlKey) playback.stepRound(by);
+  else if (event.shiftKey) playback.changeSpeed(by);
+  else playback.step(by);
 }
 
 export const MAP_KEYS: Key<Camera>[] = [
@@ -119,15 +119,15 @@ export const REPLAY_KEYS: Key<{ playback: Playback; exit: () => void }>[] = [
   },
   {
     label: "\u2190",
-    does: "Back. Shift: 5 turns. Ctrl: 25",
+    does: "Back. Ctrl: a round. Shift: slower",
     codes: ["ArrowLeft", "KeyA"],
-    run: ({ playback }, event) => playback.step(-stride(event)),
+    run: ({ playback }, event) => movePlayback(playback, event, -1),
   },
   {
     label: "\u2192",
-    does: "Next. Shift: 5 turns. Ctrl: 25",
+    does: "Next. Ctrl: a round. Shift: faster",
     codes: ["ArrowRight", "KeyD"],
-    run: ({ playback }, event) => playback.step(stride(event)),
+    run: ({ playback }, event) => movePlayback(playback, event, 1),
   },
 ];
 
@@ -144,7 +144,7 @@ export function press<Target>(keys: Key<Target>[], target: Target, event: Keyboa
       return;
     if (event.code === "Space" && element.matches("button, [type=checkbox]")) return;
   }
-  // Only the strides of a replay use Ctrl. The browser keeps the rest, such as Ctrl+C.
+  // Only the arrows of a replay use Ctrl. The browser keeps the rest, such as Ctrl+C.
   if (event.ctrlKey && !event.code.startsWith("Arrow")) return;
   const key = keys.find(({ codes }) => codes.includes(event.code));
   if (!key) return;

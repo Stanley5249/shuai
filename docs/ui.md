@@ -45,7 +45,7 @@ Games lists the running games of this server first, as Now, and a click on one w
 
 Click names or checkboxes in a replay to choose whose sight is on the map. Several players show every tile that any of them sees, and the rest stays under fog. That is why all players together differ from no player, which shows the whole map. POV in the header clears the choice, or selects everyone if nobody is selected. P goes through each player in the original order, then all of them, then the whole map. The selection follows the players when the scores change. A defeated player sees the revealed board alone, but adds nothing to the sight of the others. The sole survivor sees the revealed board too. A city that replaced a general stays hidden until one of the selected players sees the city. Rewinding restores what was known at that update.
 
-The last key of the dock shows the speed and opens Speed, Step by and Go to turn. Escape closes the options first and then leaves the replay. Go to turn pauses playback. Step by controls Back and Next. Move advances one update, Turn advances two and Round advances 50 (25 turns). Shift and Ctrl with the arrow keys keep their five-turn and 25-turn jumps. At the end, Restart plays from the beginning without opening a result dialog.
+The last key of the dock shows the speed and opens Speed and Go to turn. Escape closes the options first and then leaves the replay. Go to turn pauses playback. Back, Next and the arrow keys move one update. With Ctrl, the arrow keys go to where a round begins, such as turn 0, 25 or 50. With Shift, they change the speed between 1x, 5x, 10x and 25x, and playback goes on. At the end, Restart plays from the beginning without opening a result dialog.
 
 ## Type
 

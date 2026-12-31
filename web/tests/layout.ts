@@ -497,21 +497,11 @@ try {
     await page.getByText("Turn 4.").waitFor();
     assert.equal(await page.locator(".options").count(), 0);
 
-    const stepBy = async (name: string) => {
-      await options.click();
-      await page.getByRole("group", { name: "Step by" }).getByRole("button", { name }).click();
-      await page.keyboard.press("Escape");
-    };
-    await stepBy("Turn");
-    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Control+ArrowRight");
     await page.getByText("Turn 5.").waitFor();
     assert(await page.getByRole("button", { name: "Next" }).isDisabled());
-    await page.keyboard.press("ArrowLeft");
-    await page.getByText("Turn 4.").waitFor();
-    await stepBy("Round");
-    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Control+ArrowLeft");
     await page.getByText("Turn 0.").waitFor();
-    await stepBy("Move");
     await page.keyboard.press("ArrowRight");
     await page.getByText("Turn 4.").waitFor();
     const resting = await page.locator(".dock .strip").boundingBox();
@@ -536,17 +526,29 @@ try {
     await keepsDock();
     await page.keyboard.press("Space");
     await page.getByRole("button", { name: "Play", exact: true }).waitFor();
-    await page.keyboard.press("Shift+ArrowRight");
-    await page.getByText(/^Turn 5(?![\d.])/).waitFor();
+    await page.keyboard.press("Control+ArrowLeft");
+    await page.getByText(/^Turn 0(?![\d.])/).waitFor();
+    for (const speed of ["5x", "10x", "25x", "25x"]) {
+      await page.keyboard.press("Shift+ArrowRight");
+      assert.equal((await options.textContent())?.trim(), speed);
+    }
+    await page.getByText(/^Turn 0(?![\d.])/).waitFor();
+    await keepsDock();
     const turnCell = await page.locator(".turn").boundingBox();
     await page.keyboard.press("Control+ArrowRight");
-    await page.getByText(/^Turn 30(?![\d.])/).waitFor();
+    await page.getByText(/^Turn 25(?![\d.])/).waitFor();
     assert.deepEqual(await page.locator(".turn").boundingBox(), turnCell, "digits move Exit");
-    await stepBy("Round");
-    await page.keyboard.press("ArrowRight");
-    await page.getByText(/^Turn 55(?![\d.])/).waitFor();
-    await page.keyboard.press("ArrowLeft");
-    await page.getByText(/^Turn 30(?![\d.])/).waitFor();
+    for (const [key, turn] of [
+      ["ArrowRight", "25."],
+      ["Control+ArrowLeft", "25"],
+      ["Control+ArrowRight", "50"],
+      ["ArrowLeft", "49."],
+      ["Control+ArrowLeft", "25"],
+      ["Control+ArrowLeft", "0"],
+    ] as const) {
+      await page.keyboard.press(key);
+      await page.locator(".turn").getByText(`Turn ${turn}`, { exact: true }).waitFor();
+    }
 
     await page.goto(`${site}/replays/missing`);
     await page.getByText("There is no replay").waitFor();
