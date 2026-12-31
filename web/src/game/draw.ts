@@ -79,30 +79,44 @@ function line(cell: number): number {
   return (Math.max(1, Math.round(cell / 32)) * 32) / cell;
 }
 
-function drawTile(
+const isFog = (terrain: number | undefined) =>
+  terrain === undefined || terrain === FOG || terrain === FOG_OBSTACLE;
+
+function drawGround(
   context: CanvasRenderingContext2D,
   board: Frame,
   tile: number,
   colors: string[],
-  cell: number,
   sets: Sets,
 ) {
   context.fillStyle = background(board, tile, colors, sets);
   context.fillRect(0, 0, 32, 32);
-  const terrain = board.terrain[tile] ?? FOG;
-  if (terrain !== FOG && terrain !== FOG_OBSTACLE) {
+  const terrain = board.terrain[tile];
+  if (!isFog(terrain) && terrain !== MOUNTAIN && sets.reachable.has(tile)) {
+    context.fillStyle = BOARD.reachable;
+    context.fillRect(0, 0, 32, 32);
+  }
+}
+
+/** Draws the grid and the icon of a tile, after the ground of all tiles, which would cover them. */
+function drawFeatures(
+  context: CanvasRenderingContext2D,
+  board: Frame,
+  tile: number,
+  cell: number,
+  sets: Sets,
+) {
+  context.strokeStyle = BOARD.line;
+  if (!isFog(board.terrain[tile])) {
     context.lineWidth = line(cell);
-    context.strokeStyle = BOARD.line;
-    context.strokeRect(0, 0, 32, 32);
-    if (terrain !== MOUNTAIN && sets.reachable.has(tile)) {
-      context.fillStyle = BOARD.reachable;
-      context.fillRect(0, 0, 32, 32);
-    }
+    // The middle of an odd line belongs in the middle of a pixel, or it blurs over two.
+    const isOdd = Math.round((line(cell) * cell) / 32) % 2 === 1;
+    const shift = isOdd ? -16 / cell : 0;
+    context.strokeRect(shift, shift, 32, 32);
   }
   const shape = icon(board, tile, sets);
   if (shape) {
     context.lineWidth = 1.2;
-    context.strokeStyle = BOARD.line;
     context.stroke(shape);
   }
 }
@@ -166,7 +180,13 @@ const NAMED_GUESSES = 3;
  * shape of a vague guess stays visible. A tint would dirty the colors of tiles in sight, so these
  * only have a label.
  */
-function drawGuesses(context: CanvasRenderingContext2D, board: Frame, bots: Thoughts[], at: At) {
+function drawGuesses(
+  context: CanvasRenderingContext2D,
+  board: Frame,
+  bots: Thoughts[],
+  cell: number,
+  at: At,
+) {
   const guesses = new Map<number, { strength: number; chance: number; isNamed: boolean }>();
   for (const { general } of bots) {
     const likely = [...general.entries()]
@@ -182,15 +202,16 @@ function drawGuesses(context: CanvasRenderingContext2D, board: Frame, bots: Thou
   for (const [tile, { strength, chance, isNamed }] of guesses) {
     at(tile, () => {
       const percent = `${Math.round(100 * chance)}%`;
-      const terrain = board.terrain[tile];
       context.fillStyle = BOARD.thought;
-      if (terrain === FOG || terrain === FOG_OBSTACLE) {
+      if (isFog(board.terrain[tile])) {
         context.globalAlpha = 0.15 + 0.5 * strength;
         context.fillRect(0, 0, 32, 32);
         context.globalAlpha = 1;
         if (isNamed) drawText(context, percent);
       } else if (isNamed) {
-        context.fillRect(0.5, 22.5, 31, 9);
+        const inset = line(cell);
+        const top = (Math.round((22 * cell) / 32) * 32) / cell;
+        context.fillRect(inset, top, 32 - 2 * inset, 32 - inset - top);
         context.font = "700 8px Quicksand, sans-serif";
         context.fillStyle = BOARD.mark;
         context.fillText(percent, 16, 27.5);
@@ -291,10 +312,13 @@ export function drawBoard(
     context.restore();
   };
   for (const tile of board.terrain.keys()) {
-    at(tile, () => drawTile(context, board, tile, colors, cell, sets));
+    at(tile, () => drawGround(context, board, tile, colors, sets));
+  }
+  for (const tile of board.terrain.keys()) {
+    at(tile, () => drawFeatures(context, board, tile, cell, sets));
   }
   const reports = thoughts.map(([, each]) => each);
-  if (reports.length) drawGuesses(context, board, reports, at);
+  if (reports.length) drawGuesses(context, board, reports, cell, at);
   if (cursor) at(cursor.tile, () => drawSelection(context, cell));
   for (const [tile, army] of board.armies.entries()) {
     // The site also replaces the number, because the next move takes half of it.

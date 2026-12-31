@@ -236,6 +236,29 @@ try {
     );
   const stage = page.locator(".stage");
 
+  /** Whether the grid lines are black at several zooms. A blurred line covers two gray pixels. */
+  async function checkSharpness() {
+    await page.goto(`${site}/replays/a`);
+    await stage.waitFor();
+    for (let zoom = 0; zoom < 8; zoom++) {
+      const blurred = await page.locator("canvas").evaluate(async (canvas) => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (!(canvas instanceof HTMLCanvasElement)) throw new Error("Expected a map canvas");
+        const area = document.querySelector(".stage")?.getBoundingClientRect();
+        if (!area) throw new Error("Expected a stage");
+        // Just under the line in the middle of the map, above the numbers of the blue tiles.
+        const middle = Math.round((area.y + area.height / 2) * devicePixelRatio) + 4;
+        const row = canvas.getContext("2d")?.getImageData(0, middle, canvas.width, 1).data;
+        const reds = [...(row ?? [])].filter((_, i) => i % 4 === 0);
+        if (!reds.includes(39)) throw new Error("Expected blue tiles");
+        // The browser rounds some colors by one.
+        return [...new Set(reds)].filter((red) => red > 2 && Math.abs(red - 39) > 2);
+      });
+      assert.deepEqual(blurred, [], `the grid is sharp after ${zoom} zooms`);
+      await page.keyboard.press("0");
+    }
+  }
+
   /** Whether the white number of a tile in the first row is on the map. */
   async function showsArmy(tile: number) {
     const box = await stage.boundingBox();
@@ -792,6 +815,7 @@ try {
   }
 
   await checkMenu();
+  await checkSharpness();
   await openSavedReplay();
   await checkReplayLayout();
   await checkPlayerViews();

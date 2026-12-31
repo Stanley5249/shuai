@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { devicePixelRatio, innerHeight, innerWidth } from "svelte/reactivity/window";
+  import { devicePixelRatio } from "svelte/reactivity/window";
   import { drawBoard } from "../game/draw.ts";
   import type { Camera, Marks } from "../game/draw.ts";
   import type { Frame } from "../game/frame.ts";
@@ -27,8 +27,8 @@
   let size = $state<DOMRectReadOnly>();
   const free = $derived(size && stage ? stage.getBoundingClientRect() : new DOMRect());
   const center = $derived({ x: free.x + free.width / 2, y: free.y + free.height / 2 });
-  const width = $derived(innerWidth.current ?? 0);
-  const height = $derived(innerHeight.current ?? 0);
+  /** The size of the canvas. Unlike `innerWidth`, it keeps the fraction of a CSS pixel. */
+  let area = $state<DOMRectReadOnly>();
   /** Device pixels per CSS pixel. It also changes with the zoom of the browser. */
   const ratio = $derived(devicePixelRatio.current ?? 1);
   /** Where the user moved the map, or `undefined` to fit it on the stage. */
@@ -82,26 +82,25 @@
     };
   }
 
-  export function zoom(factor: number, x = center.x, y = center.y) {
-    const wanted = factor > 1 ? Math.ceil(camera.cell * factor) : Math.floor(camera.cell * factor);
-    const cell = Math.min(Math.max(wanted, ZOOM.min), ZOOM.max);
+  /** Keeps a point in place. A tile of whole device pixels does not drift away from it. */
+  function scaleTo(wanted: number, x: number, y: number) {
+    const cell = Math.round(Math.min(Math.max(wanted, ZOOM.min), ZOOM.max) * ratio) / ratio;
     const scale = cell / camera.cell;
     moved = { x: x - (x - camera.x) * scale, y: y - (y - camera.y) * scale, cell };
   }
 
+  export function zoom(factor: number, x = center.x, y = center.y) {
+    const wanted = camera.cell * factor;
+    scaleTo(factor > 1 ? Math.ceil(wanted) : Math.floor(wanted), x, y);
+  }
+
   export function setZoom(preset: 1 | 2 | 3) {
-    const cell = ZOOM_PRESETS[preset];
-    const scale = cell / camera.cell;
-    moved = {
-      x: center.x - (center.x - camera.x) * scale,
-      y: center.y - (center.y - camera.y) * scale,
-      cell,
-    };
+    scaleTo(ZOOM_PRESETS[preset], center.x, center.y);
   }
 
   $effect(() => {
-    const bufferWidth = Math.round(width * ratio);
-    const bufferHeight = Math.round(height * ratio);
+    const bufferWidth = Math.round((area?.width ?? 0) * ratio);
+    const bufferHeight = Math.round((area?.height ?? 0) * ratio);
     const view = board;
     const palette = colors;
     const overlays = { ...marks, hover };
@@ -161,6 +160,7 @@
 <div class="stage" bind:this={stage} bind:contentRect={size}></div>
 <canvas
   bind:this={canvas}
+  bind:contentRect={area}
   class={{ pickable: hover !== undefined, dragged: isMoving }}
   onpointerdown={pointerdown}
   onpointermove={pointermove}
