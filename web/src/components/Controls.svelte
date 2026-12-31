@@ -12,23 +12,29 @@
 
 <Dialog kind="sheet" title="Controls" {onclose}>
   <Tabs label="Controls for" options={names} {selected} onselect={(name) => (selected = name)} />
-  <dl class="keys">
+  <dl>
     {#each TABS[selected] as { label, does } (label)}
-      <dt><kbd>{label}</kbd></dt>
+      <dt>
+        {#each label.split(" ") as key (key)}<kbd>{key}</kbd>{/each}
+      </dt>
       <dd>{does}</dd>
     {/each}
   </dl>
-  {#snippet footer()}
-    <button class="button inverted" type="button" onclick={onclose}>Exit</button>
-  {/snippet}
 </Dialog>
 
 <style>
   dl {
     display: grid;
-    grid-template-columns: var(--size-key) minmax(0, var(--size-column));
+    grid-template-columns: var(--size-key) minmax(0, 1fr);
+    align-items: center;
     gap: var(--space-2) var(--space-3);
-    justify-content: center;
     margin-top: var(--space-3);
+    text-align: start;
+  }
+
+  dt {
+    display: flex;
+    justify-content: end;
+    gap: var(--space-1);
   }
 </style>

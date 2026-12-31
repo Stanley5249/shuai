@@ -29,7 +29,7 @@ type Defeat = { killer?: number; surrender?: boolean };
  *       +-- a lost connection, from any stage but over
  */
 export type Stage =
-  | { name: "connecting" }
+  | { name: "connecting"; isFailing?: boolean }
   | { name: "lobby"; lobby: Lobby | undefined; isStarting: boolean }
   | { name: "playing"; live: Live }
   | { name: "defeated"; live: Live; reason: Reason }
@@ -50,6 +50,9 @@ export class Room {
     this.#socket
       .on("connect", () => {
         if (this.stage.name === "connecting") this.join();
+      })
+      .on("connect_error", () => {
+        if (this.stage.name === "connecting") this.stage = { name: "connecting", isFailing: true };
       })
       .on("disconnect", () => {
         if (this.stage.name !== "over") this.stage = { name: "connecting" };

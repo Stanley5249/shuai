@@ -3,7 +3,7 @@ const only = (tokens, words = "") =>
   new RegExp(`^(?:(?:var\\(--(?:${tokens})\\)|0${words})(?:\\s+|$))+$`);
 
 const COLORS =
-  "ground|panel|paper|sheet|bar|hover|ink|muted|line-color|accent|accent-hover|shade|player";
+  "ground|panel|panel-hover|paper|sheet|hover|ink|muted|muted-ink|line-color|accent|accent-hover|shade|player";
 const SPACES = "space-\\w+";
 
 /** Keeps the look in theme.css and parts.css. docs/ui.md says how to change it. */
@@ -20,12 +20,12 @@ export default {
     "color-named": "never",
     "declaration-property-unit-allowed-list": { "/./": ["%", "fr"] },
     "function-allowed-list": ["var", "repeat", "minmax"],
-    "media-feature-name-allowed-list": ["width"],
+    "media-feature-name-allowed-list": ["width", "prefers-reduced-motion"],
     "declaration-property-value-allowed-list": {
       "/^--/": [],
       "/^(margin|padding|inset|top|right|bottom|left)/": [only(SPACES, "|auto")],
       "/gap$/": [only(SPACES)],
-      "/(^|-)(width|height)$/": [only(`${SPACES}|size-[\\w-]+`, "|auto|100%")],
+      "/(^|-)(width|height)$/": [only(`${SPACES}|size-[\\w-]+`, "|auto|100%|max-content")],
       "/color$|^background|^fill$|^stroke$/": [only(COLORS, "|inherit|transparent")],
       "/^border(-(top|right|bottom|left))?$/": [
         "0",
@@ -37,7 +37,8 @@ export default {
       "/^outline$/": ["0", /^var\(--line\) solid var\(--accent\)$/],
       "/^(outline-offset|border-spacing)$/": [only("line|line-inset")],
       "/shadow$/": ["none", /^var\(--shadow(-[a-z-]+)?\)$/],
-      "/^(filter|backdrop-filter|zoom|transform|scale|translate|letter-spacing|word-spacing)$/": [],
+      "/^(filter|backdrop-filter|zoom|transform|scale|letter-spacing|word-spacing)$/": [],
+      translate: ["var(--press)"],
       font: ["inherit"],
       "font-family": [only("font|font-bold|font-code", "|inherit")],
       "font-size": [only("text(-[a-z]+)?", "|inherit")],

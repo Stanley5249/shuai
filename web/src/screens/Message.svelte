@@ -4,7 +4,7 @@
 
 <main>
   <h2 role="status">{text}</h2>
-  <a class="button" href="/replays">Exit</a>
+  <a class="button" href="/replays">Back to Replays</a>
 </main>
 
 <style>

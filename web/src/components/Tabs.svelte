@@ -10,7 +10,7 @@
   let { label, options, selected, onselect, suffix = "" }: Props = $props();
 </script>
 
-<div class="joined" role="group" aria-label={label}>
+<div class="strip" role="group" aria-label={label}>
   {#each options as option (option)}
     <button type="button" aria-pressed={option === selected} onclick={() => onselect(option)}>
       {option}{suffix}

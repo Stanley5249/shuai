@@ -24,6 +24,6 @@ Compare a compact game replay with a decision log that includes passes, submitte
 
 ## Can the board explain a decision without revealing the answer?
 
-**Open.** Start with the existing general heatmap, move arrows and win estimate in [Show Bot Thoughts](../ui.md#what-the-page-adds). Add a comparison only if it answers a question. For a loop, show the last choices and target. For a search override, show the preferred move, the searched move and their estimated values. For fog, distinguish known terrain, remembered sightings and estimates.
+**Open.** Start with the existing general heatmap, move arrows and win estimate in [Bot Thoughts](../ui.md#what-the-page-adds). Add a comparison only if it answers a question. For a loop, show the last choices and target. For a search override, show the preferred move, the searched move and their estimated values. For fog, distinguish known terrain, remembered sightings and estimates.
 
 Keep ground truth in a separate replay view. Check that toggling it never changes the player's decision. Test fast playback, scrubbing, large maps and resizing. Measure long frames around inference, view updates and drawing.

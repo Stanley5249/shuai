@@ -2,6 +2,8 @@
   import { router } from "../route.svelte.ts";
   import Board from "../components/Board.svelte";
   import type GameMap from "../components/Map.svelte";
+  import Icon from "../components/Icon.svelte";
+  import Tabs from "../components/Tabs.svelte";
   import Thoughts from "../components/Thoughts.svelte";
   import { Playback } from "../game/playback.svelte.ts";
   import type { Replay } from "../game/playback.svelte.ts";
@@ -13,13 +15,22 @@
   /** The site plays two updates a second, which is 1x here. */
   const UPDATE = 500;
   const SPEEDS = [0.5, 1, 2, 5, 10, 25];
+  /** How many updates Back and Next cross. */
+  const STEPS = { Move: 1, Turn: 2, Round: 50 } as const;
+  const steps = Object.keys(STEPS) as (keyof typeof STEPS)[];
   // The page makes a new component for another replay.
   // svelte-ignore state_referenced_locally
   const playback = new Playback(replay);
   let map = $state<GameMap>();
   let jump = $state<HTMLInputElement>();
-  let controls = $state<"compact" | "options" | "hidden">("compact");
+  let controls = $state<"dock" | "options" | "hidden">("dock");
   const hidden = $derived(controls === "hidden");
+  const step = $derived(steps.find((name) => STEPS[name] === playback.stepSize) ?? "Move");
+  const action = $derived.by(() => {
+    if (playback.isPlaying) return { label: "Pause", icon: "pause" } as const;
+    if (playback.index === playback.last) return { label: "Restart", icon: "restart" } as const;
+    return { label: "Play", icon: "play" } as const;
+  });
   let showsThoughts = $state(false);
 
   const thoughts = $derived(
@@ -36,7 +47,16 @@
     return () => clearInterval(timer);
   });
 
+  function stepBy(name: keyof typeof STEPS) {
+    playback.stepSize = STEPS[name];
+  }
+
   function keydown(event: KeyboardEvent) {
+    if (event.code === "Escape" && controls === "options") {
+      event.preventDefault();
+      controls = "dock";
+      return;
+    }
     if (map) press(MAP_KEYS, map, event);
     press(REPLAY_KEYS, { playback, exit: () => router.go("/replays") }, event);
   }
@@ -54,13 +74,18 @@
     jump.value = "";
     // The keyboard goes back to the replay.
     jump.blur();
+    controls = "dock";
   }
 </script>
 
+<svelte:head>
+  <title>{replay.usernames.join(" vs ")} | shuai</title>
+</svelte:head>
 <svelte:window onkeydown={keydown} />
 
 <Board
   frame={playback.frame}
+  mode="Replay"
   usernames={replay.usernames}
   colors={replay.colors}
   marks={{ thoughts: thoughts.map(([, each]) => each) }}
@@ -68,114 +93,129 @@
   bind:pov={playback.pov}
   bind:map
 >
-  {#snippet menu()}
-    <button
-      type="button"
-      aria-label={hidden ? "Show Controls" : "Replay Options"}
-      title={hidden ? "Show Controls" : "Replay options"}
-      aria-expanded={controls === "options"}
-      onclick={() => (controls = controls === "compact" ? "options" : "compact")}
-    >
-      {hidden ? "Show" : "Replay"}
-      {#if !hidden}
-        <svg
-          class="chevron"
-          viewBox="0 0 10 6"
-          fill="none"
-          stroke="currentColor"
-          aria-hidden="true"
-        >
-          <path d="M1 1L5 5L9 1" stroke-width="1.5" stroke-linecap="round" />
-        </svg>
-      {/if}
-    </button>
+  {#snippet exit()}
+    <a href="/replays" aria-label="Exit" title="Exit to the replays [Esc]"><Icon name="exit" /></a>
   {/snippet}
-  {#snippet left()}
+  {#snippet reports()}
+    {#if !hidden && replay.thoughts.length}
+      <Thoughts
+        isShown={showsThoughts}
+        ontoggle={() => (showsThoughts = !showsThoughts)}
+        {thoughts}
+        usernames={replay.usernames}
+        colors={replay.colors}
+      />
+    {/if}
+  {/snippet}
+  {#snippet dock()}
     {#if controls === "options"}
-      <div class="options">
-        <div class="block playback">
-          <label for="speed">Speed</label>
-          <select
-            id="speed"
-            bind:value={playback.speed}
-            onchange={({ currentTarget }) => currentTarget.blur()}
-          >
-            {#each SPEEDS as speed (speed)}
-              <option value={speed}>{speed}x</option>
-            {/each}
-          </select>
-          <label for="step">Step by</label>
-          <select
-            id="step"
-            bind:value={playback.stepSize}
-            onchange={({ currentTarget }) => currentTarget.blur()}
-          >
-            <option value={1}>Move</option>
-            <option value={2}>Turn</option>
-            <option value={50}>Round</option>
-          </select>
-        </div>
-        <form class="block jump" onsubmit={submit}>
-          <label for="jump">Jump to turn:</label>
+      <div class="block options" id="options">
+        <span>Speed</span>
+        <Tabs
+          label="Speed"
+          options={SPEEDS}
+          selected={playback.speed}
+          suffix="x"
+          onselect={(speed) => (playback.speed = speed)}
+        />
+        <span>Step by</span>
+        <Tabs label="Step by" options={steps} selected={step} onselect={stepBy} />
+        <label for="jump">Go to turn</label>
+        <form onsubmit={submit}>
           <input
             bind:this={jump}
             id="jump"
-            aria-label="Jump to turn"
             inputmode="decimal"
             autocomplete="off"
             placeholder={formatTurn(playback.frame.turn)}
             oninput={({ currentTarget }) => currentTarget.setCustomValidity("")}
           />
-          <button aria-label="Jump">&rarr;</button>
-        </form>
-
-        {#if replay.thoughts.length}
-          <button class="button compact" onclick={() => (showsThoughts = !showsThoughts)}>
-            {showsThoughts ? "Hide" : "Show"} Bot Thoughts
+          <span class="muted">of {formatTurn(replay.updates[playback.last]?.turn ?? 0)}</span>
+          <button class="link">Go</button>
+          <button class="link hide" type="button" onclick={() => (controls = "hidden")}>
+            Hide Controls
           </button>
-        {/if}
-        <button class="button compact" onclick={() => (controls = "hidden")}>Hide Controls</button>
-        <a class="button compact" href="/replays">Exit [Esc]</a>
+        </form>
       </div>
     {/if}
-  {/snippet}
-  {#snippet reports()}
-    {#if !hidden && replay.thoughts.length && showsThoughts}
-      {#if thoughts.length}
-        <Thoughts {thoughts} usernames={replay.usernames} colors={replay.colors} />
+    <div class="strip keys">
+      {#if hidden}
+        <button type="button" class="wide" onclick={() => (controls = "dock")}>
+          Show Controls
+        </button>
       {:else}
-        <span class="block estimate">No prediction</span>
-      {/if}
-    {/if}
-  {/snippet}
-  {#snippet bottom()}
-    {#if !hidden}
-      <div class="joined transport">
-        <button type="button" title="Back [←]" onclick={() => playback.step(-1)}>Back</button>
         <button
           type="button"
-          title="Play or pause [Space]"
-          class={{ playing: playback.isPlaying }}
+          aria-label="Back"
+          title={`Back one ${step.toLowerCase()} [←]`}
+          disabled={playback.index === 0}
+          onclick={() => playback.step(-1)}
+        >
+          <Icon name="back" />
+        </button>
+        <button
+          type="button"
+          class="wide"
+          aria-pressed={playback.isPlaying}
+          title={`${action.label} [Space]`}
           onclick={() => playback.toggle()}
         >
-          {playback.isPlaying ? "Pause" : playback.index === playback.last ? "Restart" : "Play"}
+          <Icon name={action.icon} />{action.label}
         </button>
-        <button type="button" title="Next [→]" onclick={() => playback.step(1)}>Next</button>
-      </div>
-    {/if}
+        <button
+          type="button"
+          aria-label="Next"
+          title={`Next ${step.toLowerCase()} [→]`}
+          disabled={playback.index === playback.last}
+          onclick={() => playback.step(1)}
+        >
+          <Icon name="next" />
+        </button>
+        <button
+          type="button"
+          class="options-key"
+          aria-label="Replay Options"
+          title="Speed, steps and turns"
+          aria-expanded={controls === "options"}
+          aria-controls="options"
+          onclick={() => (controls = controls === "options" ? "dock" : "options")}
+        >
+          <Icon name="options" />{playback.speed}x
+        </button>
+      {/if}
+    </div>
   {/snippet}
 </Board>
 
 <style>
-  .playback {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    align-items: center;
-    gap: var(--space-1);
-  }
+  /* Over the map, so that the map keeps its place. */
   .options {
+    position: absolute;
+    bottom: var(--space-dock);
     display: grid;
-    width: var(--size-form);
-    gap: var(--space-1);
+    grid-template-columns: auto auto;
+    align-items: center;
+    gap: var(--space-2);
+    width: max-content;
+    max-width: var(--size-options);
+  }
+
+  form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .hide {
+    margin-left: auto;
+  }
+
+  @media (width < 500px) {
+    .options {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-1);
+      width: var(--size-reports);
+    }
   }
 </style>

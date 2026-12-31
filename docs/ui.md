@@ -7,21 +7,22 @@ The local page uses Svelte 5 and Vite. The Rust server serves the built files. W
 Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Compare the same state in the reference and the local page. Check which controls the player needs before adding one. Describe any deliberate difference [below](#differences-from-the-reference).
 
 - Keep the map unframed on a dark background. Fog is a continuous #393939 field with thin black obstacle marks. Bright outlines and grid lines compete with visible armies. Mountains are #acacac. Draw army counts above any tint, so a bot's guess never hides one.
-- Let [Board](../web/src/components/Board.svelte) reserve space for the turn, scores and controls. Fit the map in the remaining area. Drawing and picking must agree at fractional zoom. A change of score, vote or point of view must not shift other controls.
-- Give each container a layout rule. The result dialog sizes to its message and stacks its actions. The playback bar reserves one row for three actions. On narrow screens, a menu opens over the map and does not resize it. Avoid per-button offsets and utility classes that depend on the current text.
-- Keep the lobby to the invitation, roster, votes and exit, in one centered column. The roster uses the cells of the leaderboard, and a vote turns its cell teal. Show the bot command only while waiting. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
-- Put white blocks against the top corners. Use square corners and a hard teal shadow. Teal text signals an action. White on teal marks an active choice or a dialog action. Player names use white text on their map color.
+- Let [Board](../web/src/components/Board.svelte) reserve space for the turn, scores and dock. Fit the map in the remaining area. Drawing and picking must agree at fractional zoom. A change of turn, score, vote or point of view must not shift other controls.
+- Give each container a layout rule. The result dialog sizes to its message and stacks its actions. The dock is one centered row under the map. Replay options open over the map and do not resize it. Avoid per-button offsets and utility classes that depend on the current text.
+- Keep the room to its name, one status line, the link, the roster and Force Start, in one centered column. The roster uses the cells of the leaderboard, and a vote turns its cell teal. Show the bot command only while the player is alone. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
+- Build each control from the cells of the leaderboard, which are square and white with 2px black lines between them. Strips touch the top corners. Teal text signals an action. White on teal marks an active choice or the main action of a dialog. Player names use white text on their map color.
+- Give each screen one main action. It is a large button on the menu and in the room, the wide key of the dock, or the teal button of a dialog. Other actions are quiet. The control that leaves a screen is always at the top left.
 - Keep labels short. Show replay shortcuts in tooltips and the Controls sheet. Use the [two Quicksand families](#type) for the interface and monospace for commands.
 
 ## Screens
 
 | Screen | Address | What it shows |
 | --- | --- | --- |
-| Menu | `/` | The name, a username, Play and Watch Bots. Round buttons at the top right open the replays and the controls |
-| Lobby | `/games/<room>` | The room name, link, player names and the vote count on Force Start. `?watch` joins as a spectator |
-| Game | the same | The turn at the top left, the players at the top right. Esc asks to surrender |
-| Replays | `/replays` | Saved games, a player or ID filter, a field for an ID or link, and Open File |
-| Replay | `/replays/<id>` | Replay beside the turn opens options. Esc exits. Back, Play or Pause, and Next sit below the board. At the end, Restart replaces Play. Bot reports sit under the scores on desktop |
+| Menu | `/` | The name, a username, PLAY and Watch Bots. Round buttons at the top right open the replays and the controls |
+| Room | `/games/<room>` | Leave Room at the top left. The room name, its status, the link with Invite, the roster and Force Start with the vote count. `?watch` joins as a spectator |
+| Game | the same | The turn, the mode and a flag to surrender at the top left. The players and Bot Thoughts at the top right. Esc also asks to surrender |
+| Replays | `/replays` | Saved games, one field for a player, ID or link, and Open File |
+| Replay | `/replays/<id>` | The turn and Exit at the top left. Back, Play, Next and the options with the current speed in the dock. At the end, Restart replaces Play |
 
 [keys.ts](../web/src/keys.ts) defines the keyboard shortcuts for both the page and the Controls sheet.
 
@@ -29,13 +30,13 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 
 In a private room, the first player waits without a start button. A second player makes Force Start available. Each player votes independently. A spectator has no vote.
 
-The result hides bot reports and their toggle. It takes focus so a held key cannot start another game. X or Escape dismisses the result and restores the previous view. The final board stays open with Play Again and Exit. Watch Replay opens another tab. Play Again takes just that client back to the room. Use the next lobby update for votes. If a player loses while the match continues, Keep Watching dismisses the defeat message.
+The result hides the dock and bot reports but keeps their space, so closing the result does not move the map. The result takes focus so a held key cannot start another game. X or Escape closes the result. The final board stays open with Play Again and Watch Replay in the dock. Watch Replay opens another tab. Play Again takes just that client back to the room. Use the next lobby update for votes. If a player loses while the match continues, Keep Watching dismisses the defeat message.
 
-Open a saved game, paste a replay ID or link, or choose a local file. For an ID, the server looks locally first and asks generals.io if the file is missing. Only locally recorded bot reports are available.
+Click a saved game, type in the field, or choose a local file. The field filters the list by player and ID. Watch opens the only match. If nothing matches, Watch takes the text as an ID. A pasted link always opens its own ID. For an ID, the server looks locally first and asks generals.io if the file is missing. Only locally recorded bot reports are available.
 
 Click a name or checkbox in a replay to see one player's fog. Click it again or click POV to see the whole map. P cycles through seats in their original order, then returns to the whole map. The selection follows the player when the scores change. A defeated player and the sole survivor see the revealed board. A city that replaced a general stays hidden from a surviving player until that player sees the city. Rewinding restores what was known at that update.
 
-Click Replay beside the turn, marked with a chevron, for Speed, Jump to turn, step size, Bot Thoughts when available, Hide Controls and Exit. Jump pauses playback. Step by controls Back and Next. Move advances one update, Turn advances two and Round advances 50 (25 turns). Shift and Ctrl with the arrow keys keep their five-turn and 25-turn jumps. Hide Controls removes the playback controls and bot marks. Show restores the single row of playback buttons with the options closed. At the end, Restart plays from the beginning without opening a result dialog.
+The last key of the dock shows the speed and opens Speed, Step by, Go to turn and Hide Controls. Escape closes the options first and then leaves the replay. Go to turn pauses playback. Step by controls Back and Next. Move advances one update, Turn advances two and Round advances 50 (25 turns). Shift and Ctrl with the arrow keys keep their five-turn and 25-turn jumps. Hide Controls removes the dock keys and bot marks. Show Controls brings them back with the options closed. At the end, Restart plays from the beginning without opening a result dialog.
 
 ## Type
 
@@ -45,36 +46,38 @@ The [Quicksand files from Font Squirrel](https://www.fontsquirrel.com/fonts/quic
 | ------------------------------------------------------- | -------------- | ---------- |
 | Menu title, shortcut labels, result title and captor    | Quicksand-Bold | 700        |
 | Turn, scores, replay keys, dialog messages and subtitle | Quicksand      | 700        |
-| Play, Force Start and dialog buttons                    | Quicksand      | 400        |
-| Username and jump fields                                | Quicksand      | 900        |
+| Buttons, strips and the username and turn fields        | Quicksand      | 700        |
+| Status notes, shortcuts and replay details              | Quicksand      | 400        |
 
 ## Reference measurements
 
-The reference captures use 1280x800 and 390x844 CSS pixels. The laptop check uses 1434x769 CSS pixels. Measure the element before its shadow. White buttons cast a 2px teal shadow on both axes. On hover the fill changes to #bbb and the shadow grows to 3px in 200ms without moving the hit area.
+The reference captures use 1280x800 and 390x844 CSS pixels. The laptop check uses 1434x769 CSS pixels. Measure the element before its shadow. The reference buttons cast a 2px teal shadow on both axes. On hover their fill changes to #bbb and the shadow grows to 3px in 200ms.
 
-| Part | Desktop | Narrow portrait |
-| --- | --- | --- |
-| Name field | 354x38, 24px teal text | Same, capped at 94% of the width |
-| PLAY and secondary action | 174x58 and 174x37 | Same |
-| Round shortcut | 60x60 | 38x38 |
-| Force Start | 254x48 | Same |
-| Two-player scores | 350x107, bold 16px, 33px rows, 62px numbers | 250x64, bold 12px, 18px header, 19px rows and 44px numbers |
-| POV checkbox | 13x13 | Same |
-| Jump and its field | 200x46 and 40x25 | 180x30 and 32x20 |
+| Part                      | Reference                                   | Local page             |
+| ------------------------- | ------------------------------------------- | ---------------------- |
+| Name field                | 354x38, 24px teal text                      | 354x44                 |
+| PLAY and secondary action | 174x58 and 174x37                           | 354x58 and 354x42      |
+| Round shortcut            | 60x60, or 38x38 when narrow                 | Same                   |
+| Force Start               | 254x48                                      | 440x58                 |
+| Two-player scores         | 350x107, bold 16px, 33px rows, 62px numbers | Same                   |
+| Two-player scores, narrow | 250x64, bold 12px, 19px rows, 44px numbers  | 250x72, 22px rows      |
+| POV checkbox              | 13x13                                       | Same                   |
+| Replay keys               | 39px high                                   | 48px high, for a thumb |
 
-The result dialog leaves the board at full brightness. Its close button sits at the top left. The reference win is 240px wide. The loss with a named opponent is about 363px wide. The message determines the width. Center Play Again, Watch Replay and Exit in one column with a 10px gap. Each button fits its label. Exit uses the larger button size.
+Local widths never exceed 94% of the window. The result dialog leaves the board at full brightness. The reference win is 240px wide, and the loss with a named opponent is about 363px wide. The message determines the width. The local dialog is between 280px and 400px wide. Its actions share one width in one column with a 10px gap.
 
 ## Parts
 
 | Part | Look |
 | --- | --- |
-| Button | 18px teal text. The hover state is gray with a longer shadow |
+| Button | Bold teal text on white with a 3px teal shadow. The fill turns pale teal on hover. A pressed button moves onto its shadow |
+| Quiet button | The same shape in the panel color, or white with a thin teal outline in a dialog |
+| Strip | Cells in one row with black lines between them. The turn, tabs, dock, link and Bot Thoughts are strips. A chosen cell is teal |
 | Side button | A round white button with a teal icon and a gray label at its left |
-| Tabs | 16px, joined, the choice in teal |
-| Key bar | One row of joined buttons with shortcuts in tooltips |
 | Leaderboard | Player, Army and Land occupy white cells with 2px black gaps. Players who are out are faded |
-| Sheet | Gray bar with a teal title, near-white body, gray bar with Exit. It fills most of the window |
-| Popup | A short message or question with its buttons |
+| List and sheet | A teal bar with a white title and an X at its right, over a near-white body |
+| Popup and result | A centered title and message over the actions. The result has an X, and the popup needs an answer |
+| Icon | One set in [Icon](../web/src/components/Icon.svelte), drawn on a 24px tile |
 
 A turn on the site is two updates of the server. A dot after the number marks the second half, so "42." is update 85.
 
@@ -82,10 +85,10 @@ A turn on the site is two updates of the server. A dot after the number marks th
 
 | Need | Control |
 | --- | --- |
-| See how a bot reads a position | "Show Bot Thoughts" marks likely general locations in teal, shows percentages only on tiles without army counts, draws its best moves as teal arrows with a white edge and shows its chance to win. Replays of games that a bot on this computer played have it too |
+| See how a bot reads a position | Bot Thoughts, under the scores, marks likely general locations in teal, shows percentages only on tiles without army counts, draws its best moves as teal arrows with a white edge and shows its chance to win on its player color. Replays of games that a bot on this computer played have it too |
 | Look through the eyes of a player while watching | The POV column, which the site only has in replays |
 | Play long games of bots | The speed selector includes 25x |
-| Review a specific decision | Enter a turn and press P to compare player views at that turn |
+| Review a specific decision | Go to a turn and press P to compare player views at that turn |
 | Find a saved matchup | Filter the games returned by the local server by username or ID |
 
 Live play shows the latest report from each reporting bot. Replay shows only reports for the current update. Choosing a POV filters the win estimates, moves and general predictions together. A prediction under fog is the bot's estimate. The board still hides the actual army there.
@@ -94,13 +97,13 @@ Live play shows the latest report from each reporting bot. Replay shows only rep
 
 | Area | Local choice |
 | --- | --- |
-| Contrast | Buttons use darker teal text on gray when hovered. |
+| Contrast | Buttons use teal text on pale teal when hovered. |
 | Menu and settings | Play and Watch Bots go straight to the local room. Replays and Controls replace the account, social, tournament, leaderboard, shop and settings menus. No ads, chat, announcements or language switch. |
-| Lobby | Show a local room link and colored names. You marks your own name. Each player has a Voted or Waiting label. Leave Room returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. Run `shuai join <weights>` for the default room or add `--room <name>`. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch Bots. |
-| Board | Use the local simulator's terrain, custom vector symbols and local player colors. The turn block names the mode. Your seat is marked "You". No rank column. The map fits between the controls. Bot reports sit below the scores in both live games and replays. Spectators can select a POV when the server supplies visibility. |
+| Lobby | Show a local room link and colored names. You marks your own name. Each player is Ready or Not ready. Leave Room returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. Run `shuai join <weights>` for the default room or add `--room <name>`. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch Bots. |
+| Board | Use the local simulator's terrain, custom vector symbols and local player colors. The turn strip names the mode and holds Surrender or Exit. Your seat is marked "You". No rank column. The map fits between the controls. Bot reports sit below the scores in both live games and replays. Spectators can select a POV when the server supplies visibility. |
 | Results | Show the local server's result and reason. Cap the width at 400px or 94% of the viewport, whichever is less. Long names wrap and short windows scroll inside the dialog. Spectators can watch the next game. The client does not offer account actions or chat history. |
-| Replay | A local file picker and filter replace profile history. POV reset, bot reports and 25x speed are local additions. Replay opens less frequent actions. Bot reports start off for each replay, independent of live settings. Selectors show the current speed and step size. The spacebar button shows Play, Pause or Restart. There is no editing, GIF export, share action or map download. |
-| Narrow windows | Move menu shortcuts above the title, put the map below the scores under 680px and shorten the playback bar. Color swatches identify bots when names do not fit. |
+| Replay | A local file picker and filter replace profile history. POV reset, bot reports and 25x speed are local additions. The options hold less frequent actions. Bot reports start off for each replay, independent of live settings. The options key shows the current speed. The spacebar button shows Play, Pause or Restart. There is no editing, GIF export, share action or map download. |
+| Narrow windows | Move menu shortcuts above the title and put the map below the scores under 680px. Bot reports move above the dock. |
 
 When adding a control, check how the site handles the same task. Document the need for any local addition under "What the page adds".
 

@@ -116,16 +116,34 @@ function findFaults(widths: number) {
   const layers = [...document.querySelectorAll("dialog[open]")];
   const root = layers.at(-1) ?? document;
   const parts = [
-    ...root.querySelectorAll("h1, h2, .button, .joined, .block, .leaderboard, .side-button"),
+    ...root.querySelectorAll("h1, h2, .button, .strip, .leaderboard, .side-button, input"),
   ];
   const faults: string[] = [];
-  const boxes = parts.map((part) => ({ part, box: part.getBoundingClientRect() }));
+  for (const control of root.querySelectorAll(".button, .strip > *, .leaderboard .name")) {
+    if (control.scrollWidth > control.clientWidth + 1 && !control.matches(".name, input"))
+      faults.push(`"${control.textContent.trim().slice(0, 24)}" does not fit its cell`);
+  }
+  /** What shows of a part inside the lists that scroll it. */
+  function visibleBox(part: Element) {
+    const { left, right, top, bottom } = part.getBoundingClientRect();
+    const box = { left, right, top, bottom };
+    for (let list = part.parentElement; list && list !== root; list = list.parentElement) {
+      if (list.tagName === "MAIN" || getComputedStyle(list).overflowY !== "auto") continue;
+      const edge = list.getBoundingClientRect();
+      box.top = Math.max(box.top, edge.top);
+      box.bottom = Math.min(box.bottom, edge.bottom);
+    }
+    return box;
+  }
+  const boxes = parts.map((part) => ({ part, box: visibleBox(part) }));
   const nameOf = (part: Element) => part.textContent.trim().replace(/\s+/g, " ").slice(0, 24);
   for (const [index, { part, box }] of boxes.entries()) {
     if (box.left < -0.5 || box.right > widths + 0.5)
       faults.push(`"${nameOf(part)}" leaves the window`);
     for (const { part: other, box: covered } of boxes.slice(index + 1)) {
       if (part.contains(other)) continue;
+      // The options lie over the board, but not over their own key.
+      if (other.closest(".options") && !part.closest(".options, .dock")) continue;
       const width = Math.min(box.right, covered.right) - Math.max(box.left, covered.left);
       const height = Math.min(box.bottom, covered.bottom) - Math.max(box.top, covered.top);
       if (width > 1 && height > 1) faults.push(`"${nameOf(part)}" covers "${nameOf(other)}"`);
@@ -159,7 +177,7 @@ try {
   /** Finds controls that an action moves although the user did not ask for it. */
   async function holdsStill(screen: string, act: () => Promise<unknown>) {
     const places = () =>
-      page.locator(".button, .joined, .block, .leaderboard").evaluateAll((parts) =>
+      page.locator(".button, .strip, .leaderboard, .stage").evaluateAll((parts) =>
         parts.map((part) => {
           const { x, y } = part.getBoundingClientRect();
           return [Math.round(x), Math.round(y)].join();
@@ -241,11 +259,14 @@ try {
     await check("home");
     for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }, LAPTOP]) {
       await page.setViewportSize(viewport);
-      const play = await page.locator(".button.large").boundingBox();
-      assert(play);
-      assert.equal(play.x, (viewport.width - play.width) / 2);
-      assert.equal(Math.round(play.y), Math.round(viewport.height * 0.3 + 121));
-      await size("input.large", 354, 38);
+      for (const [part, height] of [
+        ["input.large", 44],
+        [".button.large", 58],
+        [".button.quiet", 42],
+      ] as const) {
+        await size(part, 354, height);
+        assert.equal((await page.locator(part).boundingBox())?.x, (viewport.width - 354) / 2);
+      }
       await size(
         ".side-button:first-child svg",
         viewport.width < 900 ? 38 : 60,
@@ -254,27 +275,24 @@ try {
     }
     await font("h1", 72, 700, "Quicksand-Bold");
     await font(".side-button", 16, 700, "Quicksand-Bold");
-    await font("input.large", 24, 900);
-    await font(".button.large", 32, 400);
-    await size(".button.large", 174, 58);
-    await size(".choices a", 174, 37);
+    await font("input.large", 24, 700);
+    await font(".button.large", 32, 700);
     const playButton = page.locator(".button.large");
     const resting = await playButton.boundingBox();
     await playButton.hover();
+    assert.deepEqual(await playButton.boundingBox(), resting);
+    await page.mouse.down();
     await playButton.evaluate(async (button) => {
       await Promise.all(button.getAnimations().map((animation) => animation.finished));
     });
-    assert.deepEqual(await playButton.boundingBox(), resting);
-    assert.deepEqual(
-      await playButton.evaluate((button) => {
-        const style = getComputedStyle(button);
-        return [style.backgroundColor, style.boxShadow, style.transitionDuration];
-      }),
-      ["rgb(187, 187, 187)", "rgb(0, 128, 128) 3px 3px 0px 0px", "0.2s, 0.2s, 0.2s"],
-    );
+    const pressed = await playButton.boundingBox();
+    assert(resting && pressed);
+    assert.deepEqual([pressed.x - resting.x, pressed.y - resting.y], [3, 3]);
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
     await page.getByRole("button", { name: "Controls" }).click();
     await check("controls");
-    await size(".sheet", 1020, 660);
+    await size(".sheet", 620, 480);
     await page.keyboard.press("Escape");
     await page.locator(".side-button:focus").waitFor();
   }
@@ -287,67 +305,87 @@ try {
     const chooser = page.waitForEvent("filechooser");
     await open.press("Enter");
     assert.equal((await chooser).isMultiple(), false);
-    const filter = page.getByRole("searchbox");
-    await filter.fill("missing");
-    await page.getByText("No matching games.").waitFor();
-    await filter.fill("REPLAY-10-");
+    const search = page.getByRole("textbox", { name: "Find a replay" });
+    const watch = page.getByRole("button", { name: "Watch", exact: true });
+    assert(await watch.isDisabled());
+    await search.fill("missing");
+    await page.getByText("No saved game matches.").waitFor();
+    // Several games match, so Enter does not pick one.
+    await search.fill("REPLAY-1");
+    await page.keyboard.press("Enter");
+    assert.equal(page.url(), `${site}/replays`);
+    await search.fill("REPLAY-10-");
     assert.equal(await page.locator("tbody tr").count(), 1);
+    await page.keyboard.press("Enter");
+    await page.waitForURL(`${site}/replays/replay-10-*`);
 
-    await page
-      .getByRole("textbox", { name: "Replay ID" })
-      .fill("https://generals.io/replays/a/?t=4#view");
-    await page.getByRole("button", { name: "Watch", exact: true }).click();
+    await page.goto(`${site}/replays`);
+    // A click anywhere on the row opens the game.
+    const turns = await page.getByRole("cell", { name: "4.", exact: true }).first().boundingBox();
+    assert(turns);
+    await page.mouse.click(turns.x + 5, turns.y + 5);
+    await page.waitForURL(`${site}/replays/replay-0-*`);
+    await page.goto(`${site}/replays`);
+    await search.fill("https://generals.io/replays/a/?t=4#view");
+    await watch.click();
     await page.waitForURL(`${site}/replays/a`);
   }
 
   async function checkReplayLayout() {
     await options.waitFor();
-    assert.equal(await page.locator(".joined button").count(), 3);
-    assert.equal(await page.locator(".jump").count(), 0);
+    assert.equal(await page.locator(".dock button").count(), 4);
+    assert.equal(await page.locator(".options").count(), 0);
     await check("replay default");
     assert.deepEqual(await mapColors(false), [true, true]);
-    await size(".transport", 240, 39);
-    await page.setViewportSize({ width: 390, height: 844 });
-    const narrowStage = await stage.boundingBox();
-    await options.click();
-    await page.getByRole("combobox", { name: "Speed" }).waitFor();
-    assert.deepEqual(await stage.boundingBox(), narrowStage, "the menu moves the narrow map");
-    await options.click();
-    await page.setViewportSize(LAPTOP);
-    const initialStage = await stage.boundingBox();
-    const transport = await page.locator(".joined").boundingBox();
-    assert(initialStage && transport);
-    assert.equal(transport.x + transport.width / 2, initialStage.x + initialStage.width / 2);
-    assert.equal(LAPTOP.height - transport.y - transport.height, 10);
+
+    const dock = page.locator(".dock .strip");
+    const speeds = page.getByRole("group", { name: "Speed" });
+    for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 568 }, LAPTOP]) {
+      await page.setViewportSize(viewport);
+      const [map, keys] = [await stage.boundingBox(), await dock.boundingBox()];
+      assert(map && keys);
+      assert(keys.height >= 48 && keys.x >= 0 && keys.x + keys.width <= viewport.width);
+      await options.click();
+      await speeds.waitFor();
+      const menu = await page.locator(".options").boundingBox();
+      assert(menu && menu.x >= 0 && menu.x + menu.width <= viewport.width);
+      assert(menu.y >= 0 && menu.y + menu.height <= keys.y, "the menu covers the dock");
+      assert.deepEqual(await stage.boundingBox(), map, "the menu moves the map");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".options").count(), 0);
+      const thoughts = page.getByRole("button", { name: "Bot Thoughts" });
+      await thoughts.click();
+      await page.getByText("50% win").waitFor();
+      assert.deepEqual(await stage.boundingBox(), map, "the reports move the map");
+      await thoughts.click();
+    }
+    const [map, keys] = [await stage.boundingBox(), await dock.boundingBox()];
+    assert(map && keys);
+    assert(Math.abs(keys.x + keys.width / 2 - map.x - map.width / 2) < 1);
+    assert.equal(LAPTOP.height - keys.y - keys.height, 10);
     assert.equal((await page.locator(".turn").boundingBox())?.x, 0);
+    assert.equal((await page.locator(".turn").boundingBox())?.height, 37);
     assert.equal((await page.locator(".leaderboard").boundingBox())?.x, LAPTOP.width - 350);
+
     await options.click();
-    const speed = page.getByRole("combobox", { name: "Speed" });
-    await speed.selectOption({ label: "25x" });
-    await speed.selectOption({ label: "1x" });
-    await page.getByText("Turn 0.").waitFor();
-    await page.getByRole("button", { name: "Show Bot Thoughts" }).click();
-    await page.getByText("50% to win").waitFor();
-    await page.getByText("40% to win").waitFor();
+    await speeds.getByRole("button", { name: "25x" }).click();
+    assert.equal(await options.textContent().then((text) => text?.trim()), "25x");
+    await speeds.getByRole("button", { name: "1x", exact: true }).click();
+    await check("replay options");
+    await options.click();
+    await page.getByRole("button", { name: "Bot Thoughts" }).click();
+    await page.getByText("50% win").waitFor();
+    await page.getByText("40% win").waitFor();
     assert(await showsArmy(1), "a certain guess hides the army on its tile");
     await check("replay");
-    assert.deepEqual(await stage.boundingBox(), initialStage);
-    for (const mobile of [true, false]) {
-      await page.setViewportSize(
-        mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 },
-      );
-      await size(".leaderboard", mobile ? 250 : 350, mobile ? 64 : 107);
-      await size(".jump", mobile ? 180 : 200, mobile ? 30 : 46);
-      await size("#jump", mobile ? 32 : 40, mobile ? 20 : 25);
-      await font("td.number", mobile ? 12 : 16, 700);
-      await font("#jump", mobile ? 12 : 14, 900);
-      await font(".transport button", mobile ? 14 : 18, 700);
-    }
-
+    await page.setViewportSize({ width: 390, height: 844 });
+    await size(".leaderboard", 250, 72);
+    await font("td.number", 12, 700);
     await page.setViewportSize(LAPTOP);
-    await font(".turn", 18, 700);
-    assert.equal((await page.locator(".turn").boundingBox())?.height, 31);
-    await page.getByText("Replay", { exact: true }).waitFor();
+    await size(".leaderboard", 350, 107);
+    await font("td.number", 16, 700);
+    await font(".turn .cell", 18, 700);
+    await page.locator(".turn").getByText("Replay", { exact: true }).waitFor();
   }
 
   async function checkPlayerViews() {
@@ -356,10 +394,10 @@ try {
     const beforePov = await stage.boundingBox();
     await pov.first().check();
     assert.deepEqual(await mapColors(), [true, false]);
-    assert.equal(await page.getByText("40% to win").count(), 0);
+    assert.equal(await page.getByText("40% win").count(), 0);
     await page.getByText("You", { exact: true }).click();
     assert.deepEqual(await mapColors(false), [false, true]);
-    assert.equal(await page.getByText("50% to win").count(), 0);
+    assert.equal(await page.getByText("50% win").count(), 0);
     assert.deepEqual(await stage.boundingBox(), beforePov);
     await page.keyboard.press("ArrowRight");
     assert(await pov.first().isChecked(), "POV should follow the player when the ranking changes");
@@ -368,7 +406,7 @@ try {
     assert(await pov.last().isChecked());
     await page.getByRole("button", { name: "Show full map" }).click();
     assert.deepEqual(await mapColors(), [true, true]);
-    await page.getByText("50% to win").waitFor();
+    await page.getByText("50% win").waitFor();
     for (const player of [0, 1, undefined]) {
       await page.keyboard.press("p");
       assert.deepEqual(await mapColors(), [player !== 1, player !== 0]);
@@ -376,38 +414,55 @@ try {
   }
 
   async function checkPlayback() {
-    await page.getByRole("button", { name: "Hide Controls", exact: true }).click();
-    assert.equal(await page.getByRole("textbox", { name: "Jump to turn" }).count(), 0);
-    await page.getByRole("button", { name: "Show Controls", exact: true }).click();
-    assert.equal(await page.locator(".options").count(), 0);
     await options.click();
-    await page.getByRole("button", { name: "Hide Bot Thoughts" }).click();
+    await page.getByRole("button", { name: "Hide Controls", exact: true }).click();
+    assert.equal(await page.locator(".dock button").count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Bot Thoughts" }).count(), 0);
+    await page.getByRole("button", { name: "Show Controls", exact: true }).click();
+    await page.getByRole("button", { name: "Bot Thoughts" }).click();
+    const back = page.getByRole("button", { name: "Back" });
+    assert(await back.isDisabled());
     await holdsStill("a replay", () => page.keyboard.press("ArrowRight"));
     await page.getByText("Turn 4.").waitFor();
 
-    await page.getByRole("button", { name: "Back" }).click();
+    await back.click();
     await page.getByText("Turn 0.").waitFor();
-    await page.getByRole("textbox", { name: "Jump to turn" }).fill("4.");
+    const jump = page.getByRole("textbox", { name: "Go to turn" });
+    await options.click();
+    await page.getByText("of 5.").waitFor();
+    await jump.fill("soon");
+    await page.keyboard.press("Enter");
+    assert(await jump.evaluate((input) => input.matches(":invalid")));
+    await jump.fill("4.");
     await page.keyboard.press("Enter");
     await page.getByText("Turn 4.").waitFor();
+    assert.equal(await page.locator(".options").count(), 0);
 
-    const step = page.getByRole("combobox", { name: "Step by" });
-    await step.selectOption({ label: "Turn" });
+    const stepBy = async (name: string) => {
+      await options.click();
+      await page.getByRole("group", { name: "Step by" }).getByRole("button", { name }).click();
+      await page.keyboard.press("Escape");
+    };
+    await stepBy("Turn");
     await page.keyboard.press("ArrowRight");
     await page.getByText("Turn 5.").waitFor();
+    assert(await page.getByRole("button", { name: "Next" }).isDisabled());
     await page.keyboard.press("ArrowLeft");
     await page.getByText("Turn 4.").waitFor();
-    await step.selectOption({ label: "Round" });
+    await stepBy("Round");
     await page.keyboard.press("ArrowLeft");
     await page.getByText("Turn 0.").waitFor();
-    await step.selectOption({ label: "Move" });
+    await stepBy("Move");
     await page.keyboard.press("ArrowRight");
     await page.getByText("Turn 4.").waitFor();
+    const resting = await page.locator(".dock .strip").boundingBox();
+    const keepsDock = async () =>
+      assert.deepEqual(await page.locator(".dock .strip").boundingBox(), resting);
     await page.keyboard.press("Space");
     await page.getByRole("button", { name: /Pause/ }).waitFor();
-    await size(".transport", 240, 39);
+    await keepsDock();
     await page.getByRole("button", { name: /Restart/ }).waitFor();
-    await size(".transport", 240, 39);
+    await keepsDock();
     await page.getByText("Turn 5.").waitFor();
     await page.keyboard.press("Space");
     await page.getByText("Turn 0.").waitFor();
@@ -417,21 +472,22 @@ try {
     await page.keyboard.press("Escape");
     await page.waitForURL(`${site}/replays`);
     await page.goto(`${site}/replays/long`);
-    await options.click();
     await page.getByRole("button", { name: "Play", exact: true }).click();
     await page.getByRole("button", { name: /Pause/ }).waitFor();
-    await size(".transport", 240, 39);
+    await keepsDock();
     await page.keyboard.press("Space");
     await page.getByRole("button", { name: "Play", exact: true }).waitFor();
     await page.keyboard.press("Shift+ArrowRight");
-    await page.getByText("Turn 5", { exact: true }).waitFor();
+    await page.getByText(/^Turn 5(?![\d.])/).waitFor();
+    const turnCell = await page.locator(".turn").boundingBox();
     await page.keyboard.press("Control+ArrowRight");
-    await page.getByText("Turn 30", { exact: true }).waitFor();
-    await step.selectOption({ label: "Round" });
+    await page.getByText(/^Turn 30(?![\d.])/).waitFor();
+    assert.deepEqual(await page.locator(".turn").boundingBox(), turnCell, "digits move Exit");
+    await stepBy("Round");
     await page.keyboard.press("ArrowRight");
-    await page.getByText("Turn 55", { exact: true }).waitFor();
+    await page.getByText(/^Turn 55(?![\d.])/).waitFor();
     await page.keyboard.press("ArrowLeft");
-    await page.getByText("Turn 30", { exact: true }).waitFor();
+    await page.getByText(/^Turn 30(?![\d.])/).waitFor();
 
     await page.goto(`${site}/replays/missing`);
     await page.getByText("There is no replay").waitFor();
@@ -440,48 +496,53 @@ try {
 
   async function checkLobby() {
     await page.goto(`${site}/games/shuai`);
+    const vote = page.getByRole("button", { name: /Force Start/ });
     await page.getByText("Force Start 1 / 2").waitFor();
     await check("lobby");
     await page.getByRole("heading", { name: "Room shuai" }).waitFor();
+    await page.getByText("The game starts when everyone is ready").waitFor();
     const roster = page.locator(".leaderboard tr");
-    await roster.first().getByText("Voted").waitFor();
-    await roster.last().getByText("Waiting").waitFor();
-    const firstSeat = await roster.first().boundingBox();
-    const vote = page.locator(".button.force");
-    await vote.click();
-    send("queue_update", { ...lobby, numForce: [0, 1], isForcing: true });
-    await roster.last().getByText("Voted").waitFor();
-    assert.deepEqual(await roster.first().boundingBox(), firstSeat);
+    await roster.first().getByText("Ready", { exact: true }).waitFor();
+    await roster.last().getByText("You: Guest").waitFor();
+    await roster.last().getByText("Not ready").waitFor();
+    await font(".button.large", 24, 700);
+    await size(".button.large", 440, 58);
+    await size(".invite", 440, 48);
+
+    await holdsStill("a vote", async () => {
+      await vote.click();
+      send("queue_update", { ...lobby, numForce: [0, 1], isForcing: true });
+      await roster.last().getByText("Ready", { exact: true }).waitFor();
+      await page.mouse.move(0, 700);
+      await vote.evaluate(async (button) => {
+        await Promise.all(button.getAnimations().map((animation) => animation.finished));
+      });
+    });
+    assert.equal(await vote.getAttribute("aria-pressed"), "true");
     assert(sent.includes('["set_force_start","shuai",true]'));
     await vote.click();
     send("queue_update", lobby);
-    await roster.last().getByText("Waiting").waitFor();
+    await roster.last().getByText("Not ready").waitFor();
     assert(sent.includes('["set_force_start","shuai",false]'));
-    await font(".button.force", 24, 400);
-    await size(".button.force", 254, 48);
-    await roster.last().getByText("You: Guest").waitFor();
+
     const leave = page.getByRole("link", { name: "Leave Room" });
-    const places = [vote, leave].map((action) => action.boundingBox());
-    const [above, below] = await Promise.all(places);
-    assert(above && below && below.y >= above.y + above.height);
-    assert.equal(below.x + below.width / 2, above.x + above.width / 2);
     assert.equal(await leave.getAttribute("href"), "/");
-    await size(".invite input", 361, 29);
+    // This address is not secure, so the page selects the link for the user to copy.
     const invite = page.getByRole("textbox", { name: "Room link" });
-    await invite.click();
-    assert.equal(
-      await invite.evaluate(
-        (input) =>
-          input instanceof HTMLInputElement &&
-          input.selectionStart === 0 &&
-          input.selectionEnd === input.value.length,
-      ),
-      true,
-    );
-    send("queue_update", { ...lobby, usernames: ["You"], numForce: [] });
-    await page.getByText("Waiting for Players...").waitFor();
+    await page.getByTitle("Copy the room link").click();
+    await page.getByText("Ctrl+C").waitFor();
+    assert.equal(await page.evaluate(() => getSelection()?.toString()), await invite.inputValue());
+
+    await holdsStill("a player who leaves", async () => {
+      send("queue_update", { ...lobby, lobbyIndex: 0, usernames: ["Guest"], numForce: [] });
+      await page.getByText("Waiting for another player").waitFor();
+    });
     await page.getByText("shuai join <weights>", { exact: true }).waitFor();
-    assert.equal(await page.getByText(/Force Start/).count(), 0);
+    assert(await vote.isDisabled());
+    const crowd = Array.from({ length: 16 }, (_, seat) => `Player number ${seat}`);
+    send("queue_update", { ...lobby, usernames: crowd, playerColors: [...crowd.keys()] });
+    await page.getByText("Force Start 1 / 16").waitFor();
+    await check("a full room");
     send("queue_update", lobby);
     await page.getByText("Force Start 1 / 2").waitFor();
     assert.equal(await page.locator("code").count(), 0);
@@ -496,9 +557,9 @@ try {
     send("game_update", update(1));
     await page.getByText("Turn 0.").waitFor();
     const liveStage = await stage.boundingBox();
-    await page.getByRole("button", { name: "Show Bot Thoughts" }).click();
+    await page.getByRole("button", { name: "Bot Thoughts" }).click();
     send("bot_thoughts", 0, { turn: 1, win: 0.5, general: [], moves: [] });
-    await page.getByText("50% to win").waitFor();
+    await page.getByText("50% win").waitFor();
     assert.deepEqual(await stage.boundingBox(), liveStage);
     await check("game");
     await page.getByText("Playing", { exact: true }).waitFor();
@@ -526,48 +587,57 @@ try {
 
     await page.mouse.click(edge.x, edge.y);
     await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Keep Playing" }).click();
+    await page.getByRole("button", { name: "Surrender" }).click();
     await check("surrender");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Keep Playing");
     assert(sent.includes(`["attack",${TILES - 1 - SIZE},${TILES - 1},false,2]`));
 
-    await page.getByRole("button", { name: "Surrender" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Surrender" }).click();
     assert(sent.includes('["surrender"]'), "no surrender was sent");
     send("game_lost", { surrender: true });
     await page.getByText("You surrendered.").waitFor();
     send("game_over");
-    await page.getByRole("link", { name: "Watch Replay" }).waitFor();
+    const results = page.getByRole("dialog");
+    await results.getByRole("link", { name: "Watch Replay" }).waitFor();
     await page.mouse.move(0, 0);
     await check("game over");
-    const results = page.getByRole("dialog");
-    assert.equal(await page.locator(".reports > *").count(), 0);
+    assert(!(await page.locator(".thoughts").isVisible()));
+    assert(!(await page.locator(".dock .strip").isVisible()));
     await results.getByRole("link", { name: "Exit" }).waitFor();
     const popup = await results.boundingBox();
-    assert(popup && popup.width >= 240 && popup.width <= 400 && popup.height <= 300);
+    assert(popup && popup.width >= 280 && popup.width <= 400 && popup.height <= 310);
     await font(".result h2", 32, 700, "Quicksand-Bold");
-    await font(".result footer .button", 18, 400);
-    await font(".result .exit", 24, 400);
+    await font(".result footer .button", 18, 700);
     await font(".result .body", 16, 700);
-    assert.equal(await page.getByText("Game Over", { exact: true }).count(), 1);
     const actions = await results.locator("footer .button").evaluateAll((buttons) =>
       buttons.map((button) => {
         const { x, y, width, height } = button.getBoundingClientRect();
-        return { center: x + width / 2, y, height, fill: getComputedStyle(button).backgroundColor };
+        return { x, y, width, height, fill: getComputedStyle(button).backgroundColor };
       }),
     );
     assert.equal(actions.length, 3);
+    // One action leads, and the others have its width.
+    assert.deepEqual(
+      actions.map(({ fill }) => fill),
+      ["rgb(0, 128, 128)", "rgb(255, 255, 255)", "rgb(255, 255, 255)"],
+    );
     let bottom = 0;
     for (const action of actions) {
-      assert.equal(action.center, LAPTOP.width / 2);
-      assert.equal(action.fill, "rgb(0, 128, 128)");
+      assert.deepEqual([action.x, action.width], [actions[0]?.x, actions[0]?.width]);
       assert(action.y > bottom);
       bottom = action.y + action.height;
     }
     assert.equal(
-      await page.getByRole("link", { name: "Watch Replay" }).getAttribute("target"),
+      await results.getByRole("link", { name: "Watch Replay" }).getAttribute("target"),
       "_blank",
     );
+    const finalStage = await stage.boundingBox();
     await page.getByRole("button", { name: "Close" }).click();
     assert.equal(await page.getByRole("dialog").count(), 0);
-    await page.getByRole("button", { name: "Hide Bot Thoughts" }).waitFor();
+    assert.deepEqual(await stage.boundingBox(), finalStage, "closing the result moves the map");
+    await page.getByRole("button", { name: "Bot Thoughts" }).waitFor();
+    await check("final board");
     await page.getByRole("button", { name: "Play Again" }).click();
     await page.getByText("Force Start 1 / 2").waitFor();
 
@@ -577,7 +647,7 @@ try {
     send("game_over");
     await page.getByRole("dialog", { name: "You won!" }).waitFor();
     const win = await results.boundingBox();
-    assert(win?.width === 240 && win.height < popup.height);
+    assert(win?.width === 280 && win.height < popup.height);
     await page.keyboard.press("Space");
     await page.keyboard.press("Enter");
     assert(await results.isVisible());
@@ -617,7 +687,7 @@ try {
 
   async function checkSpectator() {
     await page.goto(`${site}/games/shuai?watch`);
-    await page.getByText("Waiting for the players to start.").waitFor();
+    await page.getByText("Waiting for the players to start").waitFor();
     assert.equal(await page.getByText(/Force Start/).count(), 0);
     send("game_start", { ...start, playerIndex: -1 });
     send("game_update", update(1));
@@ -629,7 +699,7 @@ try {
     assert.equal(sent.filter((event) => event.startsWith('["attack"')).length, attacks);
     send("game_over");
     await page.getByRole("button", { name: "Watch Next" }).click();
-    await page.getByText("Waiting for the players to start.").waitFor();
+    await page.getByText("Waiting for the players to start").waitFor();
   }
 
   await checkMenu();

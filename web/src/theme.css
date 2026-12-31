@@ -20,18 +20,21 @@
   --panel: #333;
   --paper: white;
   --sheet: #f9f9f9;
-  --bar: #bbb;
-  --hover: #eee;
+  --hover: #e0f0f0;
+  --panel-hover: #444;
   --ink: black;
-  --muted: #999;
+  --muted: #b0b0b0;
+  --muted-ink: #666;
   --line-color: gray;
   --accent: teal;
-  --accent-hover: #004d4d;
+  --accent-hover: #006666;
   --shade: rgb(0 0 0 / 50%);
   /* The markup sets it to the color of one player. */
   --player: gray;
   --faded: 0.4;
-  --motion: color 0.2s ease-in-out, background-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out;
+  --motion:
+    color 0.15s ease-out, background-color 0.15s ease-out, box-shadow 0.15s ease-out,
+    translate 0.08s ease-out;
 
   --fallback:
     "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC",
@@ -45,76 +48,78 @@
   --text-field: 24px;
   --text-title: 32px;
   --text-hero: 72px;
+  --text-score: 16px;
 
+  /* The black line between two cells. */
+  --space-seam: 2px;
   --space-1: 5px;
   --space-2: 10px;
   --space-3: 20px;
   --space-4: 40px;
+  --space-small: 8px;
+  --space-icon: 10px;
+  --space-cell: 5px;
   --space-menu: clamp(24px, 11vh, 84px);
   --space-above: max(64px, 30vh - 124px);
-  --size-invite: min(361px, 94vw);
-  --size-link: 29px;
-  --size-hero: 84px;
-  --size-subtitle: 19px;
-  --space-icon: 10px;
-  --space-play: 50px;
-  --size-status: 90px;
-  --size-force: 254px;
+  /* The room clears the button that leaves it. */
+  --space-room: 60px;
+  /* From the bottom of the window to a menu over the dock. */
+  --space-dock: 66px;
+
   --line: 2px;
   --line-thin: 1px;
   --line-inset: -2px;
   --round: 50%;
   --shadow: 2px 2px var(--accent);
-  --shadow-hover: 3px 3px var(--accent);
-  --shadow-title: 1px 1px var(--ink);
-  --shadow-inverted: 2px 2px var(--ink);
-  --shadow-inverted-hover: 3px 3px var(--ink);
+  --shadow-button: 3px 3px var(--accent);
+  --shadow-outline: inset 0 0 0 1px var(--accent), 3px 3px var(--accent);
+  --shadow-inverted: 3px 3px var(--ink);
+  --shadow-key: 1px 2px var(--line-color);
+  /* A pressed button lands on its shadow. */
+  --press: 3px 3px;
 
-  --size-control: 80px;
-  --size-badge: 31px;
-  --size-chevron: 9px;
-  --turned: 180deg;
-  --space-entry: 3px;
-  --size-estimate: 200px;
-  --size-icon: 40px;
+  --size-icon: 20px;
+  --size-badge: 40px;
+  --size-hero: 84px;
+  --size-subtitle: 19px;
+  --size-button: 42px;
+  --size-large: 58px;
+  --size-field: 44px;
+  --size-cell: 33px;
+  --size-dock: 44px;
+  --size-dock-key: 52px;
+  --size-dock-wide: 124px;
+  --size-dock-options: 84px;
   --size-check: 13px;
   --size-table: 350px;
+  --size-reports: var(--size-table);
+  --size-turn: 168px;
   --size-row: 33px;
   --size-heading: 33px;
   --size-pov: 50px;
-  --text-score: 16px;
-  --space-score: 5px;
-  --space-cell: 5px;
-  --space-tab: 10px;
-  --size-tab: 39px;
-  --size-action: 174px;
-  --size-play: 58px;
-  --size-secondary: 37px;
-  --size-field: 38px;
-  --size-vote: 48px;
-  --space-small: 8px;
-  --space-field: 30px;
-  --size-form: 200px;
-  --size-form-height: 46px;
-  --size-entry: 25px;
-  --text-jump: 14px;
-  --size-header: 64px;
-  --space-header: calc(var(--size-header) + var(--space-1));
-  --size-turn: 84px;
-  --size-jump: 40px;
   --size-number: 62px;
-  --size-key: 110px;
+  --size-vote: 100px;
+  --size-left: 212px;
+  --size-jump: 64px;
+  --size-key: 130px;
+  --size-cap: 26px;
   --size-column: min(354px, 94vw);
-  --size-sheet: 1020px;
-  --size-sheet-width: 85%;
-  --size-sheet-height: min(660px, 90%);
+  --size-room: min(440px, 94vw);
+  --size-copy: 112px;
+  /* A full room scrolls inside the list. */
+  --size-seats: 320px;
+  --size-options: 94vw;
+  --size-search: 240px;
+  --size-list: min(860px, 94vw);
+  --size-list-height: min(660px, 90%);
+  --size-sheet: min(620px, 94vw);
+  --size-sheet-height: min(480px, 90%);
   /* Scroll long leaderboards on narrow screens. */
   --size-scores: 150px;
-  --size-popup: 480px;
-  --size-result-min: min(240px, 94vw);
+  --size-popup: min(420px, 94vw);
+  --size-result-min: min(280px, 94vw);
   --size-result-max: min(400px, 94vw);
-  --space-heading: 15px;
-  --size-close: 30px;
+  --size-close: 44px;
 }
 
 /* The site also shrinks its text in small windows. */
@@ -122,37 +127,31 @@
   :root {
     --text: 14px;
     --space-icon: 6px;
-    --size-icon: 26px;
-    --size-turn: 70px;
-    --size-key: 90px;
-    --size-transport-key: 72px;
-    --space-tab: 8px;
-    --size-tab: 33px;
-    --size-sheet-width: 96%;
+    --size-badge: 26px;
+    --size-key: 120px;
   }
 }
 
 @media (width < 680px) {
   :root {
-    --size-table: min(250px, 100vw - 85px);
-    --size-row: 19px;
-    --size-heading: 18px;
+    --size-table: min(250px, 100vw - 98px);
+    --size-reports: min(308px, 94vw);
+    --size-turn: 94px;
+    --size-dock-wide: 110px;
+    --size-row: 22px;
+    --size-heading: 20px;
     --size-pov: 33px;
     --size-number: 44px;
+    --size-vote: 76px;
     --text-score: 12px;
-    --space-score: 0px;
     --space-cell: 2px;
-    --size-form: 180px;
-    --size-form-height: 30px;
-    --size-jump: 32px;
-    --size-entry: 20px;
-    --space-entry: 2px;
-    --text-jump: 12px;
+    --space-dock: 64px;
   }
 }
 
-@media (width < 500px) {
+@media (prefers-reduced-motion: reduce) {
   :root {
-    --size-transport-key: 66px;
+    --motion: none;
+    --press: none;
   }
 }

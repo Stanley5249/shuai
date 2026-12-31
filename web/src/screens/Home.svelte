@@ -16,7 +16,7 @@
 
 <main>
   <nav>
-    <SideButton label="Replays" icon="play" href="/replays" />
+    <SideButton label="Replays" icon="film" href="/replays" />
     <SideButton label="Controls" icon="keys" onclick={() => (showsControls = true)} />
   </nav>
   <div class="menu">
@@ -33,10 +33,8 @@
         spellcheck="false"
         bind:value={settings.username}
       />
-      <div class="choices">
-        <button class="button large">PLAY</button>
-        <a class="button" href="/games/shuai?watch">Watch Bots</a>
-      </div>
+      <button class="button large">PLAY</button>
+      <a class="button quiet" href="/games/shuai?watch">Watch Bots</a>
     </form>
   </div>
 </main>
@@ -67,22 +65,13 @@
     gap: var(--space-2);
   }
 
-  .choices {
-    display: grid;
-    gap: var(--space-2);
-  }
-
   form {
     display: grid;
     gap: var(--space-2);
-    justify-items: center;
+    width: var(--size-column);
     margin-top: var(--space-menu);
   }
 
-  input {
-    width: var(--size-column);
-    margin-bottom: var(--space-1);
-  }
   @media (width < 700px) {
     nav {
       position: static;

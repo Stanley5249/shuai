@@ -14,7 +14,7 @@ just build-web
 cargo shuai play path/to/model.safetensors
 ```
 
-This starts a server on your computer, connects the bot and opens the page in your browser. Press Force Start there. The page looks and plays like generals.io, and "Show Bot Thoughts" draws where the bot expects your general and which moves it prefers.
+This starts a server on your computer, connects the bot and opens the page in your browser. Press Force Start there. The page looks and plays like generals.io, and "Bot Thoughts" draws where the bot expects your general and which moves it prefers.
 
 `cargo shuai` builds and runs the `shuai` command. Name two bots to watch them play each other.
 

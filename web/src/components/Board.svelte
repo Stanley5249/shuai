@@ -10,7 +10,7 @@
 
   type Props = {
     frame: Frame;
-    mode?: "Playing" | "Watching" | "Game Over" | undefined;
+    mode: "Playing" | "Watching" | "Game Over" | "Replay";
     player?: number | undefined;
     usernames: string[];
     colors: number[];
@@ -20,10 +20,13 @@
     pov?: number | undefined;
     map?: GameMap | undefined;
     onpick?: ((tile: number) => void) | undefined;
-    menu?: Snippet;
-    left?: Snippet;
-    bottom?: Snippet;
+    /** The way out, always beside the turn. */
+    exit: Snippet;
+    /** The controls under the map. */
+    dock?: Snippet | undefined;
     reports?: Snippet;
+    /** Whether a message covers the board. The controls hide, but keep their places. */
+    isCovered?: boolean;
   };
   let {
     frame,
@@ -36,10 +39,10 @@
     pov = $bindable(),
     map = $bindable(),
     onpick,
-    menu,
-    left,
-    bottom,
+    exit,
+    dock,
     reports,
+    isCovered = false,
   }: Props = $props();
 
   const seen = $derived(seenBy(frame, pov));
@@ -51,7 +54,7 @@
     if (
       event.detail &&
       focused instanceof HTMLElement &&
-      focused.matches("button, a, [type=checkbox]")
+      focused.matches(":not(dialog *):is(button, a, [type=checkbox])")
     ) {
       focused.blur();
     }
@@ -62,13 +65,9 @@
 
 <main>
   <GameMap bind:this={map} board={seen} colors={palette} {marks} {onpick} />
-  <div class="left">
-    <div class="block turn">
-      <span>Turn {formatTurn(frame.turn)}</span>{#if mode}
-        <small>{mode}</small>
-      {/if}{@render menu?.()}
-    </div>
-    <div class="actions">{@render left?.()}</div>
+  <div class="strip turn">
+    <span class="cell">Turn {formatTurn(frame.turn)}<small>{mode}</small></span>
+    {@render exit()}
   </div>
   <div class="players">
     <div class="scores">
@@ -81,9 +80,9 @@
         onlook={canLook && frame.visible ? (player) => (pov = player) : undefined}
       />
     </div>
-    <div class="reports">{@render reports?.()}</div>
+    <div class={["reports", { covered: isCovered }]}>{@render reports?.()}</div>
   </div>
-  {#if bottom}<div class="bottom">{@render bottom()}</div>{/if}
+  {#if dock}<div class={["dock", { covered: isCovered }]}>{@render dock()}</div>{/if}
 </main>
 
 <style>
@@ -94,22 +93,11 @@
     height: 100%;
   }
 
-  .left,
-  .actions {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    align-items: flex-start;
-  }
-
-  .left {
+  .turn {
     grid-row: 1;
     grid-column: 1;
     align-self: start;
-  }
-
-  .turn {
-    min-width: var(--size-turn);
+    justify-self: start;
   }
 
   .players {
@@ -122,12 +110,14 @@
 
   .reports {
     display: grid;
-    justify-items: end;
     gap: var(--space-1);
-    padding: var(--space-1);
+    padding-top: var(--space-1);
   }
 
-  .bottom {
+  .dock {
+    position: relative;
+    display: grid;
+    justify-items: center;
     grid-row: -2;
     grid-column: 1 / -1;
     justify-self: center;
@@ -135,10 +125,11 @@
   }
 
   @media (width >= 900px) {
-    .left {
-      width: var(--size-form);
+    main {
+      grid-template-columns: var(--size-left) minmax(0, 1fr) auto;
     }
-    .bottom {
+
+    .dock {
       grid-column: 2;
       padding-bottom: var(--space-2);
     }
@@ -149,18 +140,8 @@
       grid-template-rows: auto minmax(0, 1fr) auto auto;
     }
 
-    .left {
-      width: var(--size-turn);
-    }
-
     .turn {
-      min-height: var(--size-header);
-    }
-
-    /* Over the map, which would otherwise shrink when a menu opens. */
-    .actions {
-      position: absolute;
-      top: var(--space-header);
+      flex-direction: column;
     }
 
     .players {
@@ -175,11 +156,10 @@
     }
 
     .reports {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
       grid-row: 3;
       grid-column: 1 / -1;
+      justify-items: center;
+      padding-bottom: var(--space-1);
     }
   }
 </style>

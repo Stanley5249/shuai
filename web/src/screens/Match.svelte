@@ -1,5 +1,6 @@
 <script lang="ts">
   import Board from "../components/Board.svelte";
+  import Icon from "../components/Icon.svelte";
   import Dialog from "../components/Dialog.svelte";
   import type GameMap from "../components/Map.svelte";
   import Thoughts from "../components/Thoughts.svelte";
@@ -22,20 +23,20 @@
   const result = $derived(stage.name !== "playing" && dismissed !== stage.name ? stage : undefined);
   const mode = $derived.by(() => {
     if (isPlaying) return "Playing";
-    if (stage.name === "over") return result ? undefined : "Game Over";
+    if (stage.name === "over") return "Game Over";
     return "Watching";
   });
   const again = $derived(room.isSpectator ? "Watch Next" : "Play Again");
   const replay = $derived(`/replays/${encodeURIComponent(live.start.replay_id)}`);
   const thoughts = $derived(
-    settings.showsThoughts && !result
+    settings.showsThoughts
       ? [...live.thoughts].filter(([player]) => pov === undefined || pov === player)
       : [],
   );
   const marks = $derived({
     cursor: isPlaying ? live.cursor : undefined,
     queue: isPlaying ? live.queue : [],
-    thoughts: thoughts.map(([, each]) => each),
+    thoughts: result ? [] : thoughts.map(([, each]) => each),
   });
 
   const cancel = () => (isSurrendering = false);
@@ -50,7 +51,19 @@
   }
 </script>
 
+<svelte:head>
+  <title>{mode} | shuai</title>
+</svelte:head>
 <svelte:window onkeydown={keydown} />
+
+{#snippet next()}
+  <div class="strip keys">
+    <button type="button" aria-pressed="true" class="wide" onclick={() => room.join()}>
+      {again}
+    </button>
+    <a class="wide" href={replay} target="_blank" rel="noopener">Watch Replay</a>
+  </div>
+{/snippet}
 
 {#if live.frame}
   <Board
@@ -64,28 +77,31 @@
     bind:pov
     bind:map
     onpick={isPlaying ? (tile) => live.click(tile) : undefined}
+    dock={stage.name === "over" ? next : undefined}
+    isCovered={result !== undefined}
   >
-    {#snippet left()}
-      {#if !isPlaying && !result}
-        {#if stage.name === "over"}
-          <button class="button" type="button" onclick={() => room.join()}>
-            {again}
-          </button>
-        {/if}
-        <a class="button" href="/">Exit</a>
+    {#snippet exit()}
+      {#if isPlaying}
+        <button
+          type="button"
+          aria-label="Surrender"
+          title="Surrender [Esc]"
+          onclick={() => (isSurrendering = true)}
+        >
+          <Icon name="flag" />
+        </button>
+      {:else}
+        <a href="/" aria-label="Exit" title="Exit to the menu"><Icon name="exit" /></a>
       {/if}
     {/snippet}
     {#snippet reports()}
-      {#if !result}
-        <button
-          class="button compact"
-          type="button"
-          onclick={() => room.showThoughts(!settings.showsThoughts)}
-        >
-          {settings.showsThoughts ? "Hide" : "Show"} Bot Thoughts
-        </button>
-        <Thoughts {thoughts} {usernames} colors={playerColors} />
-      {/if}
+      <Thoughts
+        isShown={settings.showsThoughts}
+        ontoggle={() => room.showThoughts(!settings.showsThoughts)}
+        {thoughts}
+        {usernames}
+        colors={playerColors}
+      />
     {/snippet}
   </Board>
 {/if}
@@ -94,10 +110,8 @@
   <Dialog kind="popup" title="Surrender?" onclose={cancel}>
     <p>Your general falls and the game ends for you.</p>
     {#snippet footer()}
-      <button class="button inverted" type="button" onclick={() => live.surrender()}>
-        Surrender
-      </button>
-      <button class="button" type="button" onclick={cancel}>Cancel</button>
+      <button class="button quiet" type="button" onclick={cancel}>Keep Playing</button>
+      <button class="button" type="button" onclick={() => live.surrender()}>Surrender</button>
     {/snippet}
   </Dialog>
 {:else if result}
@@ -112,11 +126,11 @@
         {again}
       </button>
       {#if result.name === "over"}
-        <a class="button" href={replay} target="_blank" rel="noopener">Watch Replay</a>
+        <a class="button quiet" href={replay} target="_blank" rel="noopener">Watch Replay</a>
       {:else}
-        <button class="button" type="button" onclick={close}>Keep Watching</button>
+        <button class="button quiet" type="button" onclick={close}>Keep Watching</button>
       {/if}
-      <a class="button exit" href="/">Exit</a>
+      <a class="button quiet" href="/">Exit</a>
     {/snippet}
   </Dialog>
 {/if}

@@ -19,22 +19,24 @@ body {
   overflow: hidden;
 }
 
-:is(h1, h2, h3, p, ul, dl, dd) {
+::selection {
+  color: var(--paper);
+  background: var(--accent);
+}
+
+:is(h1, h2, p, dl, dd) {
   padding: 0;
   margin: 0;
   font-size: inherit;
 }
 
-ul {
-  list-style: none;
-}
-
 code {
   font-family: var(--font-code);
   overflow-wrap: anywhere;
+  user-select: all;
 }
 
-:is(button, input, select) {
+:is(button, input) {
   box-sizing: border-box;
   margin: 0;
   font: inherit;
@@ -42,17 +44,31 @@ code {
   border-radius: 0;
 }
 
+:is(a, button):not(:disabled) {
+  cursor: pointer;
+}
+
 :focus-visible {
   outline: var(--line) solid var(--accent);
   outline-offset: var(--line);
 }
 
-/* The name of the page, as large as the name of the site. */
-h1,
+.icon {
+  flex: none;
+  width: var(--size-icon);
+  height: var(--size-icon);
+}
+
+/* Headings */
+
+:is(h1, h2),
 .side-button,
-.result h2,
 .result strong {
   font-family: var(--font-bold);
+}
+
+.menu .button.large {
+  font-size: var(--text-title);
 }
 
 h1 {
@@ -70,84 +86,101 @@ h1 {
 
 h2 {
   font-size: var(--text-title);
+  overflow-wrap: anywhere;
 }
 
-/* White blocks. Teal text acts, black text informs. */
-.block,
+.muted {
+  color: var(--muted-ink);
+}
+
+/*
+ * Buttons. White leads on the dark ground, and teal leads on a white dialog. A quiet button steps
+ * back on either.
+ */
 .button {
   box-sizing: border-box;
-  color: var(--ink);
-  background: var(--paper);
-  box-shadow: var(--shadow);
-}
-
-.block {
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text-button);
-}
-
-.button {
-  display: inline-block;
+  display: grid;
+  place-items: center;
+  min-height: var(--size-button);
   padding: var(--space-small) var(--space-3);
   font-size: var(--text-button);
-  text-align: center;
+  font-weight: bold;
   text-decoration: none;
   white-space: nowrap;
   color: var(--accent);
-  cursor: pointer;
+  background: var(--paper);
+  box-shadow: var(--shadow-button);
   transition: var(--motion);
 }
 
-.button:hover,
-.side-button:hover svg {
-  color: var(--accent-hover);
-  background: var(--bar);
-  box-shadow: var(--shadow-hover);
+.button:hover {
+  background: var(--hover);
 }
 
-/* A button on a block looks like a part of it. */
-.block button {
-  padding: 0 var(--space-1);
-  background: transparent;
-  cursor: pointer;
+.button.large {
+  min-height: var(--size-large);
+  font-size: var(--text-field);
 }
 
-.block button:hover {
-  color: var(--accent);
+.button.quiet {
+  color: var(--paper);
+  background: var(--panel);
+  box-shadow: var(--shadow-inverted);
 }
 
-.choices .button {
-  display: grid;
-  place-items: center;
-  width: var(--size-action);
-  height: var(--size-secondary);
-  font-size: var(--text-button);
+.button.quiet:hover {
+  background: var(--panel-hover);
 }
 
-.choices .button.large {
-  height: var(--size-play);
-  padding: var(--space-2) var(--space-play);
-  font-size: var(--text-title);
-}
-
-.button.inverted,
-.result footer .button {
+dialog .button,
+.button.voted {
   color: var(--paper);
   background: var(--accent);
   box-shadow: var(--shadow-inverted);
 }
 
-.button.inverted:hover,
-.result footer .button:hover {
-  color: var(--paper);
+dialog .button:hover,
+.button.voted:hover {
   background: var(--accent-hover);
-  box-shadow: var(--shadow-inverted-hover);
+}
+
+dialog .button.quiet {
+  color: var(--accent);
+  background: var(--paper);
+  box-shadow: var(--shadow-outline);
+}
+
+dialog .button.quiet:hover {
+  background: var(--hover);
+}
+
+.button:active:not(:disabled) {
+  translate: var(--press);
+  box-shadow: none;
 }
 
 .button:disabled {
   color: var(--muted);
-  background: var(--paper);
-  cursor: default;
+  background: var(--panel);
+  box-shadow: none;
+}
+
+dialog .button:disabled {
+  color: var(--muted-ink);
+  background: var(--hover);
+}
+
+/* An action inside a block, as a word. */
+.link {
+  padding: var(--space-1);
+  font-weight: bold;
+  color: var(--accent);
+  background: transparent;
+  transition: var(--motion);
+}
+
+.link:hover {
+  background: var(--hover);
 }
 
 /* A round button with its name beside it, at the edge of the menu. */
@@ -161,7 +194,6 @@ h2 {
   color: var(--muted);
   background: transparent;
   text-decoration: none;
-  cursor: pointer;
   transition: var(--motion);
 }
 
@@ -169,106 +201,193 @@ h2 {
   color: var(--paper);
 }
 
-.side-button svg {
-  width: var(--size-icon);
-  height: var(--size-icon);
+.side-button .icon {
+  width: var(--size-badge);
+  height: var(--size-badge);
   padding: var(--space-icon);
   color: var(--accent);
   background: var(--paper);
   border-radius: var(--round);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-button);
   transition: var(--motion);
 }
 
-/* One choice of several, or the keys of a replay. */
-.joined {
-  display: inline-flex;
-  max-width: 100%;
-  background: var(--paper);
-  box-shadow: var(--shadow);
-}
-
-.playback select {
-  padding: 0 var(--space-1);
-  color: var(--accent);
-  background: var(--paper);
-  cursor: pointer;
-}
-
-.joined[role="group"] button {
-  height: var(--size-tab);
-}
-
-.joined button {
-  font-weight: bold;
-  padding: var(--space-tab);
-  font-size: var(--text);
-  color: var(--ink);
-  background: transparent;
-  cursor: pointer;
-  transition: var(--motion);
-}
-
-.joined button:hover {
+.side-button:hover .icon {
   background: var(--hover);
 }
 
-.joined button[aria-pressed="true"],
-.joined button.playing {
+.side-button:active .icon {
+  translate: var(--press);
+  box-shadow: none;
+}
+
+/*
+ * Strips. White cells between black lines, as in the leaderboard. Black text informs, teal text
+ * acts and white on teal is on.
+ */
+.strip {
+  display: flex;
+  gap: var(--space-seam);
+  width: max-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-seam);
+  background: var(--ink);
+}
+
+.strip > * {
+  display: flex;
+  flex: 1 0 auto;
+  gap: var(--space-small);
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: var(--size-cell);
+  padding: 0 var(--space-2);
+  font-weight: bold;
+  text-decoration: none;
+  white-space: nowrap;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.strip > :is(a, button) {
+  color: var(--accent);
+  transition: var(--motion);
+}
+
+.strip > :is(a, button):hover {
+  background: var(--hover);
+}
+
+.strip > [aria-pressed="true"],
+.strip > [aria-expanded="true"] {
   color: var(--paper);
   background: var(--accent);
 }
 
-.transport button {
-  font-size: var(--text-button);
-  width: var(--size-control);
-  height: var(--size-tab);
-  padding: 0;
+.strip > :is([aria-pressed="true"], [aria-expanded="true"]):hover {
+  background: var(--accent-hover);
 }
 
-.turn button {
-  font-size: var(--text-small);
-  color: var(--accent);
+.strip > :active:is(a, button) {
+  color: var(--paper);
+  background: var(--accent-hover);
 }
 
-/* Marks a word that opens a menu, and points up while the menu is open. */
-.chevron {
-  width: var(--size-chevron);
+.strip > :disabled {
+  color: var(--muted);
+  background: var(--paper);
 }
 
-[aria-expanded="true"] .chevron {
-  rotate: var(--turned);
-}
-
-/* A ring outside would disappear against the shadow and the chosen button. */
-.joined button:focus-visible {
+/* A ring outside would disappear against the next cell. */
+.strip > :focus-visible {
   outline-color: var(--ink);
   outline-offset: var(--line-inset);
 }
 
-kbd {
-  font: inherit;
+.strip > [aria-pressed="true"]:focus-visible {
+  outline-color: var(--paper);
+}
+
+/* Wide enough for any turn, so that the exit beside it stays in place. */
+.turn > .cell {
+  justify-content: space-between;
+  min-width: var(--size-turn);
+  font-size: var(--text-button);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn small {
+  font-size: var(--text-small);
+  font-weight: normal;
+}
+
+/* The controls under the map, large enough for a thumb. */
+.keys > * {
+  min-width: var(--size-dock-key);
+  min-height: var(--size-dock);
+}
+
+.keys > .wide {
+  min-width: var(--size-dock-wide);
+  font-size: var(--text-button);
+}
+
+.keys > .options-key {
+  min-width: var(--size-dock-options);
+}
+
+/* As wide as the scores above it, whose colors name the players. */
+.thoughts {
+  flex-wrap: wrap;
+  width: var(--size-reports);
+}
+
+.thoughts > * {
+  padding: 0 var(--space-cell);
+  font-variant-numeric: tabular-nums;
+}
+
+.thoughts > .player {
+  color: var(--paper);
+  background: var(--player);
+}
+
+.thoughts > .silent {
+  color: var(--muted-ink);
+}
+
+.covered {
+  visibility: hidden;
+}
+
+.invite {
+  width: 100%;
+}
+
+.invite > * {
+  min-height: var(--size-field);
+}
+
+/* A white block over the map. */
+.block {
+  box-sizing: border-box;
+  padding: var(--space-3);
+  font-weight: bold;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+
+/* What the user fills in. */
+input:is([type="text"], :not([type])) {
+  height: var(--size-field);
+  padding: var(--space-1) var(--space-2);
+  color: var(--accent);
+  background: var(--paper);
   font-weight: bold;
 }
 
-/* What the user fills in: large in the menu, and with an edge on white. */
-input:is([type="text"], :not([type])) {
-  padding: var(--space-1);
-  text-align: center;
-  color: var(--ink);
-  background: var(--paper);
+::placeholder {
+  font-weight: normal;
+  color: var(--muted-ink);
 }
 
 input.large {
-  height: var(--size-field);
-  padding: var(--space-1) var(--space-field);
-  color: var(--accent);
+  width: 100%;
+  text-align: center;
   font-size: var(--text-field);
-  font-weight: 900;
 }
 
 :is(.block, dialog) input:not([type="checkbox"]) {
   border: var(--line-thin) solid var(--line-color);
+}
+
+#jump {
+  width: var(--size-jump);
+  height: var(--size-cell);
+  text-align: center;
 }
 
 input[type="checkbox"] {
@@ -278,7 +397,7 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 
-/* The leaderboard of a game: white cells on black. */
+/* Tables of players: white cells on black. */
 .leaderboard {
   width: var(--size-table);
   table-layout: fixed;
@@ -291,7 +410,7 @@ input[type="checkbox"] {
 .leaderboard :is(td, th) {
   box-sizing: border-box;
   height: var(--size-row);
-  padding: var(--space-score) var(--space-cell);
+  padding: 0 var(--space-cell);
   font-weight: bold;
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -327,58 +446,67 @@ input[type="checkbox"] {
   opacity: var(--faded);
 }
 
-/* A list to choose from, inside a sheet. */
-.list {
-  width: 100%;
-  border-collapse: collapse;
+.leaderboard label {
+  cursor: pointer;
 }
 
-.list :is(td, th) {
-  padding: var(--space-2) var(--space-1);
-  text-align: center;
-}
-
-.list tbody tr {
-  transition: var(--motion);
-}
-
-.list tbody tr:hover {
-  background: var(--hover);
-}
-
-.list a {
-  font-weight: bold;
-  overflow-wrap: anywhere;
+.leaderboard .pov {
+  padding: 0;
   color: var(--accent);
+  background: transparent;
 }
 
-/* The votes of a room use the same cells. */
-.leaderboard .vote {
-  width: var(--size-status);
+.leaderboard .pov:disabled {
+  color: var(--ink);
 }
 
-.leaderboard .voted {
+/* The roster of a room is the same table, with taller rows. */
+.room header p {
+  font-weight: bold;
+  color: var(--muted);
+}
+
+.room .leaderboard {
+  width: 100%;
+  font-size: var(--text);
+}
+
+.room .leaderboard td {
+  height: var(--size-field);
+}
+
+.room .vote {
+  width: var(--size-vote);
+  color: var(--muted-ink);
+}
+
+.room .voted {
   color: var(--paper);
   background: var(--accent);
 }
 
-/* The name of a player in a line of text, or its color alone. */
-.chip {
-  padding: 0 var(--space-1);
+.room .leaderboard .open {
+  font-weight: normal;
+  white-space: normal;
+  color: var(--paper);
+  background: var(--panel);
 }
 
-.muted {
-  color: var(--muted);
+.chip {
+  padding: 0 var(--space-1);
+  font-weight: bold;
+  overflow-wrap: anywhere;
 }
+
+/* Dialogs */
 
 dialog {
   box-sizing: border-box;
   padding: 0;
-  text-align: center;
   color: var(--ink);
   background: var(--sheet);
   border: 0;
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-button);
 }
 
 dialog:focus-visible {
@@ -389,214 +517,163 @@ dialog::backdrop {
   background: var(--shade);
 }
 
-/* A full page of options between two gray bars. */
+:is(.list, .sheet) > header {
+  padding: var(--space-small) var(--space-3);
+  color: var(--paper);
+  background: var(--accent);
+}
+
+:is(.list, .sheet) h2 {
+  font-size: var(--text-field);
+}
+
+.list {
+  width: var(--size-list);
+  height: var(--size-list-height);
+  max-height: var(--size-list-height);
+}
+
 .sheet {
-  width: var(--size-sheet-width);
-  max-width: var(--size-sheet);
+  width: var(--size-sheet);
   height: var(--size-sheet-height);
   max-height: var(--size-sheet-height);
 }
 
-.sheet > :is(header, footer) {
-  padding: var(--space-1);
-  color: var(--accent);
-  text-shadow: var(--shadow-title);
-  background: var(--bar);
-}
-
-.sheet > footer {
-  text-shadow: none;
-}
-
 /* A short message or question. */
-:is(.popup, .result) .body {
+:is(.popup, .result) {
+  padding: var(--space-3);
   font-weight: bold;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .popup {
   width: var(--size-popup);
-  max-width: var(--size-sheet-width);
-  padding: var(--space-3);
-}
-
-.result::backdrop {
-  background: transparent;
 }
 
 .result {
   min-width: var(--size-result-min);
   max-width: var(--size-result-max);
-  padding: var(--space-3);
-  overflow-wrap: anywhere;
+}
+
+/* The final board stays visible around the result. */
+.result::backdrop {
+  background: transparent;
 }
 
 .result header {
-  margin-top: var(--space-heading);
+  padding: var(--space-3) var(--space-3) 0;
 }
 
-.result footer {
-  padding-bottom: var(--space-1);
+/* A win needs no reason. */
+.result .body:not(:has(p)) {
+  display: none;
 }
 
-.result .exit {
-  font-size: var(--text-field);
-  padding: var(--space-2) var(--space-field);
-}
-
-.keys {
-  text-align: left;
-}
-
-.keys dt {
-  text-align: right;
-}
-
-.room-name {
-  overflow-wrap: anywhere;
-}
-
-.invite {
-  font-size: var(--text-button);
-  font-weight: bold;
-}
-
-.invite input[type="text"] {
-  height: var(--size-link);
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text);
-  color: var(--accent);
-}
-
-.button.force {
-  box-sizing: border-box;
-  height: var(--size-vote);
-  min-width: var(--size-force);
-  padding: var(--space-2) var(--space-field);
-  font-size: var(--text-field);
-}
-
-.list .chip {
-  overflow-wrap: anywhere;
-}
-
-.list th {
-  position: sticky;
-  top: 0;
-  background: var(--sheet);
-}
-
-dialog .close {
+.close {
   position: absolute;
-  top: var(--space-1);
-  left: var(--space-1);
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
   width: var(--size-close);
   height: var(--size-close);
-  color: var(--ink);
+  padding: 0;
+  color: inherit;
   background: transparent;
-  font-size: var(--text-field);
-  cursor: pointer;
+  transition: var(--motion);
 }
 
-dialog .close:hover {
+.close:hover {
+  color: var(--accent);
   background: var(--hover);
 }
 
-.leaderboard label {
-  cursor: pointer;
+:is(.list, .sheet) > .close {
+  color: var(--paper);
 }
 
-.leaderboard .pov {
-  padding: 0;
-  color: var(--accent);
-  background: transparent;
-  cursor: pointer;
+:is(.list, .sheet) > .close:hover {
+  background: var(--accent-hover);
 }
 
-.leaderboard .pov:disabled {
-  color: var(--ink);
-  cursor: default;
+.close:focus-visible {
+  outline-color: var(--ink);
+  outline-offset: var(--line-inset);
 }
 
-.button.compact {
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--text);
+:is(.list, .sheet) > .close:focus-visible {
+  outline-color: var(--paper);
 }
 
-.estimate {
-  font-size: var(--text);
-  white-space: nowrap;
+/* A key cap in the controls. */
+kbd {
+  box-sizing: border-box;
+  min-width: var(--size-cap);
+  padding: var(--space-seam) var(--space-1);
+  font: inherit;
+  font-weight: bold;
+  text-align: center;
+  background: var(--paper);
+  border: var(--line-thin) solid var(--line-color);
+  box-shadow: var(--shadow-key);
+}
+
+/* Saved games. The link of a row covers the row. */
+.games {
+  width: 100%;
+  border-collapse: collapse;
   font-variant-numeric: tabular-nums;
 }
 
-.estimate .chip {
-  max-width: var(--size-estimate);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.games :is(td, th) {
+  padding: var(--space-2) var(--space-1);
+  text-align: start;
 }
 
-@media (width < 680px) {
-  .estimate {
-    padding: var(--space-1);
-  }
-
-  .estimate .chip {
-    width: 0;
-    color: transparent;
-    text-overflow: clip;
-  }
+.games th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--sheet);
 }
 
-.playback,
-.jump {
-  font-size: var(--text-jump);
+.games tbody tr {
+  position: relative;
+  transition: var(--motion);
+}
+
+.games tbody tr:has(a):hover {
+  background: var(--hover);
+}
+
+.games a {
   font-weight: bold;
-}
-
-.jump {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: var(--size-form);
-  height: var(--size-form-height);
-}
-
-.jump input:not([type]) {
-  font-weight: 900;
-  width: var(--size-jump);
-  height: var(--size-entry);
-  padding: var(--space-entry);
+  overflow-wrap: anywhere;
   color: var(--accent);
 }
 
-.turn {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--size-badge);
-  font-variant-numeric: tabular-nums;
-  font-weight: bold;
+.games a::after {
+  position: absolute;
+  inset: 0;
+  content: "";
 }
 
 @media (width < 680px) {
-  .turn {
+  .turn > .cell {
     flex-direction: column;
+    justify-content: center;
     gap: 0;
     padding: var(--space-1);
-    justify-content: center;
     font-size: var(--text-small);
   }
-}
 
-.turn small {
-  font-weight: normal;
-  font-size: var(--text-small);
-}
+  .block {
+    padding: var(--space-2);
+  }
 
-@media (width < 900px) {
-  .transport button {
-    font-size: var(--text);
-    width: var(--size-transport-key);
-    white-space: nowrap;
+  /* The time takes more room than it is worth beside long names. */
+  .games :is(td, th):nth-child(3) {
+    display: none;
   }
 }

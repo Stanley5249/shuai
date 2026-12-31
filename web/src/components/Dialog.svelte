@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import Icon from "./Icon.svelte";
 
   type Props = {
-    /** A sheet fills most of the window. A popup is as tall as its message. */
-    kind: "sheet" | "popup" | "result";
+    /** A list fills the window, a sheet is a page of text and a popup is as tall as its message. */
+    kind: "list" | "sheet" | "popup" | "result";
     title: string;
     children: Snippet;
-    footer: Snippet;
+    footer?: Snippet;
     /** What Escape does. */
     onclose: () => void;
   };
@@ -33,12 +34,14 @@
 >
   <header>
     <h2>{title}</h2>
-    {#if kind !== "sheet"}
-      <button class="close" aria-label="Close" type="button" onclick={onclose}>X</button>
-    {/if}
   </header>
   <div class="body">{@render children()}</div>
-  <footer>{@render footer()}</footer>
+  {#if footer}<footer>{@render footer()}</footer>{/if}
+  {#if kind !== "popup"}
+    <button class="close" aria-label="Close" title="Close [Esc]" type="button" onclick={onclose}>
+      <Icon name="close" />
+    </button>
+  {/if}
 </dialog>
 
 <style>
@@ -46,8 +49,13 @@
     display: grid;
   }
 
-  .sheet {
-    grid-template-rows: auto minmax(0, 1fr) auto;
+  :is(.list, .sheet) {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  :is(.list, .sheet) > .body {
+    padding: var(--space-3);
+    overflow: auto;
   }
 
   .popup,
@@ -55,20 +63,15 @@
     gap: var(--space-3);
   }
 
-  .result footer {
-    flex-direction: column;
-    align-items: center;
-  }
-
-  .sheet > .body {
-    padding: var(--space-3);
-    overflow: auto;
-  }
-
   footer {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-auto-columns: 1fr;
     gap: var(--space-2);
-    justify-content: center;
+  }
+
+  @media (width >= 400px) {
+    .popup footer {
+      grid-auto-flow: column;
+    }
   }
 </style>
