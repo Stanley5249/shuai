@@ -86,7 +86,7 @@ pub struct Settings {
     /// Start full maps from turn 0 instead of playing the 50-turn scripted opening.
     #[serde(default)]
     pub(super) skip_opening: bool,
-    /// The share of full games in which one player starts its opening up to [`LATEST`](super::starts::LATEST) ticks late,
+    /// The share of full games in which one player starts its opening up to [`LATEST`](crate::starts::LATEST) ticks late,
     /// which leaves it behind in land and army.
     #[serde(default)]
     pub(super) late_start: f32,

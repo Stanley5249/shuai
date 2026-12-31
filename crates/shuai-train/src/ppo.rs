@@ -36,27 +36,25 @@ use self::grade::{Grader, Score};
 use self::journal::{BackgroundRecorder, PpoUpdate, RecordJob};
 use self::league::League;
 use self::play::{PlayTiming, Rollout, Table, play};
-use self::starts::{PositionPool, StartSource};
+use self::starts::StartSource;
 use crate::curriculum::Tier;
-use crate::device::{BOARDS, Batch, HALF, HALVES, RIVAL_STRIDE, Stream};
+use crate::device::{BOARDS, Batch, HALF, HALVES, RIVAL_STRIDE, SPARE_CORES, Stream};
 use crate::dream;
 use crate::managed::Options;
 use crate::networks::save;
 use crate::recording::{Recorder, Round};
+use crate::starts::PositionPool;
 
 pub use self::batches::Coverage;
 #[cfg(test)]
 pub use self::decision::sample_decision;
 pub use self::decision::{Decision, Source};
 pub use self::settings::Settings;
-pub use self::starts::Start;
 
 const TABLES: usize = BOARDS / 2;
 const AVERAGE_KEEP: f32 = 0.998;
 const WARMUP_STEPS: f32 = 200.0;
 const SAVE: usize = 10;
-/// Cores that the team leaves to the threads of TTNN, which wait for the card.
-pub const SPARE_CORES: usize = 8;
 
 /// One run, or its continuation.
 pub struct Run<'a> {

@@ -14,6 +14,9 @@ use shuai_net::{Answer, CELLS, FORESIGHT, INPUTS, OUTPUTS, Shape, TOKENS};
 use crate::bf16::Bf16;
 use crate::sparse::{HALF_WORDS, Mail, Place, Sheet};
 
+/// Cores that the team leaves to the threads of TTNN, which wait for the card.
+pub const SPARE_CORES: usize = 8;
+
 /// The boards that the device computes at once.
 pub const BOARDS: usize = 1024;
 /// The numbers that one board gives the network.

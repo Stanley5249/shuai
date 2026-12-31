@@ -21,11 +21,12 @@ use shuai_search::{
 use shuai_sim::prelude::*;
 
 use crate::bf16::Bf16;
+use crate::device::SPARE_CORES;
 use crate::device::{BOARD_OUTPUTS, HALF, HALVES, Stream};
 use crate::positions::{Ending, game_seed};
-use crate::ppo::{SPARE_CORES, Start};
 use crate::seat::Seat;
 use crate::sparse::Place;
+use crate::starts::Start;
 
 const HALF_TABLES: usize = HALF / 2;
 /// Slots for observations on the card. Only learning reads them again.

@@ -394,7 +394,7 @@ mod tests {
     use shuai_search::Cores;
 
     use super::*;
-    use crate::ppo::SPARE_CORES;
+    use crate::device::SPARE_CORES;
     use crate::ppo::sample_decision;
 
     #[test]

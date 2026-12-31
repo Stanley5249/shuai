@@ -12,7 +12,7 @@ use super::batches::Coverage;
 use super::decision::{Decision, Source};
 use super::grade::log_softmax_into;
 use super::settings::Settings;
-use super::starts::{Start, StartSource, TableOrigin};
+use super::starts::{StartSource, TableOrigin};
 use crate::bf16::Bf16;
 use crate::curriculum::Tier;
 use crate::device::{BOARD_OUTPUTS, BOARDS, CHIPS, HALF, HALVES, Stream};
@@ -21,6 +21,7 @@ use crate::positions::Holdings;
 use crate::recording::{GameLog, GameRecord};
 use crate::seat::Labels;
 use crate::sparse::{Place, Sheet};
+use crate::starts::Start;
 
 const HALF_TABLES: usize = HALF / 2;
 /// Turns at which a round reports the policy's land.
@@ -444,7 +445,7 @@ pub(super) fn action_distribution(
 }
 
 /// Returns the land and army of both players.
-pub(super) fn count_resources(game: &Game) -> ([u32; 2], [i64; 2]) {
+fn count_resources(game: &Game) -> ([u32; 2], [i64; 2]) {
     let (mut lands, mut armies) = ([0; 2], [0; 2]);
     for score in game.scores() {
         lands[score.player] = score.land;

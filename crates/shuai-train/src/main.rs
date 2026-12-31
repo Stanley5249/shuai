@@ -18,6 +18,7 @@ mod recording;
 mod rollout;
 mod seat;
 mod sparse;
+mod starts;
 
 use std::error::Error;
 

@@ -12,7 +12,7 @@ use shuai_search::{
 
 use super::Card;
 use crate::bf16::Bf16;
-use crate::ppo::Start;
+use crate::starts::Start;
 
 /// Ticks that the judge plays between two looks for games that are over.
 const STRETCH: usize = 40;
