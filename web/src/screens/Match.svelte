@@ -3,11 +3,9 @@
   import Icon from "../components/Icon.svelte";
   import Dialog from "../components/Dialog.svelte";
   import type GameMap from "../components/Map.svelte";
-  import Thoughts from "../components/Thoughts.svelte";
   import type { Live } from "../game/live.svelte.ts";
   import type { Room, Stage } from "../game/room.svelte.ts";
   import { MAP_KEYS, PLAY_KEYS, press } from "../keys.ts";
-  import { settings } from "../settings.svelte.ts";
 
   type Props = { room: Room; stage: Extract<Stage, { live: Live }>; live: Live };
   let { room, stage, live }: Props = $props();
@@ -28,16 +26,9 @@
   });
   const again = $derived(room.isSpectator ? "Watch Next" : "Play Again");
   const replay = $derived(`/replays/${encodeURIComponent(live.start.replay_id)}`);
-  const thoughts = $derived(
-    settings.showsThoughts
-      ? [...live.thoughts].filter(([player]) => pov === undefined || pov === player)
-      : [],
-  );
   const marks = $derived({
     cursor: isPlaying ? live.cursor : undefined,
     queue: isPlaying ? live.queue : [],
-    thoughts: result ? [] : thoughts.map(([, each]) => each),
-    hidden: settings.hiddenLayers,
   });
 
   const cancel = () => (isSurrendering = false);
@@ -73,6 +64,8 @@
     {usernames}
     colors={playerColors}
     {marks}
+    thoughts={live.thoughts}
+    onthoughts={(areShown) => room.showThoughts(areShown)}
     canLook={live.player === undefined}
     bind:pov
     bind:map
@@ -93,15 +86,6 @@
       {:else}
         <a href="/" aria-label="Exit" title="Exit to the menu"><Icon name="exit" /></a>
       {/if}
-    {/snippet}
-    {#snippet reports()}
-      <Thoughts
-        isShown={settings.showsThoughts}
-        ontoggle={() => room.showThoughts(!settings.showsThoughts)}
-        {thoughts}
-        {usernames}
-        colors={playerColors}
-      />
     {/snippet}
   </Board>
 {/if}

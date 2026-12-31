@@ -116,7 +116,9 @@ function findFaults(widths: number) {
   const layers = [...document.querySelectorAll("dialog[open]")];
   const root = layers.at(-1) ?? document;
   const parts = [
-    ...root.querySelectorAll("h1, h2, .button, .strip, .leaderboard, .seat, .side-button, input"),
+    ...root.querySelectorAll(
+      "h1, h2, .button, .strip, .leaderboard, .roster li, .side-button, input",
+    ),
   ];
   const faults: string[] = [];
   for (const control of root.querySelectorAll(".button, .strip > *, .leaderboard .name")) {
@@ -252,6 +254,16 @@ try {
     );
   }
 
+  /** The chances in the Win column, from the first row down. */
+  async function wins(...chances: string[]) {
+    await page.waitForFunction(
+      (expected) =>
+        [...document.querySelectorAll("td.win")].map((cell) => cell.textContent).join() ===
+        expected,
+      chances.join(),
+    );
+  }
+
   const options = page.getByRole("button", { name: "Replay Options" });
 
   async function checkMenu() {
@@ -355,7 +367,7 @@ try {
       assert.equal(await page.locator(".options").count(), 0);
       const thoughts = page.getByRole("button", { name: "Bot Thoughts" });
       await thoughts.click();
-      await page.getByRole("img", { name: "50% to win" }).waitFor();
+      await wins("50%", "40%");
       assert.deepEqual(await stage.boundingBox(), map, "the reports move the map");
       await thoughts.click();
     }
@@ -365,7 +377,7 @@ try {
     assert.equal(LAPTOP.height - keys.y - keys.height, 10);
     assert.equal((await page.locator(".turn").boundingBox())?.x, 0);
     assert.equal((await page.locator(".turn").boundingBox())?.height, 37);
-    assert.equal((await page.locator(".leaderboard").boundingBox())?.x, LAPTOP.width - 350);
+    assert.equal((await page.locator(".leaderboard").boundingBox())?.x, LAPTOP.width - 400);
 
     await options.click();
     await speeds.getByRole("button", { name: "25x" }).click();
@@ -374,23 +386,14 @@ try {
     await check("replay options");
     await options.click();
     await page.getByRole("button", { name: "Bot Thoughts" }).click();
-    await page.getByRole("img", { name: "50% to win" }).waitFor();
-    await page.getByRole("img", { name: "40% to win" }).waitFor();
+    await wins("50%", "40%");
     assert(await showsArmy(1), "a certain guess hides the army on its tile");
-    // Each layer has its own switch, which the browser remembers.
-    const general = page.getByRole("checkbox", { name: "General" });
-    const canvas = () => page.locator("canvas").screenshot();
-    const withLayer = await canvas();
-    await general.uncheck();
-    assert(!withLayer.equals(await canvas()), "the switch does not change the board");
-    assert.equal(await page.evaluate(() => localStorage.getItem("hiddenLayers")), ",General");
-    await general.check();
     await check("replay");
     await page.setViewportSize({ width: 390, height: 844 });
-    await size(".leaderboard", 250, 72);
+    await size(".leaderboard", 290, 72);
     await font("td.number", 12, 700);
     await page.setViewportSize(LAPTOP);
-    await size(".leaderboard", 350, 107);
+    await size(".leaderboard", 400, 107);
     await font("td.number", 16, 700);
     await font(".turn .cell", 18, 700);
   }
@@ -401,10 +404,8 @@ try {
     const beforePov = await stage.boundingBox();
     await pov.first().check();
     assert.deepEqual(await mapColors(), [true, false]);
-    assert.equal(await page.getByRole("img", { name: "40% to win" }).count(), 0);
     await page.getByText("You", { exact: true }).click();
     assert.deepEqual(await mapColors(false), [false, true]);
-    assert.equal(await page.getByRole("img", { name: "50% to win" }).count(), 0);
     assert.deepEqual(await stage.boundingBox(), beforePov);
     await page.keyboard.press("ArrowRight");
     assert(await pov.first().isChecked(), "POV should follow the player when the ranking changes");
@@ -413,7 +414,7 @@ try {
     assert(await pov.last().isChecked());
     await page.getByRole("button", { name: "Show full map" }).click();
     assert.deepEqual(await mapColors(), [true, true]);
-    await page.getByRole("img", { name: "50% to win" }).waitFor();
+    await wins("50%", "40%");
     for (const player of [0, 1, undefined]) {
       await page.keyboard.press("p");
       assert.deepEqual(await mapColors(), [player !== 1, player !== 0]);
@@ -425,7 +426,10 @@ try {
     await page.getByRole("button", { name: "Hide Controls", exact: true }).click();
     assert.equal(await page.locator(".dock button").count(), 1);
     assert.equal(await page.getByRole("button", { name: "Bot Thoughts" }).count(), 0);
+    await wins();
     await page.getByRole("button", { name: "Show Controls", exact: true }).click();
+    // The switch keeps its state here, and in the next game or replay.
+    await wins("50%", "40%");
     await page.getByRole("button", { name: "Bot Thoughts" }).click();
     const back = page.getByRole("button", { name: "Back" });
     assert(await back.isDisabled());
@@ -501,27 +505,33 @@ try {
     await check("missing replay");
   }
 
+  const column = () =>
+    page.locator(".front h1, .column input, .button.large").evaluateAll((parts) =>
+      parts.map((part) => {
+        const { x, y, height } = part.getBoundingClientRect();
+        return [x, y, height];
+      }),
+    );
+
   async function checkLobby() {
+    await page.goto(site);
+    await page.getByRole("button", { name: "PLAY" }).waitFor();
+    const menu = await column();
     await page.goto(`${site}/games/shuai`);
     const vote = page.getByRole("button", { name: /Force Start/ });
     await page.getByText("Force Start 1 / 2").waitFor();
     await check("lobby");
-    const seats = page.locator(".seat");
     await page.getByRole("img", { name: /^A very long name.*, ready$/ }).waitFor();
-    const you = page.getByRole("button", { name: "Guest, you, not ready" });
+    const you = page.getByRole("img", { name: "Guest, you, not ready" });
     await you.waitFor();
-    // Two players sit side by side, as wide as the button below them.
-    const [left, right] = [await seats.first().boundingBox(), await seats.last().boundingBox()];
-    assert(left && right);
-    assert.deepEqual([left.y, right.x + right.width - left.x], [right.y, 440]);
+    // The link and the button are where the menu has the username and PLAY.
+    assert.deepEqual(await column(), menu, "the room moves the column of the menu");
     await font(".button.large", 24, 700);
-    await size(".button.large", 440, 58);
-    await size(".invite", 440, 48);
 
     await holdsStill("a vote", async () => {
       await vote.click();
       send("queue_update", { ...lobby, numForce: [0, 1], isForcing: true });
-      await page.getByRole("button", { name: "Guest, you, ready" }).waitFor();
+      await page.getByRole("img", { name: "Guest, you, ready" }).waitFor();
       await page.mouse.move(0, 700);
       await vote.evaluate(async (button) => {
         await Promise.all(button.getAnimations().map((animation) => animation.finished));
@@ -533,16 +543,13 @@ try {
     send("queue_update", lobby);
     await you.waitFor();
     assert(sent.includes('["set_force_start","shuai",false]'));
-    const votes = sent.length;
-    await you.click();
-    assert.deepEqual(sent.slice(votes), ['["set_force_start","shuai",true]']);
 
-    const leave = page.getByRole("link", { name: "Leave Room" });
+    const leave = page.getByRole("link", { name: "Exit" });
     assert.equal(await leave.getAttribute("href"), "/");
     // This address is not secure, so the page selects the link for the user to copy.
     const invite = page.getByRole("textbox", { name: "Room link" });
     await page.getByTitle("Copy the room link").click();
-    await page.getByText("Ctrl+C").waitFor();
+    await page.getByText("Press Ctrl+C").waitFor();
     assert.equal(await page.evaluate(() => getSelection()?.toString()), await invite.inputValue());
 
     await holdsStill("a player who leaves", async () => {
@@ -554,6 +561,11 @@ try {
     const crowd = Array.from({ length: 16 }, (_, seat) => `Player number ${seat}`);
     send("queue_update", { ...lobby, usernames: crowd, playerColors: [...crowd.keys()] });
     await page.getByText("Force Start 1 / 16").waitFor();
+    assert.deepEqual(await column(), menu, "a full room moves the column");
+    await page.setViewportSize({ width: 390, height: 360 });
+    await page.locator("main").evaluate((main) => main.scrollTo(0, main.scrollHeight));
+    assert.deepEqual(await page.evaluate(findFaults, 390), [], "a full room, scrolled");
+    await page.setViewportSize(LAPTOP);
     await check("a full room");
     send("queue_update", lobby);
     await page.getByText("Force Start 1 / 2").waitFor();
@@ -570,12 +582,12 @@ try {
     await page.getByText("Turn 0.").waitFor();
     const liveStage = await stage.boundingBox();
     await page.getByRole("button", { name: "Bot Thoughts" }).click();
-    send("bot_thoughts", 0, { turn: 1, win: 0.5, general: [], moves: [] });
-    await page.getByRole("img", { name: "50% to win" }).waitFor();
+    send("bot_thoughts", 0, { turn: 1, win: 1, general: [], moves: [] });
+    await wins("100%", "");
     assert.deepEqual(await stage.boundingBox(), liveStage);
     await check("game");
     await page.getByRole("button", { name: "Surrender" }).waitFor();
-    await size(".leaderboard", 350, 107);
+    await size(".leaderboard", 400, 107);
     await page.getByText("You: You", { exact: true }).waitFor();
     await holdsStill("a new turn", async () => {
       send("game_update", { ...update(9), map_diff: [2 + 2 * TILES] });
@@ -614,7 +626,7 @@ try {
     await results.getByRole("link", { name: "Watch Replay" }).waitFor();
     await page.mouse.move(0, 0);
     await check("game over");
-    assert(!(await page.locator(".reports").first().isVisible()));
+    assert(!(await page.locator(".thoughts").isVisible()));
     assert(!(await page.locator(".dock .strip").isVisible()));
     await results.getByRole("link", { name: "Exit" }).waitFor();
     const popup = await results.boundingBox();

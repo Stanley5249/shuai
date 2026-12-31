@@ -101,7 +101,18 @@ h1 {
   stroke: var(--accent);
 }
 
-.menu p {
+/* The dark screens without a map. Their column starts somewhat above the middle, as on the site. */
+.ground {
+  position: relative;
+  display: grid;
+  grid-template-rows: var(--space-above) auto 1fr;
+  justify-items: center;
+  height: 100%;
+  overflow: auto;
+}
+
+.front > p {
+  width: var(--size-roster);
   height: var(--size-subtitle);
   margin-top: var(--space-1);
   font-weight: bold;
@@ -348,36 +359,39 @@ dialog .button:disabled {
   min-width: var(--size-dock-options);
 }
 
-/* As wide as the scores above it, whose colors name the players. */
+/* As wide as the scores above it. */
 .thoughts {
   flex-wrap: wrap;
   width: var(--size-reports);
-}
-
-.thoughts > * {
-  gap: var(--space-1);
-  padding: 0 var(--space-cell);
-  font-variant-numeric: tabular-nums;
-}
-
-.thoughts > .silent {
-  color: var(--muted-ink);
 }
 
 .covered {
   visibility: hidden;
 }
 
-.invite {
-  width: 100%;
+/* A field with one action at its end. */
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--size-field);
+  color: var(--accent);
+  background: var(--paper);
 }
 
-.invite > input {
+.field > input {
   text-align: center;
 }
 
-.invite > * {
-  min-height: var(--size-field);
+.field > button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  transition: var(--motion);
+}
+
+.field > button:hover {
+  background: var(--hover);
 }
 
 /* A white block over the map. */
@@ -453,6 +467,12 @@ input[type="checkbox"] {
   width: var(--size-number);
 }
 
+/* Fits "100%" without the padding of a cell. */
+.leaderboard .win {
+  width: var(--size-win);
+  padding: 0;
+}
+
 .leaderboard th {
   height: var(--size-heading);
 }
@@ -489,69 +509,35 @@ input[type="checkbox"] {
   color: var(--ink);
 }
 
-/* The players of a room. The box has the color of the player and is checked when ready. */
+/*
+ * The players of a room. They are text, because nobody can press them. A check on the color of a
+ * player and a white name mean ready.
+ */
 .roster {
-  min-height: var(--size-field);
   padding: 0;
-  margin: 0;
   list-style: none;
-}
-
-.seat {
-  box-sizing: border-box;
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-  justify-content: center;
-  width: var(--size-seat);
-  height: var(--size-field);
-  padding: 0 var(--space-2);
-  font-weight: normal;
-  color: var(--ink);
-  background: var(--paper);
-}
-
-.seat .name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The only seat that the user can press. */
-.seat.you {
-  font-weight: bold;
-  box-shadow: var(--shadow-button);
-  transition: var(--motion);
-}
-
-.seat.you:hover:enabled {
-  background: var(--hover);
-}
-
-.seat.you:active:enabled {
-  translate: var(--press);
-  box-shadow: none;
-}
-
-.check {
-  box-sizing: border-box;
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: var(--size-check-seat);
-  height: var(--size-check-seat);
-  color: var(--paper);
-  border: var(--line-check) solid var(--player);
-}
-
-.check.ready {
-  background: var(--player);
-}
-
-.room p {
-  min-height: var(--size-hint);
-  font-weight: bold;
+  font-size: var(--text-button);
   color: var(--muted);
+}
+
+.roster .ready {
+  color: var(--paper);
+}
+
+.roster .you {
+  font-family: var(--font-bold);
+}
+
+.roster .swatch {
+  width: var(--size-ready);
+  height: var(--size-ready);
+  color: var(--paper);
+}
+
+.roster .icon {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 /* Dialogs */
@@ -733,10 +719,5 @@ kbd {
 
   .block {
     padding: var(--space-2);
-  }
-
-  .seat {
-    gap: var(--space-1);
-    padding: 0 var(--space-1);
   }
 }

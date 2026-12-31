@@ -89,7 +89,7 @@ async function enter(page: Page, name: string) {
   await page.goto(SITE);
   await page.getByLabel("Username").fill(name);
   await button(page, "PLAY").click();
-  await button(page, `${name}, you`).waitFor();
+  await page.getByRole("img", { name: `${name}, you` }).waitFor();
 }
 
 /** Reports in the format that `shuai join` keeps, for a replay without a bot. */
@@ -143,6 +143,7 @@ async function tour(one: Page, two: Page) {
       await page.getByRole("cell").first().waitFor();
       await picture(page, `09-replays${suffix}`);
       await page.goto(SITE + address);
+      // The browser remembers the switch.
       await button(page, "Bot Thoughts").click();
       await page.keyboard.press("Control+ArrowRight");
       await picture(page, `10-thoughts${suffix}`);
@@ -194,9 +195,7 @@ function findBroken(mayLeave: boolean) {
     const [r = 0, g = 0, b = 0] = [red, green, blue].map((part) => (part / 255) ** 2.2);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
   };
-  for (const part of root.querySelectorAll(
-    ".button:enabled, a.button, .strip > *, .seat, td, th",
-  )) {
+  for (const part of root.querySelectorAll(".button:enabled, a.button, .strip > *, td, th")) {
     const { color, backgroundColor } = getComputedStyle(part);
     if (!part.textContent.trim() || part.getAnimations().length || backgroundColor.endsWith(", 0)"))
       continue;

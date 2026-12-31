@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import type { Marks } from "../game/draw.ts";
+  import type { Marks, Thoughts } from "../game/draw.ts";
   import { seenBy } from "../game/frame.ts";
   import type { Frame } from "../game/frame.ts";
   import { colorOf } from "../game/theme.ts";
   import { formatTurn } from "../game/turn.ts";
   import Leaderboard from "./Leaderboard.svelte";
+  import { settings } from "../settings.svelte.ts";
+  import Icon from "./Icon.svelte";
   import GameMap from "./Map.svelte";
 
   type Props = {
@@ -13,7 +15,10 @@
     player?: number | undefined;
     usernames: string[];
     colors: number[];
-    marks?: Marks;
+    marks?: Omit<Marks, "thoughts">;
+    /** The last report of each bot. Without it, there is nothing to switch on. */
+    thoughts?: Iterable<[player: number, thoughts: Thoughts]> | undefined;
+    onthoughts?: (areShown: boolean) => void;
     /** Whether the user can look through the eyes of one player. */
     canLook: boolean;
     pov?: number | undefined;
@@ -23,7 +28,6 @@
     exit: Snippet;
     /** The controls under the map. */
     dock?: Snippet | undefined;
-    reports?: Snippet;
     /** Whether a message covers the board. The controls hide, but keep their places. */
     isCovered?: boolean;
   };
@@ -33,17 +37,28 @@
     usernames,
     colors,
     marks = {},
+    thoughts,
+    onthoughts = (areShown) => (settings.showsThoughts = areShown),
     canLook,
     pov = $bindable(),
     map = $bindable(),
     onpick,
     exit,
     dock,
-    reports,
     isCovered = false,
   }: Props = $props();
 
   const seen = $derived(seenBy(frame, pov));
+  const shown = $derived(thoughts && settings.showsThoughts ? [...thoughts] : undefined);
+  const wins = $derived(shown && new Map(shown.map(([player, { win }]) => [player, win])));
+  /** The board shows what the selected player thinks. A result leaves it clear. */
+  const drawn = $derived(
+    isCovered
+      ? []
+      : (shown ?? [])
+          .filter(([player]) => pov === undefined || pov === player)
+          .map(([, each]) => each),
+  );
   const palette = $derived(colors.map(colorOf));
 
   /** After a click, the space bar belongs to the game. Tab still focuses controls. */
@@ -62,7 +77,13 @@
 <svelte:window onclick={releaseFocus} />
 
 <main>
-  <GameMap bind:this={map} board={seen} colors={palette} {marks} {onpick} />
+  <GameMap
+    bind:this={map}
+    board={seen}
+    colors={palette}
+    marks={{ ...marks, thoughts: drawn }}
+    {onpick}
+  />
   <div class="strip turn">
     <span class="cell">Turn {formatTurn(frame.turn)}</span>
     {@render exit()}
@@ -75,10 +96,22 @@
         {usernames}
         {colors}
         {pov}
+        {wins}
         onlook={canLook && frame.visible ? (player) => (pov = player) : undefined}
       />
     </div>
-    <div class={["reports", { covered: isCovered }]}>{@render reports?.()}</div>
+    {#if thoughts}
+      <div class={["strip", "thoughts", { covered: isCovered }]}>
+        <button
+          type="button"
+          aria-pressed={settings.showsThoughts}
+          title="Show what each bot expects and plans"
+          onclick={() => onthoughts(!settings.showsThoughts)}
+        >
+          <Icon name="eye" />Bot Thoughts
+        </button>
+      </div>
+    {/if}
   </div>
   {#if dock}<div class={["dock", { covered: isCovered }]}>{@render dock()}</div>{/if}
 </main>
@@ -106,10 +139,8 @@
     overflow: auto;
   }
 
-  .reports {
-    display: grid;
-    gap: var(--space-1);
-    padding-top: var(--space-1);
+  .thoughts {
+    margin-top: var(--space-1);
   }
 
   .dock {
@@ -153,11 +184,11 @@
       max-height: var(--size-scores);
     }
 
-    .reports {
+    .thoughts {
       grid-row: 3;
       grid-column: 1 / -1;
-      justify-items: center;
-      padding-bottom: var(--space-1);
+      justify-self: center;
+      margin: 0 0 var(--space-1);
     }
   }
 </style>

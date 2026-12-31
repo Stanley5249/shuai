@@ -60,14 +60,11 @@
   --space-cell: 5px;
   --space-menu: clamp(24px, 11vh, 84px);
   --space-above: max(64px, 30vh - 124px);
-  /* The room clears the button that leaves it. */
-  --space-room: 60px;
   /* From the bottom of the window to a menu over the dock. */
   --space-dock: 66px;
 
   --line: 2px;
   --line-thin: 1px;
-  --line-check: 3px;
   --line-inset: -2px;
   --round: 50%;
   --shadow: 2px 2px var(--accent);
@@ -93,24 +90,21 @@
   --size-dock-wide: 124px;
   --size-dock-options: 84px;
   --size-check: 13px;
-  --size-table: 350px;
+  /* The site has 350px. The rest is for the Win column, so that a switch moves nothing. */
+  --size-table: 400px;
   --size-reports: var(--size-table);
   --size-turn: 112px;
   --size-row: 33px;
   --size-heading: 33px;
   --size-pov: 50px;
   --size-number: 62px;
+  --size-win: 48px;
   --size-left: 164px;
   --size-jump: 64px;
   --size-cap: 26px;
   --size-column: min(354px, 94vw);
-  --size-room: min(440px, 94vw);
-  --size-copy: 112px;
-  /* A full room scrolls inside the list. */
-  --size-lobby: min(890px, 94vw);
-  --size-seat: min(215px, 47vw - 6px);
-  --size-check-seat: 22px;
-  --size-hint: 40px;
+  --size-roster: min(560px, 94vw);
+  --size-ready: 18px;
   --size-logo: 198px;
   --size-options: 94vw;
   --size-search: 240px;
@@ -137,7 +131,7 @@
 
 @media (width < 680px) {
   :root {
-    --size-table: min(250px, 100vw - 80px);
+    --size-table: min(290px, 100vw - 84px);
     --size-reports: min(308px, 94vw);
     --size-turn: 76px;
     --size-dock-wide: 110px;
@@ -145,6 +139,7 @@
     --size-heading: 20px;
     --size-pov: 33px;
     --size-number: 44px;
+    --size-win: 38px;
     --text-score: 12px;
     --space-cell: 2px;
     --space-dock: 64px;

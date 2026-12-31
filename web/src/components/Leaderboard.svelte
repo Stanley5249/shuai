@@ -9,9 +9,11 @@
     colors: number[];
     /** The player whose view is on the board. Without `onlook`, nobody can choose. */
     pov?: number | undefined;
+    /** The chance to win that each bot gives itself. Without it, the table has no such column. */
+    wins?: ReadonlyMap<number, number> | undefined;
     onlook?: ((player: number | undefined) => void) | undefined;
   };
-  let { player, scores, usernames, colors, pov, onlook }: Props = $props();
+  let { player, scores, usernames, colors, pov, wins, onlook }: Props = $props();
   const id = $props.id();
 </script>
 
@@ -33,6 +35,7 @@
         </th>
       {/if}
       <th class="name">Player</th>
+      {#if wins}<th class="win" title="The chance to win that each bot expects">Win</th>{/if}
       <th class="number">Army</th>
       <th class="number">Land</th>
     </tr>
@@ -58,6 +61,10 @@
             {player === i ? "You: " : ""}{usernames[i]}
           {/if}
         </td>
+        {#if wins}
+          {const win = $derived(wins.get(i))}
+          <td class="win">{win === undefined ? "" : `${Math.round(100 * win)}%`}</td>
+        {/if}
         <td class="number">{total}</td>
         <td class="number">{tiles}</td>
       </tr>

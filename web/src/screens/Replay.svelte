@@ -4,12 +4,10 @@
   import type GameMap from "../components/Map.svelte";
   import Icon from "../components/Icon.svelte";
   import Tabs from "../components/Tabs.svelte";
-  import Thoughts from "../components/Thoughts.svelte";
   import { Playback } from "../game/playback.svelte.ts";
   import type { Replay } from "../game/playback.svelte.ts";
   import { formatTurn, parseTurn } from "../game/turn.ts";
   import { MAP_KEYS, press, REPLAY_KEYS } from "../keys.ts";
-  import { settings } from "../settings.svelte.ts";
 
   let { replay }: { replay: Replay } = $props();
 
@@ -32,16 +30,6 @@
     if (playback.index === playback.last) return { label: "Restart", icon: "restart" } as const;
     return { label: "Play", icon: "play" } as const;
   });
-  let showsThoughts = $state(false);
-
-  const thoughts = $derived(
-    showsThoughts && !hidden
-      ? playback.thoughts.filter(
-          ([player]) => playback.pov === undefined || playback.pov === player,
-        )
-      : [],
-  );
-
   $effect(() => {
     if (!playback.isPlaying) return;
     const timer = setInterval(() => playback.tick(), UPDATE / playback.speed);
@@ -88,24 +76,13 @@
   frame={playback.frame}
   usernames={replay.usernames}
   colors={replay.colors}
-  marks={{ thoughts: thoughts.map(([, each]) => each), hidden: settings.hiddenLayers }}
+  thoughts={hidden || !replay.thoughts.length ? undefined : playback.thoughts}
   canLook
   bind:pov={playback.pov}
   bind:map
 >
   {#snippet exit()}
     <a href="/replays" aria-label="Exit" title="Exit to the replays [Esc]"><Icon name="exit" /></a>
-  {/snippet}
-  {#snippet reports()}
-    {#if !hidden && replay.thoughts.length}
-      <Thoughts
-        isShown={showsThoughts}
-        ontoggle={() => (showsThoughts = !showsThoughts)}
-        {thoughts}
-        usernames={replay.usernames}
-        colors={replay.colors}
-      />
-    {/if}
   {/snippet}
   {#snippet dock()}
     {#if controls === "options"}

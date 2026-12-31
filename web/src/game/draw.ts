@@ -19,8 +19,6 @@ export type Marks = {
   cursor?: Cursor | undefined;
   queue?: Attack[];
   thoughts?: Thoughts[];
-  /** The layers of the thoughts to leave out. */
-  hidden?: readonly string[];
 };
 
 /** Where the map's top left corner is on the canvas, and how wide a tile is. */
@@ -174,19 +172,11 @@ function drawMoves(context: CanvasRenderingContext2D, board: Frame, thoughts: Th
   }
 }
 
-/**
- * Every way to show the thoughts of a bot on the board. The page makes a switch for each one, so a
- * new view only needs a new entry.
- */
-export const LAYERS = [
-  {
-    name: "General",
-    does: "Show where each bot expects the general of its opponent",
-    isUnderArmies: true,
-    draw: drawGuesses,
-  },
-  { name: "Moves", does: "Show the best moves", isUnderArmies: false, draw: drawMoves },
-] as const;
+/** Every way to show the thoughts of a bot on the board. A new view only needs a new entry. */
+const LAYERS = [
+  { isUnderArmies: true, draw: drawGuesses },
+  { isUnderArmies: false, draw: drawMoves },
+];
 
 function drawOrders(
   context: CanvasRenderingContext2D,
@@ -214,7 +204,7 @@ export function drawBoard(
   context: CanvasRenderingContext2D,
   board: Frame,
   colors: string[],
-  { cursor, queue = [], thoughts = [], hidden = [] }: Marks,
+  { cursor, queue = [], thoughts = [] }: Marks,
   camera: Camera,
 ) {
   const sets: Sets = {
@@ -238,7 +228,7 @@ export function drawBoard(
   };
   const drawLayers = (isUnderArmies: boolean) => {
     for (const layer of LAYERS) {
-      if (layer.isUnderArmies !== isUnderArmies || hidden.includes(layer.name)) continue;
+      if (layer.isUnderArmies !== isUnderArmies) continue;
       for (const each of thoughts) layer.draw(context, board, each, at);
     }
   };
