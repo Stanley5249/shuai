@@ -1,5 +1,6 @@
 //! Where networks run.
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use shuai_net::{Evaluator, Network};
 use shuai_openvino::OpenVinoEvaluator;
 
 /// The hardware for the forward pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Device {
     /// An Intel GPU and the processor. They share the games of a rollout.
     Openvino,
@@ -55,28 +56,6 @@ impl Device {
     }
 }
 
-/// What a bot may use of this computer.
-#[derive(Debug, Clone, Copy, clap::Args)]
-pub struct ComputeArgs {
-    /// Where the networks run.
-    #[arg(long, value_enum, global = true)]
-    pub device: Option<Device>,
-    /// How many threads of the processor the networks and short games share. All by default.
-    #[arg(long, global = true)]
-    pub cpu_threads: Option<std::num::NonZeroUsize>,
-}
-
-impl ComputeArgs {
-    /// Fills in what the command line left out.
-    pub fn or(self, device: Device) -> Compute {
-        let threads = (self.cpu_threads).or_else(|| std::thread::available_parallelism().ok());
-        Compute {
-            device: self.device.unwrap_or(device),
-            threads: threads.map_or(1, std::num::NonZero::get),
-        }
-    }
-}
-
 /// The threads that more helpers no longer speed up, for either half of the work of a rollout.
 const MOST_THREADS: usize = 8;
 
@@ -88,6 +67,15 @@ pub struct Compute {
 }
 
 impl Compute {
+    /// Uses every thread of the processor if none are given.
+    pub fn new(device: Device, threads: Option<NonZeroUsize>) -> Self {
+        let threads = threads.or_else(|| std::thread::available_parallelism().ok());
+        Self {
+            device,
+            threads: threads.map_or(1, NonZeroUsize::get),
+        }
+    }
+
     /// Returns the threads that simulate the short games of a rollout.
     pub fn simulators(self) -> usize {
         let free = if self.device.is_processor() {

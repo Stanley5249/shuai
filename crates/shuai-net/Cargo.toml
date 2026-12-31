@@ -15,5 +15,8 @@ safetensors.workspace = true
 shuai-sim.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+clap.workspace = true
+
 [lints]
 workspace = true

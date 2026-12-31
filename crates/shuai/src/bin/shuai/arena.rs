@@ -12,9 +12,9 @@ use shuai_sim::prelude::{
     Attack, Bot, Game, Replay, Setup, Terrain, View, random_map, spanning_tree_map,
 };
 
-use crate::DEFAULT_PORT;
 use crate::bot::Player;
-use crate::device::{ComputeArgs, Device};
+use crate::device::Compute;
+use crate::host::DEFAULT_PORT;
 use crate::runs::{self, Kind, Metric, Run, Schedule, print_paired_summary};
 use crate::spec::{Policy, Spec};
 
@@ -37,32 +37,23 @@ impl TerrainKind {
     }
 }
 
-#[derive(Debug, clap::Args)]
-pub struct Args {
+/// The games of one bot against others.
+pub struct Arena {
     /// The bot whose wins count.
-    first: Spec,
-    #[arg(required = true)]
-    opponents: Vec<Spec>,
-    /// How many games to play against each opponent. Both bots play each map from both sides.
-    #[arg(long, default_value_t = 200)]
-    games: u64,
+    pub first: Spec,
+    pub opponents: Vec<Spec>,
+    /// How many games to play against each opponent.
+    pub games: u64,
     /// The seed of the first map.
-    #[arg(long, default_value_t = 0)]
-    seed: u64,
-    /// Optional JSON pool of real replay maps (e.g. `dev_maps.json`). Fails if fewer pairs than requested.
-    #[arg(long)]
-    pool: Option<PathBuf>,
-    /// Map generator when `--pool` is omitted (`random` or `spanning-tree`).
-    #[arg(long, value_enum, default_value_t = TerrainKind::Random)]
-    terrain: TerrainKind,
-    #[command(flatten)]
-    compute: ComputeArgs,
+    pub seed: u64,
+    /// The file with maps from real replays, instead of generated ones.
+    pub pool: Option<PathBuf>,
+    pub terrain: TerrainKind,
+    pub compute: Compute,
     /// How many games to play at the same time.
-    #[arg(long)]
-    threads: Option<usize>,
-    /// Also keep the replay of every game in the folder of the run.
-    #[arg(long)]
-    all_replays: bool,
+    pub threads: Option<usize>,
+    /// Whether to keep the replay of every game in the folder of the run.
+    pub all_replays: bool,
 }
 
 /// One finished game.
@@ -103,19 +94,16 @@ impl MapSource {
     }
 }
 
-pub fn run(args: &Args) -> Result<()> {
-    if args.games == 0 {
-        return Err(miette!("--games must be at least 1"));
-    }
-    let (source, pool_sample) = if let Some(pool_path) = &args.pool {
-        if !args.games.is_multiple_of(2) {
+pub fn run(arena: &Arena) -> Result<()> {
+    let (source, pool_sample) = if let Some(pool_path) = &arena.pool {
+        if !arena.games.is_multiple_of(2) {
             return Err(miette!(
-                "--pool requires an even number of --games for paired seats"
+                "a pool needs an even number of games, because both bots play each map"
             ));
         }
-        let pairs = usize::try_from(args.games / 2).into_diagnostic()?;
-        let seed =
-            u32::try_from(args.seed).map_err(|_| miette!("--seed must fit u32 with --pool"))?;
+        let pairs = usize::try_from(arena.games / 2).into_diagnostic()?;
+        let seed = u32::try_from(arena.seed)
+            .map_err(|_| miette!("the seed for a pool must be below 2^32"))?;
         let bytes = fs::read(pool_path).into_diagnostic()?;
         let sample: Sample = pool::sample(&bytes, seed, pairs)
             .map_err(|error| miette!("cannot sample pool {}: {error}", pool_path.display()))?;
@@ -126,16 +114,16 @@ pub fn run(args: &Args) -> Result<()> {
             .collect::<Result<_>>()?;
         (MapSource::Pool(setups), Some(sample))
     } else {
-        (MapSource::Generated(args.terrain), None)
+        (MapSource::Generated(arena.terrain), None)
     };
-    let mut specs = vec![args.first.clone()];
-    specs.extend(args.opponents.iter().cloned());
+    let mut specs = vec![arena.first.clone()];
+    specs.extend(arena.opponents.iter().cloned());
     for spec in &mut specs {
         spec.freeze()?;
     }
     let rolls_out = |spec: &Spec| matches!(spec.policy, Policy::Rollout | Policy::Served);
-    let compute = args.compute.or(Device::DEFAULT);
-    let threads = args.threads.unwrap_or(if specs.iter().any(rolls_out) {
+    let compute = arena.compute;
+    let threads = arena.threads.unwrap_or(if specs.iter().any(rolls_out) {
         // Each decision fills a batch by itself.
         8
     } else if compute.device.is_processor() {
@@ -144,7 +132,7 @@ pub fn run(args: &Args) -> Result<()> {
         64
     });
     let threads = threads
-        .min(usize::try_from(args.games).unwrap_or(usize::MAX))
+        .min(usize::try_from(arena.games).unwrap_or(usize::MAX))
         .max(1);
     let players = Player::load(&specs, compute, threads, false)?;
     let names: Vec<_> = specs.iter().map(Spec::username).collect();
@@ -155,12 +143,12 @@ pub fn run(args: &Args) -> Result<()> {
         runs::inputs(&specs, compute.device)?,
         Schedule {
             device: Some(compute.device.name().to_owned()),
-            seed: Some(args.seed),
-            games: Some(args.games),
+            seed: Some(arena.seed),
+            games: Some(arena.games),
             pool: pool_sample.as_ref().map(|sample| sample.sha256.clone()),
             terrain: pool_sample
                 .is_none()
-                .then(|| args.terrain.name().to_owned()),
+                .then(|| arena.terrain.name().to_owned()),
         },
     )?;
     if let Some(sample) = &pool_sample {
@@ -169,13 +157,13 @@ pub fn run(args: &Args) -> Result<()> {
     for opponent in 1..specs.len() {
         let contenders = [&players[0], &players[opponent]];
         let clock = Instant::now();
-        let mut outcomes = compete(args, &source, contenders, threads)?;
+        let mut outcomes = compete(arena, &source, contenders, threads)?;
         let seconds = clock.elapsed().as_secs_f64();
         outcomes.sort_unstable_by_key(|outcome| outcome.number);
-        report(&run, args, contenders, &mut outcomes)?;
+        report(&run, arena, contenders, &mut outcomes)?;
         println!(
             "{} games in {seconds:.1} s with {threads} at a time",
-            args.games
+            arena.games
         );
     }
     Ok(())
@@ -183,7 +171,7 @@ pub fn run(args: &Args) -> Result<()> {
 
 /// Plays every game against one opponent.
 fn compete(
-    args: &Args,
+    arena: &Arena,
     source: &MapSource,
     contenders: [&Player; 2],
     threads: usize,
@@ -193,7 +181,7 @@ fn compete(
         let play_some = || {
             std::iter::from_fn(|| {
                 let number = next.fetch_add(1, Ordering::Relaxed);
-                (number < args.games).then(|| play(contenders, source, args.seed, number))
+                (number < arena.games).then(|| play(contenders, source, arena.seed, number))
             })
             .collect::<Result<Vec<_>>>()
         };
@@ -210,7 +198,7 @@ fn compete(
 /// Prints and records how the games went. The page lists some that the first bot did not win.
 fn report(
     run: &Run,
-    args: &Args,
+    arena: &Arena,
     contenders: [&Player; 2],
     outcomes: &mut [Outcome],
 ) -> Result<()> {
@@ -218,7 +206,7 @@ fn report(
     let page = runs::replays()?;
     let all = run.folder.join("replays");
     fs::create_dir_all(&page).into_diagnostic()?;
-    if args.all_replays {
+    if arena.all_replays {
         fs::create_dir_all(&all).into_diagnostic()?;
     }
     let mut games = Vec::new();
@@ -232,12 +220,12 @@ fn report(
         };
         counts[game.winner.unwrap_or(2)] += 1;
         let is_listed = outcome != runs::Outcome::Win && listed < LISTED;
-        let is_kept = is_listed || args.all_replays;
+        let is_kept = is_listed || arena.all_replays;
         if is_kept {
             game.replay.id = format!("arena-{:08x}", fastrand::u32(..));
             let name = format!("{}.gior", game.replay.id);
             let file = game.replay.encode();
-            if args.all_replays {
+            if arena.all_replays {
                 fs::write(all.join(&name), &file).into_diagnostic()?;
             }
             if is_listed {
@@ -252,7 +240,7 @@ fn report(
         }
         games.push(runs::Game {
             opponent: second.clone(),
-            seed: Some(args.seed + game.number / 2),
+            seed: Some(arena.seed + game.number / 2),
             seat: Some(usize::from(!game.number.is_multiple_of(2))),
             outcome,
             turns: Some(game.turns),

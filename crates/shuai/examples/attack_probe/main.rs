@@ -6,14 +6,11 @@
 //!
 //! The server requires a username to play, so this uses the registered accounts of
 //! `shuai account`. Most scenarios need two, and `three` needs three.
-//!
-//! ```sh
-//! cargo run --example attack_probe -- <out-dir> [scenario...]
-//! ```
 
 use std::path::PathBuf;
 use std::time::Duration;
 
+use clap::Parser;
 use miette::{IntoDiagnostic, Result, miette};
 
 mod probe;
@@ -40,19 +37,23 @@ const SCENARIOS: &[&str] = &[
     "speed",
 ];
 
+/// Record how the attack queue of generals.io behaves, in private rooms.
+#[derive(Parser)]
+struct Args {
+    /// The folder for the JSON lines of each scenario.
+    out: PathBuf,
+    /// The scenarios to play. All by default.
+    #[arg(value_parser = SCENARIOS.to_vec())]
+    scenarios: Vec<String>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut arguments = std::env::args().skip(1);
-    let first = arguments.next().ok_or_else(|| miette!("missing out dir"))?;
-    let out = PathBuf::from(first);
+    let Args { out, scenarios } = Args::parse();
     std::fs::create_dir_all(&out).into_diagnostic()?;
-    let selected: Vec<String> = arguments.collect();
-    if let Some(unknown) = selected.iter().find(|s| !SCENARIOS.contains(&s.as_str())) {
-        return Err(miette!("unknown scenario {unknown:?}"));
-    }
     let mut failed = 0;
     for name in SCENARIOS {
-        if !selected.is_empty() && !selected.iter().any(|s| s == name) {
+        if !scenarios.is_empty() && !scenarios.iter().any(|s| s == name) {
             continue;
         }
         println!("running {name}");

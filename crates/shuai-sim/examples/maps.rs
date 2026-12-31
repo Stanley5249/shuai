@@ -1,13 +1,25 @@
-//! Extracts public 1v1 starts for formal games.
+//! Extracts a pool of public 1v1 starts for formal games.
 
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use clap::Parser;
 use serde::Deserialize;
 use shuai_sim::pool::{Map, Sample, canonical_board_key};
 use shuai_sim::prelude::{Replay, ReplayError};
+
+/// Print the public 1v1 maps that no training or earlier duel used, as a JSON pool.
+#[derive(Parser)]
+struct Args {
+    /// The folder of the downloaded replays and their `index.json`.
+    cache: PathBuf,
+    /// The folder of the training replays and their `index.json`.
+    training: PathBuf,
+    /// The folders of earlier runs, whose maps are left out.
+    prior: Vec<PathBuf>,
+}
 
 #[derive(Deserialize)]
 struct Entry {
@@ -15,7 +27,7 @@ struct Entry {
     started: u64,
 }
 
-fn pool(cache: &Path, training: &Path, prior: &[String]) -> Result<Vec<Map>, Box<dyn Error>> {
+fn pool(cache: &Path, training: &Path, prior: &[PathBuf]) -> Result<Vec<Map>, Box<dyn Error>> {
     let history: Vec<Entry> = serde_json::from_slice(&fs::read(training.join("index.json"))?)?;
     let cutoff = history
         .iter()
@@ -51,8 +63,7 @@ fn pool(cache: &Path, training: &Path, prior: &[String]) -> Result<Vec<Map>, Box
     }
     eprintln!("Excluded {} training IDs ({id_only} by ID only)", ids.len());
     for folder in prior {
-        let sample: Sample =
-            serde_json::from_slice(&fs::read(Path::new(folder).join("sample.json"))?)?;
+        let sample: Sample = serde_json::from_slice(&fs::read(folder.join("sample.json"))?)?;
         for map in sample.maps {
             ids.insert(map.id);
             let setup: shuai_sim::prelude::Setup = map.text.parse()?;
@@ -88,14 +99,9 @@ fn pool(cache: &Path, training: &Path, prior: &[String]) -> Result<Vec<Map>, Box
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [cmd, cache, training, prior @ ..] if cmd == "pool" => {
-            let maps = pool(Path::new(cache), Path::new(training), prior)?;
-            eprintln!("{} unique maps", maps.len());
-            serde_json::to_writer(std::io::stdout().lock(), &maps)?;
-        }
-        _ => return Err("use pool <cache> <training folder> [prior runs...]".into()),
-    }
+    let args = Args::parse();
+    let maps = pool(&args.cache, &args.training, &args.prior)?;
+    eprintln!("{} unique maps", maps.len());
+    serde_json::to_writer(std::io::stdout().lock(), &maps)?;
     Ok(())
 }

@@ -2,7 +2,6 @@
 
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
-use std::str::FromStr;
 
 use miette::{IntoDiagnostic, Result, miette};
 use serde_json::Value;
@@ -14,166 +13,102 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::bot::Player;
-use crate::device::{Compute, ComputeArgs, Device};
+use crate::device::{Compute, Device};
+use crate::host::{self, DEFAULT_PORT, Here};
 use crate::runs::{self, Game, Kind, Outcome, Run, Schedule};
 use crate::spec::Spec;
-use crate::{DEFAULT_PORT, ServeArgs, seats};
+use crate::{seats, settings};
 
 pub const GENERALS: &str = "https://ws.generals.io";
 
 /// The room of this computer, unless the settings name another. The page also offers it.
 const DEFAULT_ROOM: &str = "shuai";
 
-/// Who plays, and which games.
-#[derive(Debug, clap::Args)]
+/// Bots, and the games that they join.
 pub struct Play {
-    #[command(subcommand)]
-    mode: Option<Mode>,
-    /// Stop after this many games.
-    #[arg(long, global = true)]
-    games: Option<NonZeroU32>,
-    #[command(flatten)]
-    compute: ComputeArgs,
+    pub place: Place,
+    /// Stops each bot after this many games.
+    pub games: Option<NonZeroU32>,
+    pub compute: Compute,
 }
 
-/// The modes, with their names at generals.io.
-#[derive(Debug, clap::Subcommand)]
-enum Mode {
-    /// Join a custom game, on this computer unless `--server` names another.
-    Custom {
-        /// One bot, or two that play each other. Without any, the default bot plays.
-        #[arg(num_args = 0..=2)]
-        bots: Vec<Spec>,
-        /// `generals.io`, or the URL of a server that speaks its protocol.
-        #[arg(long, conflicts_with_all = ["port", "seed"])]
-        server: Option<Server>,
-        /// The name in the link of the room. At generals.io it is random by default.
-        #[arg(long)]
-        room: Option<String>,
-        /// The account at generals.io, instead of the default one or the user ID in
-        /// `GENERALS_IO_USER_ID`.
-        #[arg(long, requires = "server")]
-        account: Option<String>,
-        #[command(flatten)]
-        here: ServeArgs,
-    },
-    /// Queue for the public 1v1 of generals.io. Get permission for the bot first.
-    #[command(name = "1v1")]
+/// Where the bots play. An account plays one game at a time, so generals.io gets one bot.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The public 1v1 of generals.io.
     OneVsOne {
-        /// Without one, the default bot plays.
         bot: Option<Spec>,
-        /// The account, instead of the default one or the user ID in `GENERALS_IO_USER_ID`.
-        #[arg(long)]
         account: Option<String>,
     },
-}
-
-impl Default for Mode {
-    fn default() -> Self {
-        Self::Custom {
-            bots: Vec::new(),
-            server: None,
-            room: None,
-            account: None,
-            here: ServeArgs {
-                port: DEFAULT_PORT,
-                seed: None,
-            },
-        }
-    }
-}
-
-/// A server that this command does not run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Server {
-    GeneralsIo,
-    Url(Url),
-}
-
-impl FromStr for Server {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, String> {
-        if text == "generals.io" {
-            return Ok(Self::GeneralsIo);
-        }
-        let url = Url::parse(text)
-            .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .ok_or("use generals.io or a URL")?;
-        Ok(match url.host_str() {
-            Some("generals.io" | "ws.generals.io") => Self::GeneralsIo,
-            _ => Self::Url(url),
-        })
-    }
+    /// A custom game at generals.io.
+    Official {
+        bot: Option<Spec>,
+        room: Option<String>,
+        account: Option<String>,
+    },
+    /// A custom game on a server that already runs.
+    Server {
+        url: Url,
+        bots: Vec<Spec>,
+        room: Option<String>,
+    },
+    /// A custom game on this computer, which starts the server if it does not run.
+    Here {
+        here: Here,
+        bots: Vec<Spec>,
+        room: Option<String>,
+    },
 }
 
 /// Plays until shutdown, or until every bot has played its games.
 pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
+    let compute = play.compute;
     let official = || Url::parse(GENERALS).expect("the address is valid");
     // Only the public server knows accounts, and its games go into the research records.
     let mut account = None;
     let mut opens_page = false;
-    let (mut specs, endpoint, queue, page) = match play.mode.unwrap_or_default() {
-        Mode::OneVsOne { bot, account: name } => {
+    let (mut specs, endpoint, queue, page) = match play.place {
+        Place::OneVsOne { bot, account: name } => {
             account = Some(user_id(name).await?);
-            (Vec::from_iter(bot), official(), QueueMode::OneVsOne, None)
+            let bots = default_bot(Vec::from_iter(bot)).await?;
+            (bots, official(), QueueMode::OneVsOne, None)
         }
-        Mode::Custom {
-            bots,
-            server: Some(Server::GeneralsIo),
+        Place::Official {
+            bot,
             room,
             account: name,
-            ..
         } => {
-            if bots.len() > 1 {
-                return Err(miette!(
-                    "an account plays one game at a time, so name one bot"
-                ));
-            }
             account = Some(user_id(name).await?);
+            let bots = default_bot(Vec::from_iter(bot)).await?;
             let room = room.unwrap_or_else(random_room_id);
             let site = Url::parse("https://generals.io").expect("the address is valid");
             let page = room_page(site, &room);
             (bots, official(), QueueMode::Custom(room), Some(page))
         }
-        Mode::Custom {
-            account: Some(_), ..
-        } => return Err(miette!("only generals.io has accounts")),
-        Mode::Custom {
-            bots,
-            server,
-            room,
-            here,
-            ..
-        } => {
-            let default_room = match server {
-                Some(_) => None,
-                None => setting(Setting::Room).await?,
-            };
-            let room = (room.or(default_room)).unwrap_or_else(|| DEFAULT_ROOM.to_owned());
+        Place::Server { url, bots, room } => {
             let bots = default_bot(bots).await?;
-            let url = if let Some(Server::Url(url)) = server {
-                url
-            } else {
-                let (url, new) = host(&here, bots[0].clone(), play.compute).await?;
-                opens_page = new.is_some();
-                let is_against_you = bots.len() == 1 && play.games.is_none();
-                match new {
-                    Some(server) if is_against_you => {
-                        return seat_you(server, &room_page(url, &room), shutdown).await;
-                    }
-                    Some(server) => drop(tokio::spawn(server.run())),
-                    None => {}
+            let room = room.unwrap_or_else(|| DEFAULT_ROOM.to_owned());
+            let page = bots_page(url.clone(), &room, &bots);
+            (bots, url, QueueMode::Custom(room), Some(page))
+        }
+        Place::Here { here, bots, room } => {
+            let room = room.or(settings::get(Setting::Room).await?);
+            let room = room.unwrap_or_else(|| DEFAULT_ROOM.to_owned());
+            let bots = default_bot(bots).await?;
+            let (url, new) = host(&here, bots[0].clone(), compute).await?;
+            opens_page = new.is_some();
+            let is_against_you = bots.len() == 1 && play.games.is_none();
+            match new {
+                Some(server) if is_against_you => {
+                    return seat_you(server, &room_page(url, &room), shutdown).await;
                 }
-                url
-            };
-            let mut page = room_page(url.clone(), &room);
-            page.set_query((bots.len() > 1).then_some("watch"));
+                Some(server) => drop(tokio::spawn(server.run())),
+                None => {}
+            }
+            let page = bots_page(url.clone(), &room, &bots);
             (bots, url, QueueMode::Custom(room), Some(page))
         }
     };
-    specs = default_bot(specs).await?;
     let is_official = account.is_some();
     let names: Vec<_> = specs.iter().map(ToString::to_string).collect();
     if is_official {
@@ -181,7 +116,6 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
             spec.freeze()?;
         }
     }
-    let compute = compute(play.compute).await?;
     println!("Loading the bots");
     let players = load(specs, compute).await?;
     let run = is_official
@@ -221,7 +155,7 @@ async fn load(specs: Vec<Spec>, compute: Compute) -> Result<Vec<Player>> {
 fn show(page: &Url, opens_page: bool) {
     println!("Open {page}");
     if opens_page {
-        crate::open_page(page.as_str());
+        host::open_page(page.as_str());
     }
 }
 
@@ -232,7 +166,7 @@ async fn seat_you(
     shutdown: &CancellationToken,
 ) -> Result<()> {
     show(page, true);
-    crate::serve(server, shutdown).await
+    host::serve(server, shutdown).await
 }
 
 /// Returns the address of a room, whose name may hold any character.
@@ -242,6 +176,13 @@ fn room_page(mut site: Url, room: &str) -> Url {
         .clear()
         .extend(["games", room]);
     site
+}
+
+/// Returns the address where a person joins one bot, or watches two.
+fn bots_page(site: Url, room: &str, bots: &[Spec]) -> Url {
+    let mut page = room_page(site, room);
+    page.set_query((bots.len() > 1).then_some("watch"));
+    page
 }
 
 /// Creates the research record of the games at generals.io.
@@ -257,42 +198,28 @@ fn record(players: &[Player], names: Vec<String>, device: Device) -> Result<Run>
     Run::create(Kind::Play, &name, names, inputs, schedule)
 }
 
-pub async fn setting(setting: Setting) -> Result<Option<String>> {
-    Store::open().await?.setting(setting).await
-}
-
 /// Returns the bots, or the default one if there are none.
 async fn default_bot(bots: Vec<Spec>) -> Result<Vec<Spec>> {
     if !bots.is_empty() {
         return Ok(bots);
     }
-    let bot = (setting(Setting::Bot).await?)
+    let bot = (settings::get(Setting::Bot).await?)
         .ok_or_else(|| miette!("name a bot, or choose a default with `shuai config bot <bot>`"))?;
     Ok(vec![bot.parse().map_err(|error| miette!("{error}"))?])
 }
 
-/// Fills in the default device.
-pub async fn compute(args: ComputeArgs) -> Result<Compute> {
-    let device = match args.device {
-        Some(device) => device,
-        None => (setting(Setting::Device).await?)
-            .map_or(Ok(Device::DEFAULT), |name| Device::parse(&name))?,
-    };
-    Ok(args.or(device))
-}
-
 /// Returns the address of the server on this computer, and the server if it did not run yet.
 async fn host(
-    args: &ServeArgs,
+    here: &Here,
     bot: Spec,
-    compute: ComputeArgs,
+    compute: Compute,
 ) -> Result<(Url, Option<shuai_server::Server>)> {
     let bots = seats::offer(Some(bot), compute).await?;
-    let (url, server) = match crate::bind(args, bots).await {
+    let (url, server) = match host::bind(here, bots).await {
         Ok(server) => (server.url().into_diagnostic()?, Some(server)),
         Err(error) if error.kind() == ErrorKind::AddrInUse => {
-            let url = format!("http://127.0.0.1:{}", args.port);
-            if args.seed.is_some() {
+            let url = format!("http://127.0.0.1:{}", here.port);
+            if here.seed.is_some() {
                 return Err(miette!(
                     "the server at {url} already chose its maps, so `--seed` needs another `--port`"
                 ));
@@ -404,119 +331,12 @@ pub async fn enter(player: &Player, session: Result<Session>, run: Option<&Run>)
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
-
     use super::*;
-
-    #[derive(Debug, Parser)]
-    struct Cli {
-        #[command(flatten)]
-        play: Play,
-    }
-
-    fn parse(line: &str) -> Result<Play, clap::Error> {
-        Cli::try_parse_from(["play"].into_iter().chain(line.split_whitespace())).map(|cli| cli.play)
-    }
-
-    /// Writes a request as `mode bots @ server / room (account)`.
-    fn summary(play: &Play) -> String {
-        match &play.mode {
-            None => "default".to_owned(),
-            Some(Mode::OneVsOne { bot, account }) => format!(
-                "1v1 {} ({})",
-                bot.as_ref().map_or(String::new(), ToString::to_string),
-                account.as_deref().unwrap_or("-")
-            ),
-            Some(Mode::Custom {
-                bots,
-                server,
-                room,
-                account,
-                here,
-            }) => {
-                let bots: Vec<_> = bots.iter().map(ToString::to_string).collect();
-                let server = match server {
-                    None => format!("here:{}", here.port),
-                    Some(Server::GeneralsIo) => "generals.io".to_owned(),
-                    Some(Server::Url(url)) => url.to_string(),
-                };
-                let or_none = |text: &Option<String>| text.as_deref().unwrap_or("-").to_owned();
-                format!(
-                    "custom {} @ {server} / {} ({})",
-                    bots.join("+"),
-                    or_none(room),
-                    or_none(account)
-                )
-            }
-        }
-    }
-
-    #[test]
-    fn each_command_is_one_request() {
-        for (line, request) in [
-            ("", "default"),
-            ("custom", "custom  @ here:8080 / - (-)"),
-            ("custom a", "custom raw:a @ here:8080 / - (-)"),
-            (
-                "custom a b --room x",
-                "custom raw:a+raw:b @ here:8080 / x (-)",
-            ),
-            (
-                "custom a --port 9 --seed 7",
-                "custom raw:a @ here:9 / - (-)",
-            ),
-            (
-                "custom a --server generals.io",
-                "custom raw:a @ generals.io / - (-)",
-            ),
-            (
-                "custom a --server https://generals.io --room x --account y",
-                "custom raw:a @ generals.io / x (y)",
-            ),
-            (
-                "custom a --server http://127.0.0.1:9 --room x",
-                "custom raw:a @ http://127.0.0.1:9/ / x (-)",
-            ),
-            ("1v1", "1v1  (-)"),
-            ("1v1 a --account y --games 3", "1v1 raw:a (y)"),
-        ] {
-            assert_eq!(summary(&parse(line).unwrap()), request, "{line}");
-        }
-    }
-
-    #[test]
-    fn a_request_that_no_server_can_serve_is_refused() {
-        for line in [
-            "a",
-            "ffa a",
-            "custom a b c",
-            "custom a --account y",
-            "custom a --server local",
-            "custom a --server generals.io --seed 7",
-            "custom a --server http://127.0.0.1:9 --port 8",
-            "1v1 a b",
-            "1v1 a --room x",
-            "1v1 a --server generals.io",
-        ] {
-            parse(line).unwrap_err();
-        }
-    }
 
     #[test]
     fn a_link_leads_to_the_room_of_the_bots() {
         let site = Url::parse("http://127.0.0.1:9/").unwrap();
         let page = room_page(site, "a/b ?c");
         assert_eq!(page.as_str(), "http://127.0.0.1:9/games/a%2Fb%20%3Fc");
-    }
-
-    #[tokio::test]
-    async fn an_account_never_leaves_generals_io() {
-        for line in [
-            "custom a --server http://127.0.0.1:9 --account y",
-            "custom a b --server generals.io",
-        ] {
-            let play = parse(line).unwrap();
-            run(play, &CancellationToken::new()).await.unwrap_err();
-        }
     }
 }

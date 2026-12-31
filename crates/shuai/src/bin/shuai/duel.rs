@@ -9,14 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
-use shuai_server::{Config, Duel, Server, Timing};
+use shuai_server::{Config, Server, Timing};
 use shuai_sim::pool::{self, Sample};
 use shuai_sim::prelude::{Setup, random_map};
 use tokio::process::{Child, Command};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 
-use crate::device::{Compute, ComputeArgs, Device};
+use crate::device::{Compute, Device};
 use crate::runs::{self, Finish, Game, Input, Kind, Outcome, Run, Schedule, print_paired_summary};
 use crate::spec::{Policy, Spec};
 
@@ -24,32 +24,26 @@ const MAX_TURNS: u32 = 2000;
 /// How long the processes may take to start, on top of the longest game.
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 /// Development uses the seeds below, so no formal map was seen before.
-const FIRST_SEED: u32 = 1 << 31;
+pub const FIRST_SEED: u32 = 1 << 31;
 
-#[derive(Debug, clap::Args)]
-pub struct Args {
-    /// A bot, or `program:<path>` for another client. The results are from its perspective.
-    first: Contender,
-    second: Contender,
-    /// The seed of the first map, from 2^31.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(i64::from(FIRST_SEED)..))]
-    seed: u32,
+/// Paired games between two sides that cannot see each other.
+pub struct Duel {
+    /// The results are from the perspective of the first one.
+    pub contenders: [Contender; 2],
+    /// The seed of the first map.
+    pub seed: u32,
     /// How many maps to play. Both sides play each map from both seats.
-    #[arg(long, default_value_t = 1)]
-    pairs: u32,
-    /// The frozen pool of maps from the ladder. Generated maps are for development only.
-    #[arg(long)]
-    pool: Option<PathBuf>,
+    pub pairs: u32,
+    /// The file with the frozen maps from the ladder, instead of generated ones.
+    pub pool: Option<PathBuf>,
     /// How many games to play at the same time.
-    #[arg(long, default_value_t = 1)]
-    jobs: usize,
-    #[command(flatten)]
-    compute: ComputeArgs,
+    pub jobs: usize,
+    pub compute: Compute,
 }
 
 /// Who plays a side.
 #[derive(Debug, Clone)]
-enum Contender {
+pub enum Contender {
     Bot(Spec),
     Program(PathBuf),
 }
@@ -163,28 +157,28 @@ fn report(games: &[(usize, Outcome)], pairs: usize) -> Result<()> {
     Ok(())
 }
 
-pub async fn run(args: Args) -> Result<()> {
-    let last = args.seed.checked_add(args.pairs);
-    if args.pairs == 0 || last.is_none() {
+pub async fn run(duel: Duel) -> Result<()> {
+    let last = duel.seed.checked_add(duel.pairs);
+    if duel.pairs == 0 || last.is_none() {
         return Err(miette!("the seeds of all pairs must stay below 2^32"));
     }
-    let mut contenders = [args.first, args.second];
+    let mut contenders = duel.contenders;
     for player in &mut contenders {
         if let Contender::Bot(spec) = player {
             spec.freeze()?;
         }
     }
-    let pool = (args.pool.as_ref())
+    let pool = (duel.pool.as_ref())
         .map(|path| fs::read(path).into_diagnostic())
         .transpose()?;
     let sample = (pool.as_ref())
-        .map(|pool| pool::sample(pool, args.seed, args.pairs as usize))
+        .map(|pool| pool::sample(pool, duel.seed, duel.pairs as usize))
         .transpose()
         .map_err(|error| miette!("the pool cannot be used: {error}"))?;
     if sample.is_none() {
         eprintln!("Generated maps are for development only.");
     }
-    let compute = args.compute.or(Device::DEFAULT);
+    let compute = duel.compute;
     let files = hash(&contenders, compute.device)?;
     if sample.is_some() && contenders.iter().any(Contender::is_unknown) {
         return Err(miette!(
@@ -198,8 +192,8 @@ pub async fn run(args: Args) -> Result<()> {
         files.clone(),
         Schedule {
             device: Some(compute.device.name().to_owned()),
-            seed: Some(args.seed.into()),
-            games: Some(2 * u64::from(args.pairs)),
+            seed: Some(duel.seed.into()),
+            games: Some(2 * u64::from(duel.pairs)),
             pool: sample.as_ref().map(|sample: &Sample| sample.sha256.clone()),
             terrain: sample.is_none().then(|| "random".to_owned()),
         },
@@ -210,10 +204,10 @@ pub async fn run(args: Args) -> Result<()> {
     }
     let run = Arc::new(run);
 
-    let jobs = Arc::new(Semaphore::new(args.jobs.max(1)));
+    let jobs = Arc::new(Semaphore::new(duel.jobs.max(1)));
     let mut games = JoinSet::new();
-    for number in 0..args.pairs {
-        let seed = args.seed + number;
+    for number in 0..duel.pairs {
+        let seed = duel.seed + number;
         let setup = match &sample {
             Some(sample) => (sample.maps[number as usize].text.parse()).into_diagnostic()?,
             None => random_map(&[1, 2], seed.into()),
@@ -249,7 +243,7 @@ pub async fn run(args: Args) -> Result<()> {
     if inputs_changed {
         return Err(miette!("a program or its model changed during the run"));
     }
-    report(&results, args.pairs as usize)
+    report(&results, duel.pairs as usize)
 }
 
 fn record(
@@ -300,7 +294,7 @@ async fn play(
     let room = secret();
     let players = [secret(), secret()];
     let (result, outcome) = oneshot::channel();
-    let duel = Duel {
+    let duel = shuai_server::Duel {
         room: room.clone(),
         players: players.clone(),
         setup,

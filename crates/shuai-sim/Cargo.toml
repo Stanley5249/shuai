@@ -25,5 +25,8 @@ thiserror.workspace = true
 [target.'cfg(verus_only)'.dependencies]
 vstd.workspace = true
 
+[dev-dependencies]
+clap.workspace = true
+
 [lints]
 workspace = true

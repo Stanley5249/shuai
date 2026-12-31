@@ -1,9 +1,5 @@
 //! Measures how well a network with dynamics imagines games that it never saw.
 //!
-//! ```text
-//! foresee <weights> <weights of the opponent> <games> <seed> <output folder>
-//! ```
-//!
 //! Plays paired games on new maps and writes two tables. `drift.csv` follows the real moves in the
 //! latent space without another observation, and compares each depth with the real position.
 //! `economy.csv` compares the predicted economy with what followed.
@@ -13,9 +9,10 @@
 use std::error::Error;
 use std::fmt::Write;
 use std::fs;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use clap::Parser;
 use shuai_net::{
     Answer, Foresight, Frame, HORIZONS, INPUTS, Moves, Network, Observer, PASS, RESOURCES, Shuai,
     TOKENS, resources,
@@ -26,6 +23,21 @@ const DEPTHS: [usize; 9] = [0, 1, 2, 3, 5, 8, 12, 16, 24];
 const DEEPEST: usize = 24;
 const EVERY: usize = 7;
 const MAX_TURNS: u32 = 1200;
+
+/// Measure how well a network with dynamics imagines games that it never saw.
+#[derive(Parser)]
+struct Args {
+    /// The weights to measure.
+    weights: PathBuf,
+    /// The weights of the opponent.
+    opponent: PathBuf,
+    /// How many games to play.
+    games: u64,
+    /// The seed of the first map.
+    seed: u64,
+    /// The folder for `drift.csv` and `economy.csv`.
+    output: PathBuf,
+}
 
 /// What was true at a tick, and what player 0 saw.
 struct Tick {
@@ -39,14 +51,10 @@ struct Tick {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [weights, other, games, seed, output] = arguments.as_slice() else {
-        return Err("foresee <weights> <opponent> <games> <seed> <output folder>".into());
-    };
-    let network = Arc::new(Network::decode(&fs::read(weights)?)?);
-    let other = Arc::new(Network::decode(&fs::read(other)?)?);
-    let (games, seed): (u64, u64) = (games.parse()?, seed.parse()?);
-    let next = Mutex::new(0..games);
+    let args = Args::parse();
+    let network = Arc::new(Network::decode(&fs::read(args.weights)?)?);
+    let other = Arc::new(Network::decode(&fs::read(args.opponent)?)?);
+    let next = Mutex::new(0..args.games);
     let tables = Mutex::new((
         String::from(
             "game,turn,known,depth,win,seen_win,won,economy,still_economy,army,still_army,\
@@ -59,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         for _ in 0..threads {
             scope.spawn(|| {
                 while let Some(game) = { next.lock().expect("no thread fails").next() } {
-                    let (ticks, result) = play([&network, &other], seed + game);
+                    let (ticks, result) = play([&network, &other], args.seed + game);
                     let (drift, economy) = measure(&network, game, &ticks, result);
                     let mut tables = tables.lock().expect("no thread fails");
                     tables.0.push_str(&drift);
@@ -69,9 +77,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     });
     let (drift, economy) = tables.into_inner()?;
-    fs::create_dir_all(output)?;
-    fs::write(Path::new(output).join("drift.csv"), drift)?;
-    fs::write(Path::new(output).join("economy.csv"), economy)?;
+    fs::create_dir_all(&args.output)?;
+    fs::write(args.output.join("drift.csv"), drift)?;
+    fs::write(args.output.join("economy.csv"), economy)?;
     Ok(())
 }
 

@@ -253,7 +253,7 @@ Use recent public 1v1 ladder starts for formal duels. Keep the cache outside the
 
 ```sh
 bun scripts/fetch-replays.ts "$cache" 10200 "$training"
-cargo run --release --example maps -- pool "$cache" "$training" > "$scratch/pool.json"
+cargo run --release --example maps -- "$cache" "$training" > "$scratch/pool.json"
 sha256sum "$scratch/pool.json"
 ```
 

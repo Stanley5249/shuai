@@ -1,11 +1,21 @@
 //! Checks the double capture in `JowFbdvuM` and scores one decision against a fixed raid.
-//! Run with a checkpoint and, optionally, the original .gior file.
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use clap::Parser;
 use shuai_net::{Network, Shuai};
 use shuai_sim::prelude::*;
+
+/// Score one decision of a network against a fixed raid.
+#[derive(Parser)]
+struct Args {
+    /// The weights to score.
+    weights: PathBuf,
+    /// The original `JowFbdvuM.gior`, to check the simulator against it.
+    replay: Option<PathBuf>,
+}
 
 fn full(start: usize, end: usize) -> Attack {
     Attack {
@@ -174,13 +184,10 @@ fn evaluate(network: &Arc<Network>) {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = std::env::args().skip(1);
-    let weights = args
-        .next()
-        .ok_or("general_swap <weights> [JowFbdvuM.gior]")?;
-    if let Some(path) = args.next() {
+    let args = Args::parse();
+    if let Some(path) = args.replay {
         check_replay(&Replay::decode(&std::fs::read(path)?)?);
     }
-    evaluate(&Arc::new(Network::decode(&std::fs::read(weights)?)?));
+    evaluate(&Arc::new(Network::decode(&std::fs::read(args.weights)?)?));
     Ok(())
 }

@@ -3080,6 +3080,7 @@ dependencies = [
 name = "shuai-net"
 version = "0.2.0"
 dependencies = [
+ "clap",
  "fastrand",
  "safetensors",
  "shuai-sim",
@@ -3116,6 +3117,7 @@ name = "shuai-server"
 version = "0.2.0"
 dependencies = [
  "axum",
+ "clap",
  "fastrand",
  "futures-util",
  "reqwest",
@@ -3133,6 +3135,7 @@ dependencies = [
 name = "shuai-sim"
 version = "0.2.0"
 dependencies = [
+ "clap",
  "fastrand",
  "hex",
  "lz-str",

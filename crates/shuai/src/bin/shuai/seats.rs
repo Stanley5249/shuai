@@ -9,14 +9,14 @@ use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
 
 use crate::bot::Player;
-use crate::device::{Compute, ComputeArgs};
-use crate::play;
+use crate::device::Compute;
 use crate::spec::Spec;
+use crate::{play, settings};
 
 /// Lists the bots that a person can choose, from the first one. Without it, the default bot leads,
 /// and there is nothing to choose if nobody set one.
-pub async fn offer(first: Option<Spec>, compute: ComputeArgs) -> Result<Option<Bots>> {
-    let first = match (first, play::setting(Setting::Bot).await?) {
+pub async fn offer(first: Option<Spec>, compute: Compute) -> Result<Option<Bots>> {
+    let first = match (first, settings::get(Setting::Bot).await?) {
         (Some(spec), _) => spec,
         (None, Some(text)) => text.parse().map_err(|error| miette!("{error}"))?,
         (None, None) => return Ok(None),
@@ -32,7 +32,6 @@ pub async fn offer(first: Option<Spec>, compute: ComputeArgs) -> Result<Option<B
             specs.push(spec);
         }
     }
-    let compute = play::compute(compute).await?;
     Ok(Some(Bots {
         names: specs.iter().map(Spec::username).collect(),
         play: Box::new(move |seat| {

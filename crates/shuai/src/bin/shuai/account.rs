@@ -3,7 +3,6 @@
 use std::io::{IsTerminal, Read};
 use std::time::Duration;
 
-use clap::Subcommand;
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai_client::prelude::*;
 use shuai_store::{Contents, Setting, Store};
@@ -14,51 +13,30 @@ use crate::play::GENERALS;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Subcommand)]
-pub enum Command {
-    /// List the accounts, and the names that are not registered yet.
-    List,
-    /// Save a name to register later.
-    Add { name: String },
-    /// Register a saved name at generals.io. A username is permanent.
-    Register { name: String },
-    /// Ask generals.io which name it has for each account.
-    Check,
-    /// Write every account and setting to a file or a pipe, including the user IDs.
-    Export,
-    /// Add the accounts and the missing settings of an export from standard input.
-    Import,
-}
-
-pub async fn run(command: Command) -> Result<()> {
-    match command {
-        Command::List => list().await,
-        Command::Add { name } => Store::open().await?.add_account(&name).await,
-        Command::Register { name } => register(&name).await,
-        Command::Check => check().await,
-        Command::Export => {
-            if std::io::stdout().is_terminal() {
-                return Err(miette!(
-                    "the export holds user IDs, so send it to a file or a pipe"
-                ));
-            }
-            let contents = Store::open().await?.contents().await?;
-            println!("{}", serde_json::to_string(&contents).into_diagnostic()?);
-            Ok(())
-        }
-        Command::Import => {
-            let mut text = String::new();
-            std::io::stdin()
-                .read_to_string(&mut text)
-                .into_diagnostic()?;
-            let merged = Store::open().await?.merge(Contents::parse(&text)?).await?;
-            println!("The store now has {} names", merged.accounts.len());
-            Ok(())
-        }
+/// Prints every account and setting, including the user IDs.
+pub async fn export() -> Result<()> {
+    if std::io::stdout().is_terminal() {
+        return Err(miette!(
+            "the export holds user IDs, so send it to a file or a pipe"
+        ));
     }
+    let contents = Store::open().await?.contents().await?;
+    println!("{}", serde_json::to_string(&contents).into_diagnostic()?);
+    Ok(())
 }
 
-async fn list() -> Result<()> {
+/// Adds what is missing from an export on standard input.
+pub async fn import() -> Result<()> {
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .into_diagnostic()?;
+    let merged = Store::open().await?.merge(Contents::parse(&text)?).await?;
+    println!("The store now has {} names", merged.accounts.len());
+    Ok(())
+}
+
+pub async fn list() -> Result<()> {
     let contents = Store::open().await?.contents().await?;
     let default = contents.settings.get(&Setting::Account);
     for account in contents.accounts {
@@ -88,7 +66,8 @@ fn connect() -> Result<(Client, GeneralsIoSender, SocketReceiver)> {
     Ok((client, GeneralsIoSender::new(tx), rx))
 }
 
-async fn check() -> Result<()> {
+/// Compares every name with the one that generals.io knows.
+pub async fn check() -> Result<()> {
     let accounts = Store::open().await?.contents().await?.accounts;
     let (_client, tx, _rx) = connect()?;
     let mut wrong = 0;
@@ -113,7 +92,7 @@ async fn check() -> Result<()> {
 
 /// Registers a saved name. The ID is saved and backed up before anything remote, and used again
 /// by any later attempt, so a lost answer cannot strand the permanent name on a forgotten ID.
-async fn register(username: &str) -> Result<()> {
+pub async fn register(username: &str) -> Result<()> {
     let store = Store::open().await?;
     let user_id = store.reserve_user_id(username).await?;
     drop(store);
