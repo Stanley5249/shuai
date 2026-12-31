@@ -37,3 +37,12 @@ const PLAYERS = [
 export function colorOf(color: number | undefined): string {
   return PLAYERS[color ?? -1] ?? BOARD.neutral;
 }
+
+/**
+ * Returns the size of an army count, in units of the tile. As on the site, it grows with the tile
+ * from 8px to 18px and then stops, so a close look at the map shows more ground and not larger text.
+ */
+export function numberSize(cell: number, ratio: number): number {
+  const pixels = Math.min(Math.max((12 / 32) * (cell / ratio), 8), 18);
+  return (Math.round(pixels * ratio) * 32) / cell;
+}

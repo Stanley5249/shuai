@@ -1,7 +1,7 @@
 import { FOG, FOG_OBSTACLE, MOUNTAIN, neighbors } from "./board.ts";
 import type { Attack, Cursor } from "./cursor.ts";
 import type { Frame } from "./frame.ts";
-import { BOARD } from "./theme.ts";
+import { BOARD, numberSize } from "./theme.ts";
 
 /** What a bot reports about its last decision. */
 export type Thoughts = {
@@ -65,18 +65,18 @@ function icon(board: Frame, tile: number, sets: Sets): Path2D | undefined {
   return sets.cities.has(tile) ? ICONS.city : undefined;
 }
 
-function drawText(context: CanvasRenderingContext2D, text: string) {
-  context.font = "700 13px Quicksand, sans-serif";
-  context.lineWidth = 2.5;
+function drawText(context: CanvasRenderingContext2D, text: string, size: number) {
+  context.font = `700 ${size}px Quicksand, sans-serif`;
+  context.lineWidth = size / 5;
   context.strokeStyle = BOARD.outline;
   context.strokeText(text, 16, 16, 30);
   context.fillStyle = BOARD.mark;
   context.fillText(text, 16, 16, 30);
 }
 
-/** Returns the width of a border: whole pixels that grow with the tile, two at the usual size. */
+/** Returns the width of a border in units of the tile: two pixels of the screen at every zoom. */
 function line(cell: number): number {
-  return (Math.max(1, Math.round(cell / 20)) * 32) / cell;
+  return (2 * 32) / cell;
 }
 
 const isFog = (terrain: number | undefined) =>
@@ -109,10 +109,7 @@ function drawFeatures(
   context.strokeStyle = BOARD.line;
   if (!isFog(board.terrain[tile])) {
     context.lineWidth = line(cell);
-    // The middle of an odd line belongs in the middle of a pixel, or it blurs over two.
-    const isOdd = Math.round((line(cell) * cell) / 32) % 2 === 1;
-    const shift = isOdd ? -16 / cell : 0;
-    context.strokeRect(shift, shift, 32, 32);
+    context.strokeRect(0, 0, 32, 32);
   }
   const shape = icon(board, tile, sets);
   if (shape) {
@@ -184,7 +181,7 @@ function drawGuesses(
   context: CanvasRenderingContext2D,
   board: Frame,
   bots: Thoughts[],
-  cell: number,
+  { cell, size }: { cell: number; size: number },
   at: At,
 ) {
   const guesses = new Map<number, { strength: number; chance: number; isNamed: boolean }>();
@@ -207,12 +204,13 @@ function drawGuesses(
         context.globalAlpha = 0.15 + 0.5 * strength;
         context.fillRect(0, 0, 32, 32);
         context.globalAlpha = 1;
-        if (isNamed) drawText(context, percent);
+        if (isNamed) drawText(context, percent, size);
       } else if (isNamed) {
         const inset = line(cell);
         const top = (Math.round((22 * cell) / 32) * 32) / cell;
         context.fillRect(inset, top, 32 - 2 * inset, 32 - inset - top);
-        context.font = "700 8px Quicksand, sans-serif";
+        // The strip shrinks with the tile, so its text cannot stop at the smallest size.
+        context.font = `700 ${Math.min((2 / 3) * size, 8)}px Quicksand, sans-serif`;
         context.fillStyle = BOARD.mark;
         context.fillText(percent, 16, 27.5);
       }
@@ -278,13 +276,14 @@ function drawSelection(context: CanvasRenderingContext2D, cell: number) {
   context.strokeRect(0, 0, 32, 32);
 }
 
-/** Draws the board, and what lies over it, on a canvas of device pixels. */
+/** Draws the board, and what lies over it, on a canvas with `ratio` pixels per CSS pixel. */
 export function drawBoard(
   context: CanvasRenderingContext2D,
   board: Frame,
   colors: string[],
   { cursor, queue = [], thoughts = [] }: Marks,
   camera: Camera,
+  ratio: number,
 ) {
   const sets: Sets = {
     cities: new Set(board.cities),
@@ -292,6 +291,7 @@ export function drawBoard(
     generals: new Set(board.generals),
   };
   const { x, y, cell } = camera;
+  const size = numberSize(cell, ratio);
   context.save();
   context.textAlign = "center";
   context.textBaseline = "middle";
@@ -311,12 +311,12 @@ export function drawBoard(
     at(tile, () => drawFeatures(context, board, tile, cell, sets));
   }
   const reports = thoughts.map(([, each]) => each);
-  if (reports.length) drawGuesses(context, board, reports, cell, at);
+  if (reports.length) drawGuesses(context, board, reports, { cell, size }, at);
   if (cursor) at(cursor.tile, () => drawSelection(context, cell));
   for (const [tile, army] of board.armies.entries()) {
     // The site also replaces the number, because the next move takes half of it.
-    if (cursor?.half && tile === cursor.tile) at(tile, () => drawText(context, "50%"));
-    else if (army) at(tile, () => drawText(context, String(army)));
+    if (cursor?.half && tile === cursor.tile) at(tile, () => drawText(context, "50%", size));
+    else if (army) at(tile, () => drawText(context, String(army), size));
   }
   drawMoves(context, board, thoughts, at);
   for (const order of queue) at(order.start, () => drawOrder(context, board, order));

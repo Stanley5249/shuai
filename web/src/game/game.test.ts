@@ -4,6 +4,7 @@ import { click, move, step } from "./cursor.ts";
 import { advance, nextPov, seenBy } from "./frame.ts";
 import type { GameUpdate } from "./frame.ts";
 import { indexThoughts, ReplayFrames } from "./history.ts";
+import { numberSize } from "./theme.ts";
 import { formatTurn, parseTurn } from "./turn.ts";
 import { readRoute } from "../route.ts";
 
@@ -198,5 +199,12 @@ test("seeking across checkpoints restores fog and map changes in either directio
   const history = new ReplayFrames(updates);
   for (const i of [0, 1, 65, 64, 63, 32, 31, 0, 77, 99, 62, 61, 99]) {
     expect(frames[i]).toEqual(history.at(i));
+  }
+});
+
+test("army counts grow with the tile only between 8px and 18px", () => {
+  for (const ratio of [1, 2]) {
+    const sizes = [12, 32, 40, 48, 80].map((cell) => (numberSize(cell * ratio, ratio) * cell) / 32);
+    expect(sizes).toEqual([8, 12, 15, 18, 18]);
   }
 });

@@ -106,13 +106,14 @@
     const palette = colors;
     const overlays = marks;
     const transform = pixels;
+    const scale = ratio;
     function paint() {
       if (canvas.width !== bufferWidth) canvas.width = bufferWidth;
       if (canvas.height !== bufferHeight) canvas.height = bufferHeight;
       const context = canvas.getContext("2d");
       if (!context) return;
       context.clearRect(0, 0, canvas.width, canvas.height);
-      drawBoard(context, view, palette, overlays, transform);
+      drawBoard(context, view, palette, overlays, transform, scale);
     }
 
     const frame = requestAnimationFrame(paint);
