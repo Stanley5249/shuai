@@ -388,3 +388,86 @@ fn look(
 }
 
 const _: () = assert!(OUTPUTS * TOKENS == BOARD_OUTPUTS);
+
+#[cfg(test)]
+mod tests {
+    use shuai_search::Cores;
+
+    use super::*;
+    use crate::ppo::SPARE_CORES;
+    use crate::ppo::sample_decision;
+
+    #[test]
+    fn dreams_learn_the_slope_of_their_loss() {
+        const STEPS: usize = 2;
+        let mut rng = Rng::with_seed(5);
+        let answers = BOARD_OUTPUTS;
+        let sights = TOKENS * FORESIGHT;
+        let decisions: Vec<Decision> = (0..(STEPS + 1) * BOARDS)
+            .map(|index| {
+                let mut one = sample_decision(0.0, 0.0, false);
+                one.other_action = Some(index % 3 * 77);
+                one.board = vec![(0, 0.5), (1, -0.25)];
+                one.economy = [0.1, 0.2, 0.3, 0.4];
+                one
+            })
+            .collect();
+        let outputs: Vec<Bf16> = (0..sights + STEPS * (answers + sights))
+            .map(|_| Bf16::from(rng.f32() - 0.5))
+            .collect();
+        let mut team = Team::on(&Cores::split(SPARE_CORES));
+        let weights = Weights {
+            policy: 1.0,
+            other: 1.0,
+            win: 0.0,
+            critic: 0.0,
+            board: 64.0,
+            economy: 1.0,
+            blind: 0.0,
+        };
+        let mut measure = |outputs: &[Bf16]| {
+            let mut slopes = vec![Bf16::default(); outputs.len()];
+            let how = (weights, 4.0);
+            let scores = grade(
+                &mut team,
+                &decisions,
+                &[3],
+                STEPS,
+                how,
+                outputs,
+                &mut slopes,
+            );
+            let loss: f32 = (scores.iter())
+                .map(|one| {
+                    one.policy + one.other + f32::midpoint(one.army, RESOURCES as f32 * one.economy)
+                })
+                .sum();
+            (loss / STEPS as f32, slopes)
+        };
+        let (_, slopes) = measure(&outputs);
+        let army = Foresight::army_output(1);
+        let now = Foresight::now_outputs(2).next().unwrap();
+        let second = sights + answers;
+        for place in [
+            77,
+            army,
+            second + army,
+            second + now,
+            sights,
+            sights + 9,
+            second + 154,
+        ] {
+            let sides = [-0.0625, 0.0625].map(|step| {
+                let mut moved = outputs.clone();
+                moved[place] = Bf16::from(f32::from(moved[place]) + step);
+                (f32::from(moved[place]), measure(&moved).0)
+            });
+            let slope = (sides[1].1 - sides[0].1) / (sides[1].0 - sides[0].0);
+            let given = f32::from(slopes[place]);
+            assert!(
+                (slope - given).abs() < 1e-3 + 0.05 * slope.abs(),
+                "{place}: {slope} and {given}"
+            );
+        }
+    }
+}

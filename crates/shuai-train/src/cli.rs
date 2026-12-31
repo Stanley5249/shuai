@@ -15,7 +15,7 @@ use crate::{ppo, recording};
 
 /// Train the Shuai network, and run it on the Tenstorrent card.
 ///
-/// A <MODEL> is a file, or the name or SHA-256 prefix of an archived model.
+/// A MODEL is a file, or the name or SHA-256 prefix of an archived model.
 #[derive(Debug, Parser)]
 #[command(version)]
 pub struct Cli {
