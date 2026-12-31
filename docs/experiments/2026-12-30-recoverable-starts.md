@@ -4,7 +4,7 @@ The plan below was fixed before the first round. Later rules were written before
 
 ## What came out of it?
 
-Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The same cycle from `M3000` gave `M6000` (`5933ba4786d5`), which beats both. One long run from there did better than a third cycle and gave `N12000` (`46653d585292`). Another 9,000 rounds gave `N21000` (`ec8c0096c054`), the strongest network so far. The policy still almost never buys a city by itself. Lessons, a reward for cities and forced tries did not change that. Its critic misses most of what a good purchase gains. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
+Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The same cycle from `M3000` gave `M6000` (`5933ba4786d5`), which beats both. One long run from there did better than a third cycle and gave `N12000` (`46653d585292`). Another 9,000 rounds gave `N21000` (`ec8c0096c054`). Another 32,000 gave `N53000` (`a92494b5c461`), the strongest network so far, which won 71.1% against `N21000`. The policy still almost never buys a city by itself. Lessons, a reward for cities and forced tries did not change that. Its critic misses most of what a good purchase gains. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
 
 ## Correction: the first round used games of Human.exe
 
@@ -161,6 +161,7 @@ Yes, with one seed. Both started from `M6000`, had the same settings and trained
 | Long run, `N12000`, against `M6000` | 945-651-4 | 59.2% [56.8, 61.3] | +6.5 [5.0, 8.1] |
 | `N12000` against the third cycle | 909-689-2 | 56.9% [54.7, 59.2] |  |
 | 9,000 more rounds, `N21000`, against `N12000` | 919-678-3 | 57.5% [55.2, 59.7] | +2.4 [0.9, 3.8] |
+| 32,000 more rounds, `N53000`, against `N21000` | 1138-453-9 | 71.1% [69.0, 73.2] | +7.0 [5.6, 8.4] |
 
 `N12000` also beat L20000 by 543-256-1, or 67.9% [64.6, 71.1]. `N21000` then met four older networks on 400 new map pairs each, with search off:
 
@@ -173,11 +174,13 @@ Yes, with one seed. Both started from `M6000`, had the same settings and trained
 
 It also played Human.exe `8e41f13` with `planned:` on the 100 map pairs that [V4800 and `L20000` had played](2026-12-29-strategy.md#is-it-stronger-against-humanexe). It won 187 of 200 games, or 93.5% [90.0, 96.5]. `L20000` had won 179 and V4800 121. The gain over `L20000` is 4.0 points [-1.2, 9.2], so Human.exe no longer separates strong networks. The maps are generated, so this is not a formal result. The run is `2026-12-31-151136-duel-ec8c0096c054-planned-human`. A first start on the same maps was stopped after eight games and is not counted, because a timing test had paused it.
 
+`N53000` is the mean of rounds 27,200 to 32,000. Its run started from `N21000` with the same settings and took about five and a half hours on one card. The gain is the largest of the four continuations, but the run was also the longest, so this does not show that a round teaches more than before. `N53000` still owns almost no city at tick 300.
+
 The learning rate falls to a tenth over each run, so short arms spend much of their time at a low rate. That may be why they gain less.
 
 In training, its win rate against five fixed older networks rose from 61% to 75%, and the error of the value fell from 0.030 to 0.027 after a rise to 0.034. The win rate in the metrics also counts snapshots of the same run, which get stronger, so it hides part of this.
 
-The runs are `b1434342300eadeb` and `92a33cc6f365eb92` (`mixed`, seeds 953 and 954), `020a20cfdd765c40` and `f0094be4bb232211` (`full`), `6216b4b3f5df2ef4` (long, seed 955) and `5d7d849ffa839b7f` (9,000 more, seed 956).
+The runs are `b1434342300eadeb` and `92a33cc6f365eb92` (`mixed`, seeds 953 and 954), `020a20cfdd765c40` and `f0094be4bb232211` (`full`), `6216b4b3f5df2ef4` (long, seed 955), `5d7d849ffa839b7f` (9,000 more, seed 956) and `25f1fae9f4bb2263` (32,000 more, seed 981).
 
 ## Does longer training lead to purchases?
 
@@ -358,7 +361,11 @@ The rest of that session is invalid. A training run started on the same computer
 
 The seventh loss is `k827_au5T`. The bot had rated its chances at about 2% since tick 516, but the opponent had not finished by tick 2,345. The session was over its time, so the bot surrendered. The account stood at rank 20 with 80.2 stars, after 22 at the end of the invalid session and 15 before it. The opponents differ from those of the earlier sessions, so this does not show that `N21000` is stronger on the ladder.
 
-In one of the 19 finished games the bot moved a stack back and forth ten times, and it won that game. Purchases are unknown. The public replay files now refuse all downloads, and the bot does not record cities itself.
+In the afternoon and evening `N21000` played beside a training run and won 14 of 16 games, or 88% [64, 97]. It missed no deadline and skipped 1.2% of the ticks. The account rose to rank 14 with 84.2 stars. Six of the seven opponents were new, so this cannot be compared with the morning.
+
+The waits grew from a few minutes to more than an hour. The bot now logs the ladder every minute while it waits. During the waits after 20:20 the server reported 9 to 18 active 1v1 players, and the best one to watch usually had 33 to 76 stars. The opponent that ended a wait of 19 minutes had 65. The game says that it looks for a player of similar skill, so the long waits fit a lack of close opponents. They do not rule out other limits of the server.
+
+In one of the 19 finished games of the morning the bot moved a stack back and forth ten times, and it won that game. Purchases are unknown. The public replay files now refuse all downloads, and the bot does not record cities itself.
 
 ## How much time may a live decision take?
 
