@@ -13,6 +13,12 @@ export type Lobby = {
   /** The players who want to start. */
   numForce: number[];
   isForcing: boolean;
+  /** The seats of bots that a person can replace. Only this server sends them, and the rest. */
+  bots?: number[];
+  /** The seats of bots that are not here yet. */
+  loading?: number[];
+  /** The bots that can take a seat, or `null` if there are none. */
+  offers?: string[] | null;
 };
 
 type Reason = string | { killer: string };
@@ -38,14 +44,17 @@ export type Stage =
 /** One client in one room, for as many games as it stays. */
 export class Room {
   readonly name: string;
-  readonly isSpectator: boolean;
+  /** The last bot that ended by itself, and why. */
+  failure = $state.raw<{ bot: string; reason: string }>();
+  /** Whether this client watched last, in the lobby or in a game. */
+  #isSpectator: boolean;
   stage = $state.raw<Stage>({ name: "connecting" });
   #socket: Socket;
   #won = false;
 
   constructor(name: string, isSpectator: boolean) {
     this.name = name;
-    this.isSpectator = isSpectator;
+    this.#isSpectator = isSpectator;
     this.#socket = io({ transports: ["websocket"] });
     this.#socket
       .on("connect", () => {
@@ -58,7 +67,12 @@ export class Room {
         if (this.stage.name !== "over") this.stage = { name: "connecting" };
       })
       .on("queue_update", (lobby: Lobby) => {
+        this.failure = undefined;
+        this.#isSpectator = lobby.lobbyIndex === null;
         this.stage = { name: "lobby", lobby, isStarting: false };
+      })
+      .on("bot_failed", (bot: string, reason: string) => {
+        this.failure = { bot, reason };
       })
       .on("pre_game_start", () => {
         const lobby = this.stage.name === "lobby" ? this.stage.lobby : undefined;
@@ -66,7 +80,9 @@ export class Room {
       })
       .on("game_start", (start: GameStart) => {
         this.#won = false;
-        this.stage = { name: "playing", live: new Live(this.#socket, start) };
+        const live = new Live(this.#socket, start);
+        this.#isSpectator = live.player === undefined;
+        this.stage = { name: "playing", live };
         this.showThoughts(settings.showsThoughts);
       })
       .on("game_update", (update: GameUpdate) => this.#live?.update(update))
@@ -99,9 +115,9 @@ export class Room {
    * a player who waits in the lobby would hold up its bots.
    */
   join() {
-    const hasPlayed = this.#live !== undefined && this.#live.player !== undefined;
+    const hasPlayed = this.#live !== undefined;
     this.stage = { name: "connecting" };
-    if (this.isSpectator) {
+    if (this.#isSpectator) {
       this.#socket.emit("watch_private", this.name);
       return;
     }
@@ -111,6 +127,15 @@ export class Room {
 
   forceStart(wanted: boolean) {
     this.#socket.emit("set_force_start", this.name, wanted);
+  }
+
+  /** Seats a bot, or leaves the seat open. Whoever gives up the own seat watches. */
+  giveSeat(seat: number, bot: string | undefined) {
+    this.#socket.emit("give_seat", seat, bot ?? null);
+  }
+
+  takeSeat(seat: number) {
+    this.#socket.emit("take_seat", seat, settings.userId);
   }
 
   showThoughts(wanted: boolean) {

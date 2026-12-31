@@ -10,6 +10,7 @@ mod device;
 mod duel;
 mod play;
 mod runs;
+mod seats;
 mod spec;
 mod storage;
 
@@ -18,12 +19,12 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, Subcommand};
 use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use shuai::prelude::*;
-use shuai_server::{Config, Server, Timing};
+use shuai_server::{Bots, Config, Server, Timing};
 use shuai_store::{Setting, Store};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
-use crate::device::Device;
+use crate::device::{ComputeArgs, Device};
 use crate::spec::Spec;
 
 const DEFAULT_PORT: u16 = 8080;
@@ -51,8 +52,13 @@ enum Command {
     Storage(storage::Storage),
     /// Let bots play, by default against you on this computer. The modes are those of generals.io.
     Play(play::Play),
-    /// Run the local server and its page.
-    Serve(ServeArgs),
+    /// Run the local server and its page, where you choose who plays.
+    Serve {
+        #[command(flatten)]
+        here: ServeArgs,
+        #[command(flatten)]
+        compute: ComputeArgs,
+    },
     /// Compare a bot with others on paired maps at full speed, without a server.
     Arena(arena::Args),
     /// Play formal games between separate processes, and audit them.
@@ -111,14 +117,13 @@ async fn online(command: Command) -> Result<()> {
         Command::Duel(args) => return duel::run(args).await,
         Command::Account(command) => return account::run(command).await,
         Command::Config { setting, value } => return config(setting, value).await,
-        Command::Serve(args) => {
-            let server = bind(&args).await.into_diagnostic();
-            let server = server.wrap_err_with(|| format!("port {} is in use", args.port))?;
+        Command::Serve { here, compute } => {
+            tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
+            let bots = seats::offer(None, compute).await?;
+            let server = bind(&here, bots).await.into_diagnostic();
+            let server = server.wrap_err_with(|| format!("port {} is in use", here.port))?;
             println!("Serving {}", server.url().into_diagnostic()?);
-            tokio::select! {
-                ending = server.run() => ending.into_diagnostic()?,
-                () = cancel_on_ctrl_c(shutdown) => {}
-            }
+            serve(server, &shutdown).await?;
         }
         Command::Play(args) => {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
@@ -159,7 +164,13 @@ async fn config(setting: Option<Setting>, value: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn bind(args: &ServeArgs) -> std::io::Result<Server> {
+/// Runs a server until shutdown, which also stops the bots in its seats.
+async fn serve(server: Server, shutdown: &CancellationToken) -> Result<()> {
+    let ending = shutdown.run_until_cancelled(server.run()).await;
+    ending.unwrap_or(Ok(())).into_diagnostic()
+}
+
+async fn bind(args: &ServeArgs, bots: Option<Bots>) -> std::io::Result<Server> {
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let site = project.join("web/dist");
     if !site.is_dir() {
@@ -170,6 +181,7 @@ async fn bind(args: &ServeArgs) -> std::io::Result<Server> {
         site,
         seed: args.seed,
         timing: Timing::default(),
+        bots,
         duel: None,
     };
     Server::bind(args.port, config).await

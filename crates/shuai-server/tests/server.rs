@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use shuai_server::{Config, Duel, Outcome, Server, Timing};
+use shuai_server::{Bots, Config, Duel, Outcome, Seat, Server, Timing};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -31,6 +31,10 @@ impl Drop for Local {
 }
 
 async fn serve(duel: Option<Duel>) -> Local {
+    serve_with(duel, None).await
+}
+
+async fn serve_with(duel: Option<Duel>, bots: Option<Bots>) -> Local {
     let folder = tempfile::tempdir().unwrap();
     let config = Config {
         replays: folder.path().to_owned(),
@@ -40,6 +44,7 @@ async fn serve(duel: Option<Duel>) -> Local {
             pre_game: Duration::from_millis(5),
             turn: Duration::from_millis(5),
         },
+        bots,
         duel,
     };
     let server = Server::bind(0, config).await.unwrap();
@@ -72,7 +77,15 @@ impl Player {
     }
 
     async fn open(server: &Local, name: &str, query: &str, hello: &str) -> Self {
-        let host = server.url.strip_prefix("http://").unwrap();
+        let mut player = Self::meet(&server.url, name, query, hello).await;
+        let user = player.user();
+        player.emit(json!(["set_username", user, name])).await;
+        player
+    }
+
+    /// Opens a connection without a name.
+    async fn meet(url: &str, name: &str, query: &str, hello: &str) -> Self {
+        let host = url.strip_prefix("http://").unwrap();
         let url = format!("ws://{host}/socket.io/?EIO=4&transport=websocket{query}");
         let stream = TcpStream::connect(host).await.unwrap();
         let (socket, _) = client_async(url, stream).await.unwrap();
@@ -82,8 +95,6 @@ impl Player {
         };
         player.send(hello).await;
         while !player.receive().await.starts_with("40{") {}
-        let user = player.user();
-        player.emit(json!(["set_username", user, name])).await;
         player
     }
 
@@ -298,4 +309,143 @@ async fn a_duel_keeps_its_seats_and_map_in_any_order() {
 #[tokio::test]
 async fn a_client_that_leaves_a_duel_makes_it_invalid() {
     duel(false, true).await.1.unwrap_err();
+}
+
+/// Offers two bots that join and vote like real ones, and one that cannot load.
+fn bots() -> Bots {
+    let play = |seat: Seat| -> shuai_server::Playing {
+        Box::pin(async move {
+            if seat.bot == "broken" {
+                return Err("no such file".to_owned());
+            }
+            let mut bot = Player::meet(&seat.url, &seat.bot, "", "40").await;
+            let join = json!(["join_private", seat.room, seat.user]);
+            bot.emit(join.clone()).await;
+            loop {
+                let packet = bot.receive().await;
+                if packet.contains(r#""isForcing":false"#) {
+                    (bot.emit(json!(["set_force_start", seat.room, true]))).await;
+                } else if packet.contains("game_over") {
+                    bot.emit(json!(["leave_game"])).await;
+                    bot.emit(join.clone()).await;
+                }
+            }
+        })
+    };
+    Bots {
+        names: ["one", "two", "broken"].map(str::to_owned).into(),
+        play: Box::new(play),
+    }
+}
+
+/// Waits for a lobby with these players, where nobody loads any more.
+async fn seats(player: &mut Player, names: &[&str]) -> Value {
+    let is_ready =
+        |lobby: &Value| lobby["usernames"] == json!(names) && lobby["loading"] == json!([]);
+    player.until("queue_update", is_ready).await
+}
+
+#[tokio::test]
+async fn a_person_plays_the_default_bot_and_then_chooses_who_plays() {
+    let server = serve_with(None, Some(bots())).await;
+    let mut person = Player::connect(&server, "person").await;
+    let user = person.user();
+    person.emit(json!(["visit_private", "room", user])).await;
+    let lobby = seats(&mut person, &["person", "one"]).await;
+    assert_eq!(lobby["bots"], json!([1]));
+    assert_eq!(lobby["offers"], json!(["one", "two", "broken"]));
+
+    // A person can start before the bot has loaded, and the bot stays for the next game.
+    person.emit(json!(["give_seat", 1, "two"])).await;
+    person.emit(json!(["set_force_start", "room", true])).await;
+    let start = person.next("game_start").await;
+    assert_eq!(start["usernames"], json!(["person", "two"]));
+    let games = request(&server.url, "GET /api/games", "").await;
+    assert!(games.contains(r#""room":"room""#), "{games}");
+    person.emit(json!(["surrender"])).await;
+    person.next("game_over").await;
+    person.emit(json!(["join_private", "room", user])).await;
+
+    // Two bots wait for the person who gave up the last seat.
+    let lobby = person
+        .until("queue_update", |it| it["numPlayers"] == 2)
+        .await;
+    let own = lobby["lobbyIndex"].as_u64().unwrap();
+    person.emit(json!(["give_seat", own, "one"])).await;
+    person.emit(json!(["give_seat", 1 - own, "one"])).await;
+    let lobby = seats(&mut person, &["one", "one"]).await;
+    assert_eq!(lobby["lobbyIndex"], Value::Null);
+    person.emit(json!(["set_force_start", "room", true])).await;
+    assert_eq!(person.next("game_start").await["playerIndex"], -1);
+}
+
+#[tokio::test]
+async fn seats_move_and_a_guest_takes_the_place_of_a_bot() {
+    let server = serve_with(None, Some(bots())).await;
+    let mut person = Player::connect(&server, "person").await;
+    let user = person.user();
+    person.emit(json!(["visit_private", "room", user])).await;
+    seats(&mut person, &["person", "one"]).await;
+    person.emit(json!(["take_seat", 1, user])).await;
+    seats(&mut person, &["one", "person"]).await;
+    person.emit(json!(["give_seat", 0, null])).await;
+    seats(&mut person, &["person"]).await;
+    person.emit(json!(["give_seat", 1, "broken"])).await;
+    seats(&mut person, &["person"]).await;
+    assert_eq!(person.next("bot_failed").await, "broken");
+    person.emit(json!(["give_seat", 1, "two"])).await;
+    seats(&mut person, &["person", "two"]).await;
+
+    let mut guest = Player::connect(&server, "guest").await;
+    let other = guest.user();
+    guest.emit(json!(["visit_private", "room", other])).await;
+    let lobby = seats(&mut person, &["person", "guest"]).await;
+    assert_eq!(lobby["bots"], json!([]));
+    // Nobody can give away the seat of another person.
+    guest.emit(json!(["give_seat", 0, "one"])).await;
+    guest.emit(json!(["take_seat", 0, other])).await;
+    guest.emit(json!(["give_seat", 1, null])).await;
+    seats(&mut person, &["person"]).await;
+}
+
+#[tokio::test]
+async fn a_bot_does_not_come_back_to_a_full_room() {
+    let server = serve_with(None, Some(bots())).await;
+    let mut person = Player::connect(&server, "person").await;
+    let user = person.user();
+    person.emit(json!(["visit_private", "room", user])).await;
+    seats(&mut person, &["person", "one"]).await;
+    person.emit(json!(["set_force_start", "room", true])).await;
+    person.next("game_start").await;
+    let mut guests = Vec::new();
+    for name in ["left", "right"] {
+        let mut guest = Player::connect(&server, name).await;
+        let user = guest.user();
+        guest.emit(json!(["join_private", "room", user])).await;
+        guests.push(guest);
+    }
+    seats(&mut guests[1], &["left", "right"]).await;
+    person.emit(json!(["surrender"])).await;
+    person.next("game_over").await;
+    // The bot would clear their votes and stop the game of the two.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    for guest in &mut guests {
+        guest.emit(json!(["set_force_start", "room", true])).await;
+    }
+    let start = guests[0].next("game_start").await;
+    assert_eq!(start["usernames"], json!(["left", "right"]));
+}
+
+#[tokio::test]
+async fn another_site_cannot_reach_the_rooms() {
+    let server = serve(None).await;
+    let host = server.url.strip_prefix("http://").unwrap();
+    for (origin, status) in [("http://example.com", "403"), (server.url.as_str(), "200")] {
+        let line = format!("GET /api/games HTTP/1.1\r\nOrigin: {origin}\r\nX:");
+        let answer = request(&server.url, &line, "").await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{host} {answer}"
+        );
+    }
 }

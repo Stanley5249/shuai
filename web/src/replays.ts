@@ -19,6 +19,13 @@ async function read<Answer>(address: string, request?: RequestInit): Promise<Ans
   return (await response.json()) as Answer;
 }
 
+/** A game that still runs. */
+export type Running = { room: string; usernames: string[]; turns: number };
+
+export function listRunning(): Promise<Running[]> {
+  return read("/api/games");
+}
+
 export function listReplays(): Promise<Entry[]> {
   return read("/api/replays");
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Entry } from "../replays.ts";
-  import { listReplays, openFile } from "../replays.ts";
+  import type { Entry, Running } from "../replays.ts";
+  import { listReplays, listRunning, openFile } from "../replays.ts";
   import { formatTurn } from "../game/turn.ts";
   import { router } from "../route.svelte.ts";
   import Dialog from "./Dialog.svelte";
@@ -9,14 +9,17 @@
   let error = $state<string>();
   let search = $state("");
   const list = listReplays();
+  const running = listRunning();
   /** A link of the site ends with the ID. */
   const id = $derived(search.trim().split(/[?#]/)[0]?.replace(/\/+$/, "").split("/").at(-1) ?? "");
   const query = $derived(id.toLowerCase());
   const close = () => router.go("/");
   const saved = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 
-  function matches(entry: Entry) {
-    return [entry.id, ...entry.usernames].some((text) => text.toLowerCase().includes(query));
+  function matches(entry: Entry | Running) {
+    return ["id" in entry ? entry.id : entry.room, ...entry.usernames].some((text) =>
+      text.toLowerCase().includes(query),
+    );
   }
 
   /** Opens the game of a link, the only match, or the ID of a game that is not in the list. */
@@ -43,11 +46,11 @@
   }
 </script>
 
-<Dialog kind="list" title="Replays" onclose={close}>
+<Dialog kind="list" title="Games" onclose={close}>
   <form onsubmit={(event) => void find(event)}>
     <input
       type="text"
-      aria-label="Find a replay"
+      aria-label="Find a game"
       placeholder="Player, replay ID or link"
       autocomplete="off"
       spellcheck="false"
@@ -64,10 +67,12 @@
     />
   </form>
   {#if error}<p role="alert">{error}</p>{/if}
-  {#await list}
+  {#await Promise.all([list, running])}
     <p role="status">Loading...</p>
-  {:then entries}
-    {#if entries.length > 0}
+  {:then [entries, games]}
+    {const live = $derived(games.filter(matches))}
+    {const past = $derived(entries.filter(matches))}
+    {#if entries.length + games.length > 0}
       <table class="games">
         <thead>
           <tr>
@@ -77,7 +82,23 @@
           </tr>
         </thead>
         <tbody>
-          {#each entries.filter(matches) as entry (entry.id)}
+          {#each live as game, index (index)}
+            <tr>
+              <td>
+                <a
+                  href={`/games/${encodeURIComponent(game.room)}?watch`}
+                  aria-label={`Watch ${game.usernames.join(" vs ")}, now`}
+                >
+                  Now
+                </a>
+              </td>
+              <td>{formatTurn(game.turns)}</td>
+              <td>
+                {#each game.usernames as username, player (player)}<div>{username}</div>{/each}
+              </td>
+            </tr>
+          {/each}
+          {#each past as entry (entry.id)}
             <tr>
               <td>
                 <a
@@ -98,11 +119,12 @@
                 {/each}
               </td>
             </tr>
-          {:else}
+          {/each}
+          {#if live.length + past.length === 0}
             <tr>
               <td colspan="3">No saved game matches. Watch looks for this ID on generals.io.</td>
             </tr>
-          {/each}
+          {/if}
         </tbody>
       </table>
     {:else}

@@ -3,6 +3,7 @@
   import { colorOf } from "../game/theme.ts";
   import Front from "../components/Front.svelte";
   import Icon from "../components/Icon.svelte";
+  import Seat from "../components/Seat.svelte";
 
   type Props = { room: Room; stage: Extract<Stage, { name: "connecting" | "lobby" }> };
   let { room, stage }: Props = $props();
@@ -12,13 +13,18 @@
   const players = $derived(lobby?.usernames ?? []);
   const ready = $derived(lobby?.numForce ?? []);
   const isAlone = $derived(players.length < 2);
+  const isWatching = $derived(lobby?.lobbyIndex === null);
+  const people = $derived(players.length - (lobby?.bots?.length ?? 0));
+  const loading = $derived(lobby?.loading?.map((seat) => players[seat]).join(" and "));
   const status = $derived.by(() => {
     if (stage.name === "connecting") {
       return stage.isFailing ? "No answer from the server. Trying again..." : "Connecting...";
     }
     if (isStarting) return "Game Starting...";
-    if (room.isSpectator) return "Waiting for the players to start";
-    // The players and Force Start already show who is ready.
+    if (room.failure) return `${room.failure.bot} did not start`;
+    if (loading) return `Loading ${loading}...`;
+    if (isWatching && people > 0) return "Waiting for the players to start";
+    // The seats and Force Start already show who is ready.
     return "";
   });
   let copying = $state<"ready" | "copied" | "failed">("ready");
@@ -50,7 +56,7 @@
 </script>
 
 <svelte:head>
-  <title>{status || `${ready.length} / ${Math.max(players.length, 2)} ready`} | shuai</title>
+  <title>{status || "Room"} | shuai</title>
 </svelte:head>
 
 <main class="ground">
@@ -63,11 +69,11 @@
         Link copied
       {:else if copying === "failed"}
         Press Ctrl+C to copy the link
-      {:else if lobby && isAlone && !status}
+      {:else if lobby && isAlone && !lobby.offers && !status}
         Invite a player, or run
         <code>{command}</code>
       {:else}
-        {status}
+        <span title={room.failure?.reason}>{status}</span>
       {/if}
     {/snippet}
 
@@ -89,26 +95,27 @@
         <Icon name={copying === "copied" ? "check" : "copy"} />
       </button>
     </div>
-    {#if room.isSpectator}
-      <a class="button large" href={address}>Play</a>
-    {:else}
-      <button
-        class={{ button: true, large: true, voted: lobby?.isForcing }}
-        type="button"
-        disabled={isAlone || isStarting}
-        aria-pressed={lobby?.isForcing ?? false}
-        onclick={() => room.forceStart(!lobby?.isForcing)}
-      >
-        Force Start {ready.length} / {Math.max(players.length, 2)}
-      </button>
-      <a class="button quiet" href={`${address}?watch`}>Watch</a>
-    {/if}
+    <button
+      class={{ button: true, large: true, voted: lobby?.isForcing }}
+      type="button"
+      disabled={isAlone || isStarting || (isWatching && people > 0)}
+      aria-pressed={lobby?.isForcing ?? false}
+      onclick={() => room.forceStart(!lobby?.isForcing)}
+    >
+      {people > 1 ? `Force Start ${ready.length} / ${players.length}` : "Start"}
+    </button>
 
     {#snippet below()}
-      <ul class="roster" aria-label="Players">
-        {#each players as username, player (player)}
+      {#if lobby}
+        <div class="seats">
+          {#each [0, 1] as seat (seat)}<Seat {room} {lobby} {seat} />{/each}
+        </div>
+      {/if}
+      <ul class="roster" aria-label="More players">
+        {#each players.slice(2) as username, index (index)}
+          {const player = $derived(index + 2)}
           {const isReady = $derived(ready.includes(player))}
-          {const isYou = $derived(lobby?.lobbyIndex === player && !room.isSpectator)}
+          {const isYou = $derived(lobby?.lobbyIndex === player)}
           {const about = $derived(
             `${username}${isYou ? ", you" : ""}, ${isReady ? "ready" : "not ready"}`,
           )}
@@ -136,7 +143,15 @@
     left: 0;
   }
 
-  /* Under the button, so that a player who joins moves no control. */
+  .seats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+    width: var(--size-column);
+    margin-top: var(--space-3);
+  }
+
+  /* Under the seats, so that a player who joins moves no control. */
   .roster {
     display: flex;
     flex-wrap: wrap;

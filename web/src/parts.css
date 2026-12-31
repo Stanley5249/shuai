@@ -518,8 +518,63 @@ input[type="checkbox"] {
   color: var(--ink);
 }
 
+/* Who plays, as a choice, or as text for a guest. */
+.seat {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  height: var(--size-button);
+  padding: 0 var(--space-1);
+  font-size: var(--text-small);
+  text-align: left;
+  color: var(--paper);
+  background: var(--panel);
+  box-shadow: var(--shadow-inverted);
+}
+
+.seat:hover:has(select) {
+  background: var(--panel-hover);
+}
+
+.seat > :is(select, span) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seat select {
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+}
+
+.seat option {
+  color: var(--paper);
+  background: var(--panel);
+}
+
+.seat .swatch {
+  width: var(--size-ready);
+  height: var(--size-ready);
+}
+
+.seat .icon {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.seat.open .swatch {
+  opacity: var(--faded);
+}
+
 /*
- * The players of a room. They are text, because nobody can press them. A check on the color of a
+ * The other players of a room. They are text, because nobody can press them. A check on the color of a
  * player and a white name mean ready.
  */
 .roster {

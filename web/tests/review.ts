@@ -178,7 +178,7 @@ function findBroken(mayLeave: boolean) {
   const broken: string[] = [];
   const dialog = document.querySelector<HTMLElement>("dialog[open]");
   const root = dialog ?? document;
-  const shown = [...root.querySelectorAll("a, button, input")].filter((part) =>
+  const shown = [...root.querySelectorAll("a, button, input, select")].filter((part) =>
     part.checkVisibility({ visibilityProperty: true }),
   );
   if (document.documentElement.scrollWidth > innerWidth) broken.push("the page scrolls sideways");

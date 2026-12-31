@@ -20,6 +20,7 @@ async fn main() {
             pre_game: Duration::from_millis(200),
             turn: Duration::from_millis(100),
         },
+        bots: None,
         duel: None,
     };
     let server = Server::bind(port, config).await.expect("the port is free");

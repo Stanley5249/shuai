@@ -58,6 +58,7 @@ const saved = Array.from({ length: 40 }, (_, id) => ({
   turns: 9,
   saved: 0,
 }));
+const BOTS = ["L20000 rollout", "N53000 rollout"];
 const lobby = {
   lobbyIndex: 1,
   usernames: [NAMES[0], "Guest"],
@@ -79,6 +80,8 @@ async function serve(page: Page) {
   await page.route("**/*", async (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/replays") return route.fulfill({ json: saved });
+    if (pathname === "/api/games")
+      return route.fulfill({ json: [{ room: "a/b", usernames: BOTS, turns: 11 }] });
     if (pathname === "/api/replays/long") {
       const updates = Array.from({ length: 151 }, (_, i) => update(i));
       return route.fulfill({ json: { ...replay, id: "long", updates } });
@@ -106,7 +109,9 @@ async function serve(page: Page) {
       const text = String(message);
       if (text === "40") socket.send('40{"sid":"a"}');
       if (text.startsWith("42")) sent.push(text.slice(2));
-      if (/^42\["(join|visit|watch)_private"/.test(text)) send("queue_update", lobby);
+      if (/^42\["(join|visit)_private"/.test(text)) send("queue_update", lobby);
+      if (text.startsWith('42["watch_private"'))
+        send("queue_update", { ...lobby, lobbyIndex: null });
     });
     socket.send('0{"sid":"a","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
   });
@@ -119,7 +124,7 @@ function findFaults(widths: number) {
   const root = layers.at(-1) ?? document;
   const parts = [
     ...root.querySelectorAll(
-      "h1, h2, .button, .strip, .leaderboard, .roster li, .side-button, input",
+      "h1, h2, .button, .strip, .leaderboard, .seat, .roster li, .side-button, input",
     ),
   ];
   const faults: string[] = [];
@@ -215,6 +220,8 @@ try {
       async (canvas, { expected }) => {
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         if (!(canvas instanceof HTMLCanvasElement)) throw new Error("Expected a map canvas");
+        // A new map gets its size after the first layout.
+        while (!canvas.width) await new Promise(requestAnimationFrame);
         const pixels = canvas
           .getContext("2d")
           ?.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -352,9 +359,11 @@ try {
     const chooser = page.waitForEvent("filechooser");
     await open.press("Enter");
     assert.equal((await chooser).isMultiple(), false);
-    const search = page.getByRole("textbox", { name: "Find a replay" });
+    const search = page.getByRole("textbox", { name: "Find a game" });
     const watch = page.getByRole("button", { name: "Watch", exact: true });
     assert(await watch.isDisabled());
+    const now = page.getByRole("link", { name: `Watch ${BOTS.join(" vs ")}, now` });
+    assert.equal(await now.getAttribute("href"), "/games/a%2Fb?watch");
     await search.fill("missing");
     await page.getByText("No saved game matches.").waitFor();
     // Several games match, so Enter does not pick one.
@@ -552,6 +561,37 @@ try {
       }),
     );
 
+  /** Every choice of a seat, and what the room says about it. */
+  async function checkSeats() {
+    const start = page.getByRole("button", { name: "Start" });
+    const [first, second] = [page.getByLabel("Seat 1"), page.getByLabel("Seat 2")];
+    const seated = { ...lobby, lobbyIndex: 0, numForce: [], bots: [1], loading: [1], offers: BOTS };
+    await holdsStill("a bot", async () => {
+      send("queue_update", { ...seated, usernames: ["Guest", BOTS[1]] });
+      await page.getByText(`Loading ${BOTS[1]}...`).waitFor();
+    });
+    assert.deepEqual([await first.inputValue(), await second.inputValue()], ["you", "1"]);
+    await check("a room with a bot");
+    // A person can start before the bot is there.
+    await start.click();
+    assert.equal(sent.at(-1), '["set_force_start","shuai",true]');
+    await second.selectOption({ label: BOTS[0] ?? "" });
+    assert.equal(sent.at(-1), `["give_seat",1,"${BOTS[0]}"]`);
+    await second.selectOption("Open");
+    assert.equal(sent.at(-1), '["give_seat",1,null]');
+    await second.selectOption("You");
+    assert.match(sent.at(-1) ?? "", /^\["take_seat",1,/);
+
+    send("bot_failed", BOTS[1], "no such file");
+    await page.getByText(`${BOTS[1]} did not start`).waitFor();
+    send("queue_update", { ...seated, lobbyIndex: null, usernames: BOTS, bots: [0, 1] });
+    await page.getByRole("img", { name: `${BOTS[0]}, not ready` }).waitFor();
+    assert(await start.isEnabled(), "whoever watches two bots starts them");
+    send("queue_update", { ...seated, lobbyIndex: null, bots: [], loading: [] });
+    await page.waitForFunction(() => document.querySelectorAll(".seat select").length === 0);
+    assert(await page.getByRole("button", { name: /Force Start/ }).isDisabled());
+  }
+
   async function checkLobby() {
     await page.goto(site);
     await page.getByRole("button", { name: "PLAY" }).waitFor();
@@ -559,6 +599,7 @@ try {
     await page.goto(`${site}/games/shuai`);
     const vote = page.getByRole("button", { name: /Force Start/ });
     await page.getByText("Force Start 1 / 2").waitFor();
+    assert.equal(await page.getByText("Watch", { exact: true }).count(), 0);
     await check("lobby");
     await page.getByRole("img", { name: /^A very long name.*, ready$/ }).waitFor();
     const you = page.getByRole("img", { name: "Guest, you, not ready" });
@@ -596,8 +637,11 @@ try {
       await page.getByText("Invite a player, or run").waitFor();
     });
     await page.getByText("cargo shuai play custom --room=shuai").waitFor();
+    await checkSeats();
+    send("queue_update", { ...lobby, lobbyIndex: 0, usernames: ["Guest"], numForce: [] });
+    await page.getByText("Invite a player, or run").waitFor();
     assert(sent.some((event) => event.startsWith('["visit_private","shuai"')));
-    assert(await vote.isDisabled());
+    assert(await page.getByRole("button", { name: "Start" }).isDisabled());
     const crowd = Array.from({ length: 16 }, (_, seat) => `Player number ${seat}`);
     send("queue_update", { ...lobby, usernames: crowd, playerColors: [...crowd.keys()] });
     await page.getByText("Force Start 1 / 16").waitFor();
@@ -778,12 +822,7 @@ try {
   async function checkSpectator() {
     await page.goto(`${site}/games/shuai?watch`);
     await page.getByText("Waiting for the players to start").waitFor();
-    assert.equal(await page.getByText(/Force Start/).count(), 0);
-    // A spectator can change their mind, and so can a player.
-    await page.getByRole("link", { name: "Play" }).click();
-    await page.getByText("Force Start 1 / 2").waitFor();
-    await page.getByRole("link", { name: "Watch" }).click();
-    await page.getByText("Waiting for the players to start").waitFor();
+    assert(await page.getByRole("button", { name: /Force Start/ }).isDisabled());
     send("game_start", { ...start, playerIndex: -1 });
     send("game_update", update(1));
     await page.waitForFunction(() => document.title.startsWith("Watching"));

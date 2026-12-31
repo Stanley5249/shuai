@@ -283,6 +283,7 @@ async fn play(
         replays: folder.join("replays"),
         seed: None,
         timing,
+        bots: None,
         duel: Some(duel),
     };
     let server = Server::bind(0, config).await.into_diagnostic()?;

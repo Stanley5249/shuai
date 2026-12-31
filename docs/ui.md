@@ -21,10 +21,10 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 
 | Screen | Address | What it shows |
 | --- | --- | --- |
-| Menu | `/` | The name, a username and PLAY. Round buttons at the top right open the replays and the controls |
-| Room | `/games/<room>` | Exit at the top left. The frame of the menu, with the link in place of the username and Force Start in place of PLAY. The players stand below. The line under the name says how to add a player while the user is alone, and what the page waits for. Watch, under Force Start, opens the same room with `?watch`, as a spectator. A spectator has Play in place of Force Start |
+| Menu | `/` | The name, a username and PLAY. Round buttons at the top right open the games and the controls |
+| Room | `/games/<room>` | Exit at the top left. The frame of the menu, with the link in place of the username and Start in place of PLAY. Two seats stand below, and each is a choice of You, Open or a bot. A guest in a seat is text. The line under the name says which bot loads or failed, and what the page waits for. Without bots to choose, it says how to add one |
 | Game | the same | The turn and a flag to surrender at the top left. The players and Bot Thoughts at the top right. Esc also asks to surrender |
-| Replays | `/replays` | One field for a player, ID or link, Open File, and saved games with their time, turns and players. The winner is bold |
+| Games | `/replays` | One field for a player, ID or link, Open File, then running and saved games with their time, turns and players. The winner is bold |
 | Replay | `/replays/<id>` | The turn and Exit at the top left. Back, Play, Next and the options with the current speed in the dock. At the end, Restart replaces Play |
 
 [keys.ts](../web/src/keys.ts) defines the keyboard shortcuts for both the page and the Controls sheet.
@@ -33,13 +33,15 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 
 The command line brings the bots and the page shows them. `shuai play` loads its bots, joins their room and only then opens the page there. If a server already runs, it prints the link instead. PLAY goes back to the last room, which is `shuai` in a new tab.
 
-If a game already runs in the room, a newcomer watches it. A person in the lobby would be a third player, for whom our bots wait but against whom they do not play. After the game, Next Game follows the bots, or leads to the lobby if they are gone. Watch is for the time before a game, and `?watch` in an address does the same.
+If a game already runs in the room, a newcomer watches it. A person in the lobby would be a third player, for whom our bots wait but against whom they do not play. After the game, Next Game follows the bots. Whoever gives the own seat to a bot, or leaves it open, watches. So nothing else has to say who watches. `?watch` in an address enters without a seat.
 
-In a private room, the first player waits without a start button. A second player makes Force Start available. Each player votes independently. A spectator has no vote.
+A bot that a person seated waits for Start, so there is time to choose both. The button says Force Start with the votes only if there is another person or a bot from another command.
+
+In a private room, the first player waits without a start button. A second player makes Force Start available. Each player votes independently. A spectator has no vote, except to start two seated bots.
 
 The result hides the dock and the Bot Thoughts switch but keeps their space, so closing the result does not move the map. The result takes focus so a held key cannot start another game. X or Escape closes the result. A player who lost to one of several opponents can keep watching, and the last message then names the winner. The final board stays open with Play Again and Watch Replay in the dock. Watch Replay opens another tab. Play Again takes just that client back to the room. Use the next lobby update for votes. If a player loses while the match continues, Keep Watching dismisses the defeat message.
 
-Click a saved game, type in the field, or choose a local file. The field filters the list by player and ID. Watch opens the only match. If nothing matches, Watch takes the text as an ID. A pasted link always opens its own ID. For an ID, the server looks locally first and asks generals.io if the file is missing. Only locally recorded bot reports are available.
+Games lists the running games of this server first, as Now, and a click on one watches it. Click a saved game, type in the field, or choose a local file. The field filters the list by player and ID. Watch opens the only match. If nothing matches, Watch takes the text as an ID. A pasted link always opens its own ID. For an ID, the server looks locally first and asks generals.io if the file is missing. Only locally recorded bot reports are available.
 
 Click names or checkboxes in a replay to choose whose sight is on the map. Several players show every tile that any of them sees, and the rest stays under fog. That is why all players together differ from no player, which shows the whole map. POV in the header clears the choice, or selects everyone if nobody is selected. P goes through each player in the original order, then all of them, then the whole map. The selection follows the players when the scores change. A defeated player sees the revealed board alone, but adds nothing to the sight of the others. The sole survivor sees the revealed board too. A city that replaced a general stays hidden until one of the selected players sees the city. Rewinding restores what was known at that update.
 
@@ -95,6 +97,7 @@ A turn on the site is two updates of the server. A dot after the number marks th
 
 | Need | Control |
 | --- | --- |
+| Choose who plays, also two bots | The seats of the room |
 | See how a bot reads a position | Bot Thoughts, one switch under the scores, which adds the marks below and a Win column with the chance that each bot gives itself. Replays of games that a bot on this computer played have it too |
 | Look through the eyes of players while watching | The POV column, which the site only has in replays and for one player at a time |
 | Play long games of bots | The speed selector includes 25x |
@@ -130,8 +133,8 @@ Live play shows the latest report of each bot for two updates, because an older 
 | Area | Local choice |
 | --- | --- |
 | Contrast | Buttons use teal text on pale teal when hovered. |
-| Menu and settings | Play goes straight to the local room. Replays and Controls replace the account, social, tournament, leaderboard, shop and settings menus. No ads, chat, announcements or language switch. |
-| Lobby | Show a local room link and the names of up to 16 players. Exit returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. It names `cargo shuai play custom --room=<name>`, which takes the default bot, and adds `--port` for a server on another port. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch in the room. |
+| Menu and settings | Play goes straight to the local room. Games and Controls replace the account, social, tournament, leaderboard, shop and settings menus. No ads, chat, announcements or language switch. |
+| Lobby | Show a local room link and the names of up to 16 players. Exit returns to the menu. Force Start shows the vote count. The two seats are a local addition, because the site has no bots to choose. A server without bots shows how to add one with `cargo shuai play custom --room=<name>` instead. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. The site has a switch for spectators. Here, whoever has no seat watches. |
 | Board | Use the local simulator's terrain, custom vector symbols and local player colors. The turn strip also holds Surrender or Exit. Your seat is marked "You". No rank column. The map fits between the controls. The Bot Thoughts switch sits below the scores in both live games and replays. Spectators can select a POV when the server supplies visibility. |
 | Results | Show the local server's result and reason. Cap the width at 400px or 94% of the viewport, whichever is less. Long names wrap and short windows scroll inside the dialog. Spectators can go on with the next game. The client does not offer account actions or chat history. |
 | Replay | A local file picker and filter replace profile history. POV reset, bot reports and 25x speed are local additions. The options hold less frequent actions. The options key shows the current speed. The spacebar button shows Play, Pause or Restart. There is no key to hide the controls, because they lie beside the map and cover nothing. There is no editing, GIF export, share action or map download. |

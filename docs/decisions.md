@@ -76,6 +76,10 @@ The server speaks a small subset of Socket.IO, written by hand on top of `axum`.
 
 Two differences had no outside reason, so they are gone. The server says whether it wants the thoughts of bots, so a bot does not need to know which server it plays on. At generals.io, a custom game without a name gets one random room for as long as the bot runs.
 
+`shuai play` with one bot only opens the page of its server, and the page seats that bot. A bot from the command line used to sit there first, so nobody could replace it from the page. Two bots, `--games` and other servers still make the command itself a client, because no person has to be there.
+
+A duel does not use these seats. One check in front of the rooms lets only its two players in, because a player who watched would see the whole map.
+
 A user ID works like a password. It only goes to generals.io, or to the address in `GENERALS_IO_ENDPOINT` that came with it.
 
 ## Keep optimizer state on the Tenstorrent card

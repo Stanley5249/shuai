@@ -1,35 +1,56 @@
 //! The rooms where clients wait, and the games they start.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::json;
 use shuai_sim::prelude::random_map;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::bots::{Seat, Seated};
 use crate::game::{Match, Outcome};
 use crate::socket::{Client, ClientId, Event, Message};
 use crate::{Config, Timing};
 
 const MAX_PLAYERS: usize = 16;
+/// The seats that a person can give to a bot. Bots do not move in a larger game.
+const SEATS: usize = 2;
+/// How long seated bots wait for a person, who may only have loaded the page again.
+const GRACE: Duration = Duration::from_secs(10);
 
-/// Clients that wait for a game, in the order they joined.
+/// Clients that wait for a game, in the order of their seats.
 #[derive(Default)]
 struct Lobby {
-    /// The players, with their names.
-    members: Vec<(ClientId, String)>,
-    /// The players who want to start.
+    members: Vec<Member>,
+    /// The clients who want to start.
     votes: Vec<ClientId>,
     watchers: Vec<ClientId>,
+}
+
+struct Member {
+    /// The connection, unless this is a bot that still loads.
+    id: Option<ClientId>,
+    user: String,
+    username: String,
 }
 
 /// Where a client is, unless it has not joined anything.
 enum Place {
     Lobby(String),
-    Match(u64),
+    Match { number: u64, room: String },
+}
+
+impl Place {
+    fn room(&self) -> &str {
+        match self {
+            Self::Lobby(room) | Self::Match { room, .. } => room,
+        }
+    }
 }
 
 struct Rooms {
     config: Config,
+    url: String,
     messages: UnboundedSender<Message>,
     clients: HashMap<ClientId, Client>,
     places: HashMap<ClientId, Place>,
@@ -38,11 +59,14 @@ struct Rooms {
     next_match: u64,
     /// Names by user ID. They last as long as the server.
     usernames: HashMap<String, String>,
+    /// The bots that people seated, by user ID.
+    bots: HashMap<String, Seated>,
 }
 
 /// Handles messages one at a time until every sender is gone.
 pub async fn run(
     config: Config,
+    url: String,
     messages: UnboundedSender<Message>,
     mut inbox: UnboundedReceiver<Message>,
 ) {
@@ -53,6 +77,7 @@ pub async fn run(
         .collect();
     let mut rooms = Rooms {
         config,
+        url,
         messages,
         clients: HashMap::new(),
         places: HashMap::new(),
@@ -60,6 +85,7 @@ pub async fn run(
         matches: HashMap::new(),
         next_match: 0,
         usernames,
+        bots: HashMap::new(),
     };
     while let Some(message) = inbox.recv().await {
         rooms.handle(message);
@@ -82,6 +108,12 @@ impl Rooms {
                     game.tick(&self.config.replays);
                     self.settle(number);
                 }
+            }
+            Message::Stopped(user, result) => self.stopped(&user, result),
+            Message::Deserted(room) => self.clear(&room),
+            Message::Games(sender) => {
+                let running = self.matches.values().filter(|game| !game.is_over());
+                let _ = sender.send(running.map(Match::summary).collect());
             }
         }
     }
@@ -127,10 +159,20 @@ impl Rooms {
                     self.watch(id, &room);
                 }
             }
+            "give_seat" => {
+                if let Some(seat) = event.read(0) {
+                    self.give_seat(id, seat, text(1));
+                }
+            }
+            "take_seat" => {
+                if let (Some(seat), Some(user)) = (event.read(0), text(1)) {
+                    self.take_seat(id, seat, &user);
+                }
+            }
             "set_force_start" => self.vote(id, event.read(1).unwrap_or(false)),
             "leave_game" | "cancel" => self.leave(id),
             _ => {
-                if let Some(&Place::Match(number)) = self.places.get(&id)
+                if let Some(&Place::Match { number, .. }) = self.places.get(&id)
                     && let Some(game) = self.matches.get_mut(&number)
                 {
                     game.handle(id, event, &self.config.replays);
@@ -152,17 +194,49 @@ impl Rooms {
         self.leave(id);
         let username = self.username(user);
         let lobby = self.lobbies.entry(room.to_owned()).or_default();
+        if let Some(bot) = self.bots.get_mut(user) {
+            bot.client = Some(id);
+            if let Some(member) = lobby.members.iter_mut().find(|it| it.user == user) {
+                member.id = Some(id);
+                self.places.insert(id, Place::Lobby(room.to_owned()));
+                // The votes stay, so a person can press Start while the bot loads.
+                self.notify(room);
+                return;
+            }
+            if lobby.members.len() >= SEATS {
+                // Others took the seats during the game.
+                self.bots.remove(user);
+                return;
+            }
+        }
         if lobby.members.len() == MAX_PLAYERS {
             return;
         }
         let is_duel = self.config.duel.is_some();
-        if is_duel && lobby.members.iter().any(|(_, name)| *name == username) {
+        if is_duel && lobby.members.iter().any(|it| it.username == username) {
             return;
         }
-        lobby.members.push((id, username));
+        let member = Member {
+            id: Some(id),
+            user: user.to_owned(),
+            username,
+        };
+        let bot = (lobby.members.iter()).rposition(|it| self.bots.contains_key(&it.user));
+        match bot {
+            // A guest takes the place of a bot.
+            Some(seat) if lobby.members.len() >= SEATS => {
+                let bot = std::mem::replace(&mut lobby.members[seat], member);
+                self.bots.remove(&bot.user);
+            }
+            // A bot is back sooner after a game, but a person keeps the first seat.
+            Some(seat) if !self.bots.contains_key(user) => lobby.members.insert(seat, member),
+            _ => lobby.members.push(member),
+        }
         if is_duel {
             // The names are in the order of the seats.
-            lobby.members.sort_by(|(_, one), (_, other)| one.cmp(other));
+            lobby
+                .members
+                .sort_by(|one, other| one.username.cmp(&other.username));
         }
         self.places.insert(id, Place::Lobby(room.to_owned()));
         self.changed(room);
@@ -172,8 +246,164 @@ impl Rooms {
     /// joined during a game would hold up its bots, which start the next one by themselves.
     fn visit(&mut self, id: ClientId, room: &str, user: &str) {
         self.leave(id);
-        if !self.watch_running(id, room) {
-            self.join(id, room, user);
+        if self.watch_running(id, room) {
+            return;
+        }
+        let members = (self.lobbies.get(room)).map_or(&[][..], |lobby| &lobby.members);
+        if members.len() >= SEATS && members.iter().all(|it| self.bots.contains_key(&it.user)) {
+            self.watch(id, room);
+            return;
+        }
+        let is_empty = !self.lobbies.contains_key(room);
+        self.join(id, room, user);
+        if is_empty && self.bots.values().all(|bot| bot.room != room) {
+            let default = (self.config.bots.as_ref()).and_then(|bots| bots.names.first().cloned());
+            if default.is_some() {
+                self.give_seat(id, 1, default);
+            }
+        }
+    }
+
+    /// Gives a seat to a bot, or opens it without one. It must belong to a bot, to nobody or to
+    /// the client, who then watches.
+    fn give_seat(&mut self, id: ClientId, seat: usize, bot: Option<String>) {
+        let Some(Place::Lobby(room)) = self.places.get(&id) else {
+            return;
+        };
+        let room = room.clone();
+        let offers = self
+            .config
+            .bots
+            .as_ref()
+            .map_or(&[][..], |bots| &bots.names);
+        if seat >= SEATS || bot.as_ref().is_some_and(|bot| !offers.contains(bot)) {
+            return;
+        }
+        let Some(lobby) = self.lobbies.get_mut(&room) else {
+            return;
+        };
+        if let Some(member) = lobby.members.get(seat) {
+            if member.id == Some(id) {
+                lobby.watchers.push(id);
+            } else if self.bots.remove(&member.user).is_none() {
+                return;
+            }
+            lobby.members.remove(seat);
+        }
+        if let Some(member) = bot.and_then(|bot| self.start_bot(&room, bot))
+            && let Some(lobby) = self.lobbies.get_mut(&room)
+        {
+            let seat = seat.min(lobby.members.len());
+            lobby.members.insert(seat, member);
+        }
+        self.changed(&room);
+    }
+
+    /// Seats a client that watches, or moves a player. A bot in the seat leaves or moves.
+    fn take_seat(&mut self, id: ClientId, seat: usize, user: &str) {
+        let Some(Place::Lobby(room)) = self.places.get(&id) else {
+            return;
+        };
+        let room = room.clone();
+        let username = self.username(user);
+        let Some(lobby) = self.lobbies.get_mut(&room) else {
+            return;
+        };
+        let is_free =
+            (lobby.members.get(seat)).is_none_or(|member| self.bots.contains_key(&member.user));
+        if seat >= SEATS || !is_free {
+            return;
+        }
+        if let Some(own) = lobby.members.iter().position(|it| it.id == Some(id)) {
+            if seat < lobby.members.len() {
+                lobby.members.swap(own, seat);
+            }
+        } else {
+            lobby.watchers.retain(|watcher| *watcher != id);
+            let member = Member {
+                id: Some(id),
+                user: user.to_owned(),
+                username,
+            };
+            if seat < lobby.members.len() {
+                let bot = std::mem::replace(&mut lobby.members[seat], member);
+                self.bots.remove(&bot.user);
+            } else {
+                lobby.members.push(member);
+            }
+        }
+        self.changed(&room);
+    }
+
+    /// Starts a bot, and returns the seat that waits for it.
+    fn start_bot(&mut self, room: &str, name: String) -> Option<Member> {
+        let user = format!("{:032x}", fastrand::u128(..));
+        let playing = (self.config.bots.as_ref()?.play)(Seat {
+            bot: name.clone(),
+            url: self.url.clone(),
+            room: room.to_owned(),
+            user: user.clone(),
+        });
+        let (messages, key) = (self.messages.clone(), user.clone());
+        let task = tokio::spawn(async move {
+            let result = playing.await;
+            let _ = messages.send(Message::Stopped(key, result));
+        });
+        let bot = Seated {
+            room: room.to_owned(),
+            client: None,
+            task: task.abort_handle(),
+        };
+        self.bots.insert(user.clone(), bot);
+        self.usernames.insert(user.clone(), name.clone());
+        Some(Member {
+            id: None,
+            user,
+            username: name,
+        })
+    }
+
+    /// Frees the seat of a bot that ended by itself, and says why.
+    fn stopped(&mut self, user: &str, result: Result<(), String>) {
+        let Some(bot) = self.bots.remove(user) else {
+            return;
+        };
+        if let Some(lobby) = self.lobbies.get_mut(&bot.room) {
+            lobby.members.retain(|member| member.user != user);
+        }
+        self.changed(&bot.room);
+        // The page shows the reason until the room changes again.
+        if let Err(error) = result {
+            tracing::warn!(error, "a seated bot stopped");
+            let name = self.usernames.get(user);
+            for (id, place) in &self.places {
+                if place.room() == bot.room
+                    && let Some(client) = self.clients.get(id)
+                {
+                    client.emit("bot_failed", (name, &error));
+                }
+            }
+        }
+    }
+
+    fn is_bot(&self, id: ClientId) -> bool {
+        self.bots.values().any(|bot| bot.client == Some(id))
+    }
+
+    /// Stops the bots of a room that no person is in.
+    fn clear(&mut self, room: &str) {
+        let has_person =
+            (self.places.iter()).any(|(id, place)| place.room() == room && !self.is_bot(*id));
+        if has_person {
+            return;
+        }
+        self.bots.retain(|_, bot| bot.room != room);
+        if let Some(lobby) = self.lobbies.get_mut(room) {
+            // The others leave when their connections close.
+            lobby.members.retain(|member| member.id.is_some());
+            if lobby.members.is_empty() {
+                self.lobbies.remove(room);
+            }
         }
     }
 
@@ -197,7 +427,8 @@ impl Rooms {
             && let Some(client) = self.clients.get(&id)
         {
             game.watch(id, client.clone());
-            self.places.insert(id, Place::Match(number));
+            let room = room.to_owned();
+            self.places.insert(id, Place::Match { number, room });
             return true;
         }
         false
@@ -212,10 +443,19 @@ impl Rooms {
             return;
         };
         lobby.votes.retain(|voter| *voter != id);
-        if wanted && lobby.members.iter().any(|(member, _)| *member == id) {
+        let members = &lobby.members;
+        // Whoever watches seated bots starts them.
+        let may_vote = members.iter().any(|it| it.id == Some(id))
+            || members.iter().all(|it| self.bots.contains_key(&it.user));
+        if wanted && may_vote {
             lobby.votes.push(id);
         }
-        if lobby.members.len() >= 2 && lobby.votes.len() == lobby.members.len() {
+        let is_ready = |it: &Member| it.id.is_some_and(|id| lobby.votes.contains(&id));
+        let is_bot = |id| self.bots.values().any(|bot| bot.client == Some(id));
+        if members.len() >= 2
+            && members.iter().all(is_ready)
+            && !lobby.votes.iter().all(|voter| is_bot(*voter))
+        {
             self.start(room);
         } else {
             self.notify(&room);
@@ -227,11 +467,9 @@ impl Rooms {
             return;
         };
         let players = (lobby.members.into_iter())
-            .filter_map(|(id, username)| {
-                self.clients
-                    .get(&id)
-                    .cloned()
-                    .map(|client| (id, client, username))
+            .filter_map(|Member { id, username, .. }| {
+                let id = id?;
+                Some((id, self.clients.get(&id)?.clone(), username))
             })
             .collect::<Vec<_>>();
         if players.len() < 2 {
@@ -247,8 +485,15 @@ impl Rooms {
         let number = self.next_match;
         self.next_match += 1;
         let clock = tokio::spawn(tick(self.messages.clone(), number, self.config.timing));
+        let place = || Place::Match {
+            number,
+            room: room.clone(),
+        };
         for (id, ..) in &players {
-            self.places.insert(*id, Place::Match(number));
+            self.places.insert(*id, place());
+        }
+        for id in &lobby.watchers {
+            self.places.insert(*id, place());
         }
         let mut game = Match::new(
             room,
@@ -261,7 +506,6 @@ impl Rooms {
         );
         for id in lobby.watchers {
             if let Some(client) = self.clients.get(&id) {
-                self.places.insert(id, Place::Match(number));
                 game.watch(id, client.clone());
             }
         }
@@ -269,21 +513,33 @@ impl Rooms {
     }
 
     fn leave(&mut self, id: ClientId) {
-        match self.places.remove(&id) {
+        let place = self.places.remove(&id);
+        if let Some(place) = &place
+            && !self.is_bot(id)
+            && self.bots.values().any(|bot| bot.room == place.room())
+        {
+            let (messages, room) = (self.messages.clone(), place.room().to_owned());
+            tokio::spawn(async move {
+                tokio::time::sleep(GRACE).await;
+                let _ = messages.send(Message::Deserted(room));
+            });
+        }
+        match place {
             Some(Place::Lobby(room)) => {
                 let Some(lobby) = self.lobbies.get_mut(&room) else {
                     return;
                 };
                 lobby.watchers.retain(|watcher| *watcher != id);
+                lobby.votes.retain(|voter| *voter != id);
                 let players = lobby.members.len();
-                lobby.members.retain(|(member, _)| *member != id);
+                lobby.members.retain(|member| member.id != Some(id));
                 if lobby.members.is_empty() && lobby.watchers.is_empty() {
                     self.lobbies.remove(&room);
                 } else if lobby.members.len() < players {
                     self.changed(&room);
                 }
             }
-            Some(Place::Match(number)) => {
+            Some(Place::Match { number, .. }) => {
                 let Some(game) = self.matches.get_mut(&number) else {
                     return;
                 };
@@ -324,7 +580,15 @@ impl Rooms {
         let Some(lobby) = self.lobbies.get(room) else {
             return;
         };
-        let index = |id| lobby.members.iter().position(|(member, _)| *member == id);
+        let index = |id| lobby.members.iter().position(|it| it.id == Some(id));
+        let which = |is: &dyn Fn(&Member) -> bool| -> Vec<usize> {
+            (0..lobby.members.len())
+                .filter(|index| is(&lobby.members[*index]))
+                .collect()
+        };
+        let bots = which(&|it| self.bots.contains_key(&it.user));
+        let loading = which(&|it| it.id.is_none());
+        let offers = self.config.bots.as_ref().map(|bots| &bots.names);
         let players: Vec<_> = (0..lobby.members.len()).collect();
         let teams: Vec<_> = players.iter().map(|player| player + 1).collect();
         let votes: Vec<_> = lobby
@@ -332,12 +596,9 @@ impl Rooms {
             .iter()
             .filter_map(|voter| index(*voter))
             .collect();
-        let usernames: Vec<_> = lobby.members.iter().map(|(_, username)| username).collect();
-        let everyone = lobby
-            .members
-            .iter()
-            .map(|(id, _)| id)
-            .chain(&lobby.watchers);
+        let usernames: Vec<_> = lobby.members.iter().map(|it| &it.username).collect();
+        let players_here = lobby.members.iter().filter_map(|it| it.id.as_ref());
+        let everyone = players_here.chain(&lobby.watchers);
         for id in everyone {
             let update = json!({
                 "isForcing": lobby.votes.contains(id),
@@ -350,6 +611,10 @@ impl Rooms {
                 "playerIndices": players,
                 "teams": teams,
                 "usernames": usernames,
+                // The official server does not send the rest.
+                "bots": bots,
+                "loading": loading,
+                "offers": offers,
             });
             if let Some(client) = self.clients.get(id) {
                 client.emit("queue_update", [update]);
@@ -386,9 +651,10 @@ mod tests {
             site: PathBuf::from("/tmp/shuai-test-unused"),
             seed: Some(1),
             timing: Timing::default(),
+            bots: None,
             duel: None,
         };
-        let task = tokio::spawn(run(config, messages.clone(), inbox));
+        let task = tokio::spawn(run(config, String::new(), messages.clone(), inbox));
         // Send events for an unregistered client ID before Joined; must not panic.
         for name in [
             "get_username",

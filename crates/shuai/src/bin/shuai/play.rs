@@ -14,10 +14,10 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::bot::Player;
-use crate::device::{ComputeArgs, Device};
+use crate::device::{Compute, ComputeArgs, Device};
 use crate::runs::{self, Game, Kind, Outcome, Run, Schedule};
 use crate::spec::Spec;
-use crate::{DEFAULT_PORT, ServeArgs};
+use crate::{DEFAULT_PORT, ServeArgs, seats};
 
 pub const GENERALS: &str = "https://ws.generals.io";
 
@@ -147,22 +147,33 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
             here,
             ..
         } => {
-            let (url, default_room) = if let Some(Server::Url(url)) = server {
-                (url, None)
-            } else {
-                let (url, is_new) = host(&here).await?;
-                opens_page = is_new;
-                (url, setting(Setting::Room).await?)
+            let default_room = match server {
+                Some(_) => None,
+                None => setting(Setting::Room).await?,
             };
             let room = (room.or(default_room)).unwrap_or_else(|| DEFAULT_ROOM.to_owned());
+            let bots = default_bot(bots).await?;
+            let url = if let Some(Server::Url(url)) = server {
+                url
+            } else {
+                let (url, new) = host(&here, bots[0].clone(), play.compute).await?;
+                opens_page = new.is_some();
+                let is_against_you = bots.len() == 1 && play.games.is_none();
+                match new {
+                    Some(server) if is_against_you => {
+                        return seat_you(server, &room_page(url, &room), shutdown).await;
+                    }
+                    Some(server) => drop(tokio::spawn(server.run())),
+                    None => {}
+                }
+                url
+            };
             let mut page = room_page(url.clone(), &room);
             page.set_query((bots.len() > 1).then_some("watch"));
             (bots, url, QueueMode::Custom(room), Some(page))
         }
     };
-    if specs.is_empty() {
-        specs.push(default_bot().await?);
-    }
+    specs = default_bot(specs).await?;
     let is_official = account.is_some();
     let names: Vec<_> = specs.iter().map(ToString::to_string).collect();
     if is_official {
@@ -170,26 +181,15 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
             spec.freeze()?;
         }
     }
-    let device = match play.compute.device {
-        Some(device) => device,
-        None => (setting(Setting::Device).await?)
-            .map_or(Ok(Device::DEFAULT), |name| Device::parse(&name))?,
-    };
-    let compute = play.compute.or(device);
+    let compute = compute(play.compute).await?;
     println!("Loading the bots");
-    // The device can take seconds to load, which would block the server.
-    let players =
-        tokio::task::spawn_blocking(move || Player::load(&specs, compute, specs.len(), true));
-    let players = players.await.into_diagnostic()??;
+    let players = load(specs, compute).await?;
     let run = is_official
         .then(|| record(&players, names, compute.device))
         .transpose()?;
     if let Some(page) = page {
         // An earlier page would show a room without the bots.
-        println!("Open {page}");
-        if opens_page {
-            crate::open_page(page.as_str());
-        }
+        show(&page, opens_page);
     }
     let mut known = account.or_else(|| identity_at(&endpoint));
     let sessions = players.iter().map(|player| {
@@ -210,6 +210,29 @@ pub async fn run(play: Play, shutdown: &CancellationToken) -> Result<()> {
     });
     futures_util::future::try_join_all(sessions).await?;
     Ok(())
+}
+
+/// Loads the bots on another thread, because a device can take seconds and block the server.
+async fn load(specs: Vec<Spec>, compute: Compute) -> Result<Vec<Player>> {
+    let load = move || Player::load(&specs, compute, specs.len(), true);
+    tokio::task::spawn_blocking(load).await.into_diagnostic()?
+}
+
+fn show(page: &Url, opens_page: bool) {
+    println!("Open {page}");
+    if opens_page {
+        crate::open_page(page.as_str());
+    }
+}
+
+/// Serves a room where the page seats the bot once you enter, and lets you choose another.
+async fn seat_you(
+    server: shuai_server::Server,
+    page: &Url,
+    shutdown: &CancellationToken,
+) -> Result<()> {
+    show(page, true);
+    crate::serve(server, shutdown).await
 }
 
 /// Returns the address of a room, whose name may hold any character.
@@ -234,25 +257,39 @@ fn record(players: &[Player], names: Vec<String>, device: Device) -> Result<Run>
     Run::create(Kind::Play, &name, names, inputs, schedule)
 }
 
-async fn setting(setting: Setting) -> Result<Option<String>> {
+pub async fn setting(setting: Setting) -> Result<Option<String>> {
     Store::open().await?.setting(setting).await
 }
 
-async fn default_bot() -> Result<Spec> {
-    (setting(Setting::Bot).await?)
-        .ok_or_else(|| miette!("name a bot, or choose a default with `shuai config bot <bot>`"))?
-        .parse()
-        .map_err(|error| miette!("{error}"))
+/// Returns the bots, or the default one if there are none.
+async fn default_bot(bots: Vec<Spec>) -> Result<Vec<Spec>> {
+    if !bots.is_empty() {
+        return Ok(bots);
+    }
+    let bot = (setting(Setting::Bot).await?)
+        .ok_or_else(|| miette!("name a bot, or choose a default with `shuai config bot <bot>`"))?;
+    Ok(vec![bot.parse().map_err(|error| miette!("{error}"))?])
 }
 
-/// Returns the address of the server on this computer, and whether this call started it.
-async fn host(args: &ServeArgs) -> Result<(Url, bool)> {
-    let (url, is_new) = match crate::bind(args).await {
-        Ok(server) => {
-            let url = server.url().into_diagnostic()?;
-            tokio::spawn(server.run());
-            (url, true)
-        }
+/// Fills in the default device.
+pub async fn compute(args: ComputeArgs) -> Result<Compute> {
+    let device = match args.device {
+        Some(device) => device,
+        None => (setting(Setting::Device).await?)
+            .map_or(Ok(Device::DEFAULT), |name| Device::parse(&name))?,
+    };
+    Ok(args.or(device))
+}
+
+/// Returns the address of the server on this computer, and the server if it did not run yet.
+async fn host(
+    args: &ServeArgs,
+    bot: Spec,
+    compute: ComputeArgs,
+) -> Result<(Url, Option<shuai_server::Server>)> {
+    let bots = seats::offer(Some(bot), compute).await?;
+    let (url, server) = match crate::bind(args, bots).await {
+        Ok(server) => (server.url().into_diagnostic()?, Some(server)),
         Err(error) if error.kind() == ErrorKind::AddrInUse => {
             let url = format!("http://127.0.0.1:{}", args.port);
             if args.seed.is_some() {
@@ -261,11 +298,11 @@ async fn host(args: &ServeArgs) -> Result<(Url, bool)> {
                 ));
             }
             println!("Using the server that already runs at {url}");
-            (url, false)
+            (url, None)
         }
         Err(error) => return Err(error).into_diagnostic(),
     };
-    Ok((url.parse().into_diagnostic()?, is_new))
+    Ok((url.parse().into_diagnostic()?, server))
 }
 
 /// Finds the account to play with at generals.io.
@@ -301,7 +338,7 @@ struct BotThoughts {
 }
 
 /// Plays the games of one bot. The ones with a `run` are at generals.io.
-async fn enter(player: &Player, session: Result<Session>, run: Option<&Run>) -> Result<()> {
+pub async fn enter(player: &Player, session: Result<Session>, run: Option<&Run>) -> Result<()> {
     session?
         .run(async |context: MatchContext<'_>| {
             let start = &context.start;

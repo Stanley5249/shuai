@@ -1,7 +1,7 @@
 <script lang="ts">
   import Controls from "../components/Controls.svelte";
   import Front from "../components/Front.svelte";
-  import Replays from "../components/Replays.svelte";
+  import Games from "../components/Games.svelte";
   import SideButton from "../components/SideButton.svelte";
   import { router } from "../route.svelte.ts";
   import { settings } from "../settings.svelte.ts";
@@ -17,7 +17,7 @@
 
 <main class="ground">
   <nav>
-    <SideButton label="Replays" icon="film" href="/replays" />
+    <SideButton label="Games" icon="film" href="/replays" />
     <SideButton label="Controls" icon="keys" onclick={() => (showsControls = true)} />
   </nav>
   <Front>
@@ -38,7 +38,7 @@
   </Front>
 </main>
 
-{#if showsReplays}<Replays />{/if}
+{#if showsReplays}<Games />{/if}
 {#if showsControls}<Controls onclose={() => (showsControls = false)} />{/if}
 
 <style>

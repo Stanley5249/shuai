@@ -100,6 +100,17 @@ impl Spec {
         &self.source
     }
 
+    /// Returns the same policy with another model.
+    pub fn with_model(&self, name: &str) -> Self {
+        if self.policy == Policy::Served {
+            return self.clone();
+        }
+        Self {
+            source: name.to_owned(),
+            ..self.clone()
+        }
+    }
+
     pub fn freeze(&mut self) -> Result<()> {
         if let Some(path) = self.model()? {
             self.source = shuai_store::models::freeze(&shuai_store::directory()?, &path)?

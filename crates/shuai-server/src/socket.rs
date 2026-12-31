@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio::time::MissedTickBehavior;
 
 const PING_INTERVAL: Duration = Duration::from_secs(25);
@@ -28,6 +29,12 @@ pub enum Message {
     Left(ClientId),
     /// The clock of a game.
     Tick(u64),
+    /// A seated bot, by user ID, ended by itself.
+    Stopped(String, Result<(), String>),
+    /// It is time to see whether anyone is still in a room.
+    Deserted(String),
+    /// Someone asks for the running games.
+    Games(oneshot::Sender<Value>),
 }
 
 /// An event from a client, with the ID of its acknowledgement if it wants one.

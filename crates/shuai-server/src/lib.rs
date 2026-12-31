@@ -4,6 +4,7 @@
 //! what they say to one task, which owns every room and game. So the rooms need no locks, and
 //! a client sees events in the order that they happened.
 
+mod bots;
 mod game;
 mod http;
 mod replays;
@@ -18,6 +19,7 @@ use shuai_sim::prelude::Setup;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
+pub use bots::{Bots, Playing, Seat};
 pub use game::Outcome;
 pub use replays::keep_thoughts;
 
@@ -32,6 +34,8 @@ pub struct Config {
     pub seed: Option<u64>,
     /// The pace of games.
     pub timing: Timing,
+    /// The bots that the page can seat.
+    pub bots: Option<Bots>,
     /// A single game that replaces the rooms and the page.
     pub duel: Option<Duel>,
 }
@@ -115,13 +119,14 @@ impl Server {
     /// # Errors
     /// Returns an error if the socket fails.
     pub async fn run(self) -> io::Result<()> {
+        let url = self.url()?;
         let Self { listener, config } = self;
         let (messages, inbox) = mpsc::unbounded_channel();
         let site = config.duel.is_none().then(|| config.site.clone());
         let app = http::router(messages.clone(), config.replays.clone(), site);
         tokio::select! {
             served = axum::serve(listener, app).into_future() => served,
-            () = rooms::run(config, messages, inbox) => Ok(()),
+            () = rooms::run(config, url, messages, inbox) => Ok(()),
         }
     }
 }

@@ -143,7 +143,7 @@ if game:
 PY
 ```
 
-Open the exported JSON on the page under Replays > Open File. The server checks the executed moves and winner against the simulator. JSON preserves the final tick even if both players waited. To share a standard `.gior`, run `cargo run -p shuai-train -- export-replay <game.json> <output.gior>`. Keep the JSON for trailing waits and keep original server files for audits.
+Open the exported JSON on the page under Games > Open File. The server checks the executed moves and winner against the simulator. JSON preserves the final tick even if both players waited. To share a standard `.gior`, run `cargo run -p shuai-train -- export-replay <game.json> <output.gior>`. Keep the JSON for trailing waits and keep original server files for audits.
 
 The trainer writes Parquet with Zstd level 1. DuckDB reads completed rounds directly, including older Snappy files. The trainer records all finished games, including timeouts.
 

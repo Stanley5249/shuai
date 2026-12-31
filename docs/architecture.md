@@ -135,7 +135,11 @@ clock ------> Tick --+-> rooms task -> Match -> Game
 connection <- packets <------------------+
 ```
 
-A few events are additions. `watch_private` lets a client watch a room and see the whole map. `visit_private` does the same while the room has a running game, and otherwise joins the room as a player. The page sends it, because our bots start again by themselves and play only against one opponent. `game_start` asks for `bot_thoughts` with `wants_thoughts`, except in a duel, and a client gets them after `show_thoughts`. The server keeps them with the replay, in `replays/<id>.thoughts.jsonl`. At generals.io nobody asks, so `shuai play` writes that file itself. The server ignores what it does not know, so clients of the official server work unchanged.
+A few events are additions. `watch_private` lets a client watch a room and see the whole map. `visit_private` does the same while the room has a running game, and otherwise joins the room as a player. The page sends it, because our bots start again by themselves and play only against one opponent.
+
+A room has two seats that the page can fill. `give_seat` puts one of the `offers` in a seat or leaves it open, and `take_seat` puts the client there. The rooms task keeps the seat, and `shuai` loads the bot, which then joins like any client. It plays every game of the room until someone takes its seat or no person has been in the room for ten seconds. A person or another client who joins a full room also takes the place of such a bot. Only the server knows which clients it seated, so a bot from another command stays. A browser on another site cannot reach the server, because it could start bots.
+
+`game_start` asks for `bot_thoughts` with `wants_thoughts`, except in a duel, and a client gets them after `show_thoughts`. The server keeps them with the replay, in `replays/<id>.thoughts.jsonl`. At generals.io nobody asks, so `shuai play` writes that file itself. The server ignores what it does not know, so clients of the official server work unchanged.
 
 The page has one kind of data, a `Frame`. `advance` makes the next frame from a `game_update`. A live game keeps the newest frame. A replay holds the updates a spectator would have seen. [Playback](../web/src/game/playback.svelte.ts) picks the update and indexes bot reports by turn and player. [ReplayFrames](../web/src/game/history.ts) decodes updates on demand. It keeps every 32nd frame so a rewind needs at most 31 updates. Each checkpoint includes the history of fallen generals. [Board](../web/src/components/Board.svelte) applies the selected player's fog without changing the stored frame.
 
@@ -145,7 +149,7 @@ Room (connecting -> lobby -> playing -> over) -> Live -> Frame -+
 GET /api/replays/<id> -> Playback ---------------------> Frame -+
 ```
 
-`Room` is the only owner of the socket and the only place that changes the stage. The page lists the games in the `replays` folder, where the arena saves up to ten losses or draws.
+`Room` is the only owner of the socket and the only place that changes the stage. The page lists the running games of the server and the games in the `replays` folder, where the arena saves up to ten losses or draws.
 
 See [the UI guide](ui.md) for controls, layout and styling.
 
@@ -185,6 +189,7 @@ shuai account export | ssh <host> shuai account import
 
 | Term | Meaning |
 | --- | --- |
+| seat | A place in a game. In a room, a person can give one of the first two to a bot |
 | spectator | A client that sees the whole map of a room and cannot move |
 | frame | The board of one turn as the page shows it |
 | match | One played game, from `game_start` to `game_over`. Session and gameplay use this |

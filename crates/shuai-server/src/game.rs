@@ -95,6 +95,15 @@ impl Match {
         self.phase == Phase::Over
     }
 
+    /// Describes a running game for the list on the page.
+    pub fn summary(&self) -> Value {
+        json!({
+            "room": self.room,
+            "usernames": self.usernames,
+            "turns": self.game.turn(),
+        })
+    }
+
     /// Adds a spectator, who sees the whole map from now on.
     pub fn watch(&mut self, id: ClientId, client: Client) {
         let mut viewer = Viewer::new(id, client, None);

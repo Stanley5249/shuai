@@ -14,16 +14,16 @@ just build-web
 cargo shuai play custom path/to/model.safetensors
 ```
 
-This starts a server on your computer, connects the bot and opens the page in your browser. Press Force Start there. The page looks and plays like generals.io, and "Bot Thoughts" draws where the bot expects your general and which moves it prefers.
+This starts a server on your computer and opens the page in your browser, where the bot sits opposite you. Press Start there. Under the button you can choose another bot, or let two bots play and watch them. The page looks and plays like generals.io, and "Bot Thoughts" draws where the bot expects your general and which moves it prefers.
 
-`cargo shuai` builds and runs the `shuai` command. Name two bots to watch them play each other.
+`cargo shuai` builds and runs the `shuai` command.
 
 | Command | What it does |
 | --- | --- |
 | `cargo shuai play` | Play against the default bot on this computer |
 | `cargo shuai play custom [bot] [bot]` | Play a custom game against a bot, or watch two. `--server generals.io` plays there |
 | `cargo shuai play 1v1 [bot]` | Let a bot queue for the 1v1 of generals.io |
-| `cargo shuai serve` | Run only the server and its page |
+| `cargo shuai serve` | Run the server without opening the page |
 | `cargo shuai arena <bot> <bot>...` | Compare a bot with others at full speed, without a server |
 | `cargo shuai duel <bot> <bot> --seed <seed>` | Play [formal games](docs/evaluation.md#test-a-frozen-candidate) between processes and audit them |
 | `cargo shuai config` | Show the default account, bot and room, or change one |
@@ -37,7 +37,7 @@ Every command takes the same `<bot>`, a network with an optional policy before i
 | `planned:L20000` | The network with a planned opening and tactical checks        |
 | `rollout:L20000` | Plays likely moves forward before it decides. The strongest   |
 
-The page also lists saved replays and opens `.gior` files and replay IDs from generals.io. Replays of games that a bot played from this computer also show its thoughts, move by move.
+The page also lists running games and saved replays, and opens `.gior` files and replay IDs from generals.io. Replays of games that a bot played from this computer also show its thoughts, move by move.
 
 ## Choose a device
 
