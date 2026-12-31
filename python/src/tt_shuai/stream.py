@@ -29,8 +29,17 @@ HALVES = 2
 # One of so many boards of each half also gets an answer from the rival. Each core gathers an equal
 # run of boards, so a chip needs a multiple of 64. `device.rs` agrees.
 RIVAL_STRIDE = 4
+# Numbers of a page of answers. A page of one token is so small that the read takes twice as long.
+PAGE_NUMBERS = 16 * OUTPUTS
 WORK, MOVE = 0, 1
 type Numbers = npt.NDArray[np.uint32]
+
+
+def leave_answers(out: ttnn.Tensor) -> ttnn.Tensor:
+    """Stores answers in the order of the tokens, in pages that the host reads quickly."""
+    rows = ttnn.untilize(out, use_multicore=True, memory_config=DRAM)
+    count = int(rows.shape[-2]) * int(rows.shape[-1])
+    return ttnn.reshape(rows, (1, 1, count // PAGE_NUMBERS, PAGE_NUMBERS))
 
 
 @dataclasses.dataclass
@@ -86,11 +95,11 @@ class Stream:
         self.order = order
         rows = self.share * TOKENS
 
-        def host(tensor: torch.Tensor) -> list[ttnn.Tensor]:
+        def host(tensor: torch.Tensor, columns: int) -> list[ttnn.Tensor]:
             """Wraps each half of the shared memory without a copy."""
             return [
                 ttnn.from_torch(
-                    half.view(self.chips, 1, rows, -1),
+                    half.view(self.chips, 1, -1, columns),
                     layout=ttnn.ROW_MAJOR_LAYOUT,
                     mesh_mapper=mapper(mesh, shard=0),
                 )
@@ -117,8 +126,8 @@ class Stream:
             ]
             for half in flat[:words].chunk(HALVES)
         ]
-        self.host_outputs = host(outputs)
-        self.host_slopes = host(slopes)
+        self.host_outputs = host(outputs, PAGE_NUMBERS)
+        self.host_slopes = host(slopes, OUTPUTS)
         self.slots = [
             [
                 allocate(
@@ -171,7 +180,7 @@ class Stream:
             ]
             self.host_rival = [
                 ttnn.from_torch(
-                    half.view(self.chips, 1, count * TOKENS, -1),
+                    half.view(self.chips, 1, -1, PAGE_NUMBERS),
                     layout=ttnn.ROW_MAJOR_LAYOUT,
                     mesh_mapper=mapper(mesh, shard=0),
                 )
@@ -318,13 +327,12 @@ class Stream:
             )
 
         def answer(half: int) -> ttnn.Tensor:
-            out = model.answer(self._inputs(half))
-            return ttnn.untilize(out, use_multicore=True, memory_config=DRAM)
+            return leave_answers(model.answer(self._inputs(half)))
 
         def learn(half: int) -> tuple[ttnn.Tensor, list[Any]]:
             tape: list[Any] = []
             out = model.forward(self._inputs(half), tape)
-            return ttnn.untilize(out, use_multicore=True, memory_config=DRAM), tape
+            return leave_answers(out), tape
 
         def backward(half: int, tape: list[Any]) -> dict[str, ttnn.Tensor]:
             return model.backward(
@@ -345,8 +353,7 @@ class Stream:
                 dram = ttnn.to_memory_config(boards, DRAM)
                 free(boards)
                 boards = dram
-            out = self.rival.answer(boards)
-            return ttnn.untilize(out, use_multicore=True, memory_config=DRAM)
+            return leave_answers(self.rival.answer(boards))
 
         # Every program has to exist before the first trace.
         warm = [answer(0), learn(0)]
