@@ -47,6 +47,23 @@ The worker now reshapes answers to pages of 16 tokens, which costs 0.08 ms. Fort
 
 For the overlap, inputs moved to the queue of the traces, where each write waited for the running trace. The recordings are flights 606 and 607. CPU games beside the trainer made a round up to 15% slower, so time both alone.
 
+## Can the observations leave earlier?
+
+Yes. A round now takes 0.610 seconds instead of 0.655, again with the same metrics bit for bit over 40 rounds. The numbers above looked like a slow read, but flight 606 showed a loop of steps that each wait for the one before. For each half of the boards the host plays the games, writes about 6 MB to each chip, waits for the answers and reads them. Reading later made this loop longer, which is why the last row of the table is slower.
+
+The trainer used to write only when all boards of a half were ready, which kept the queue busy for 1.2 ms. The worker now sends each chunk of 1 MB when both chips have filled it, and the host fills the chunks of both chips in turn. It also reuses the tables that say where each board lies.
+
+| Version                                      |    Play | Whole round |
+| -------------------------------------------- | ------: | ----------: |
+| Write when all boards are ready              | 0.403 s |     0.655 s |
+| Write each full chunk                        | 0.354 s |     0.610 s |
+| The same, built with LTO for this processor  | 0.351 s |     0.603 s |
+| The same, with 16 instead of 12 host threads | 0.347 s |     0.603 s |
+
+The last two stay out, because they save 1%. In flight 625 one half took 1.9 ms on the host, 2.0 ms on the card and about 0.55 ms to read, and a new half started every 2.75 ms. The reads share a queue with the traces, so those two already fill 94% of the time. During learning the card computes for 12.6 of every 12.9 ms.
+
+The trainer needs cores 0 to 11 for the games and some of cores 12 to 15 for the worker. An arena with four threads on cores 16 to 19 made a round 2% slower. With eight threads on cores 12 to 19 a round took 80% longer. The arena binds its threads to cores when it starts, so moving it later has no effect.
+
 ## Development games
 
 The AVX2 arena changes in `9a3534d` and `10faa20` kept game outcomes and tick counts fixed in the following comparisons. The first two used v24-base rounds 60 and 40. The search comparison used round 60 on both sides.

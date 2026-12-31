@@ -162,7 +162,18 @@ Yes, with one seed. Both started from `M6000`, had the same settings and trained
 | `N12000` against the third cycle | 909-689-2 | 56.9% [54.7, 59.2] |  |
 | 9,000 more rounds, `N21000`, against `N12000` | 919-678-3 | 57.5% [55.2, 59.7] | +2.4 [0.9, 3.8] |
 
-`N12000` also beat L20000 by 543-256-1, or 67.9% [64.6, 71.1]. The learning rate falls to a tenth over each run, so short arms spend much of their time at a low rate. That may be why they gain less.
+`N12000` also beat L20000 by 543-256-1, or 67.9% [64.6, 71.1]. `N21000` then met four older networks on 400 new map pairs each, with search off:
+
+| Opponent | Wins, losses, draws | Win rate           |
+| -------- | ------------------: | ------------------ |
+| `M6000`  |           537-261-2 | 67.1% [64.1, 70.1] |
+| `L20000` |           593-206-1 | 74.1% [71.1, 77.0] |
+| V4800    |            727-72-1 | 90.9% [88.8, 92.9] |
+| V2000    |            753-45-2 | 94.1% [92.5, 95.8] |
+
+It also played Human.exe `8e41f13` with `planned:` on the 100 map pairs that [V4800 and `L20000` had played](2026-12-29-strategy.md#is-it-stronger-against-humanexe). It won 187 of 200 games, or 93.5% [90.0, 96.5]. `L20000` had won 179 and V4800 121. The gain over `L20000` is 4.0 points [-1.2, 9.2], so Human.exe no longer separates strong networks. The maps are generated, so this is not a formal result. The run is `2026-12-31-151136-duel-ec8c0096c054-planned-human`. A first start on the same maps was stopped after eight games and is not counted, because a timing test had paused it.
+
+The learning rate falls to a tenth over each run, so short arms spend much of their time at a low rate. That may be why they gain less.
 
 In training, its win rate against five fixed older networks rose from 61% to 75%, and the error of the value fell from 0.030 to 0.027 after a rise to 0.034. The win rate in the metrics also counts snapshots of the same run, which get stronger, so it hides part of this.
 
