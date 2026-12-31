@@ -6,9 +6,12 @@ const here = () => readRoute(new URL(location.href));
 
 class Router {
   route = $state.raw(here());
+  /** The room of PLAY: the last one, such as the room that `shuai play` opened. */
+  room = "shuai";
 
   constructor() {
-    addEventListener("popstate", () => (this.route = here()));
+    this.#enter();
+    addEventListener("popstate", () => this.#enter());
     // Links work as in any page, but do not load it again.
     addEventListener("click", (event: MouseEvent) => {
       const link = event.target instanceof Element ? event.target.closest("a") : null;
@@ -28,7 +31,12 @@ class Router {
 
   go(address: string) {
     history.pushState(null, "", address);
+    this.#enter();
+  }
+
+  #enter() {
     this.route = here();
+    if (this.route.name === "game") this.room = this.route.room;
   }
 }
 

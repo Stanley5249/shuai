@@ -11,7 +11,7 @@
 
   function play(event: SubmitEvent) {
     event.preventDefault();
-    router.go("/games/shuai");
+    router.go(`/games/${encodeURIComponent(router.room)}`);
   }
 </script>
 

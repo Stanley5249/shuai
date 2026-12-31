@@ -167,11 +167,16 @@ async fn online(command: Command) -> Result<()> {
                 Some(bot) => bot,
                 None => default_bot().await?,
             };
-            let mut entry = Entry::new(args.at, args.room, args.matches, user_id);
+            let room = match &args.at {
+                At::Local(_) => Some(local_room(args.room).await?),
+                At::Generals | At::Other(_) => args.room,
+            };
+            let mut entry = Entry::new(args.at, room, args.matches, user_id);
             if args.ladder {
                 entry = entry.on_ladder()?;
             }
-            join::run(&[bot], &entry, compute(args.compute).await?, &shutdown).await?;
+            let compute = compute(args.compute).await?;
+            join::run(&[bot], &entry, compute, &shutdown, || {}).await?;
         }
         Command::Play(args) => {
             tokio::spawn(cancel_on_ctrl_c(shutdown.clone()));
@@ -238,6 +243,15 @@ async fn default_bot() -> Result<Spec> {
         .map_err(|error| miette!("{error}"))
 }
 
+/// Fills in the default room of this computer.
+async fn local_room(room: Option<String>) -> Result<String> {
+    Ok(match room {
+        Some(room) => room,
+        None => (Store::open().await?.setting(Setting::Room).await?)
+            .unwrap_or_else(|| DEFAULT_ROOM.to_owned()),
+    })
+}
+
 async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
     let compute = compute(args.compute).await?;
     let bots = if args.bots.is_empty() {
@@ -245,11 +259,7 @@ async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
     } else {
         args.bots
     };
-    let room = match args.room {
-        Some(room) => room,
-        None => (Store::open().await?.setting(Setting::Room).await?)
-            .unwrap_or_else(|| DEFAULT_ROOM.to_owned()),
-    };
+    let room = local_room(args.room).await?;
     let mut url = format!("http://127.0.0.1:{}", args.server.port);
     match bind(&args.server).await {
         Ok(server) => {
@@ -269,10 +279,13 @@ async fn play(args: PlayArgs, shutdown: &CancellationToken) -> Result<()> {
         None,
         None,
     );
-    let joining = join::run(&bots, &entry, compute, shutdown);
-    println!("Open {page}");
-    open_page(&page);
-    joining.await
+    println!("Loading the bots");
+    // An earlier page would show a room without them, and ask the user for a bot.
+    let ready = || {
+        println!("Open {page}");
+        open_page(&page);
+    };
+    join::run(&bots, &entry, compute, shutdown, ready).await
 }
 
 async fn bind(args: &ServeArgs) -> std::io::Result<Server> {

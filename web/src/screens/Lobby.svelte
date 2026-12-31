@@ -36,6 +36,9 @@
     setTimeout(() => (copying = "ready"), 2000);
   }
   const address = $derived(`/games/${encodeURIComponent(room.name)}`);
+  const command = $derived(
+    "cargo shuai join" + (room.name === "shuai" ? "" : ` --room ${room.name}`),
+  );
   const invite = $derived(new URL(address, location.origin).href);
 </script>
 
@@ -55,7 +58,7 @@
         Press Ctrl+C to copy the link
       {:else if lobby && isAlone && !status}
         Invite a player, or run
-        <code>shuai join &lt;weights&gt;{room.name === "shuai" ? "" : ` --room ${room.name}`}</code>
+        <code>{command}</code>
       {:else}
         {status}
       {/if}

@@ -112,6 +112,11 @@ impl Rooms {
                     self.join(id, &room, &user);
                 }
             }
+            "visit_private" => {
+                if let (Some(room), Some(user)) = (text(0), text(1)) {
+                    self.visit(id, &room, &user);
+                }
+            }
             "watch_private" => {
                 if let Some(room) = text(0) {
                     self.watch(id, &room);
@@ -162,11 +167,30 @@ impl Rooms {
         self.changed(room);
     }
 
+    /// Lets a client watch the running game of a room, or else join the next one. A person who
+    /// joined during a game would hold up its bots, which start the next one by themselves.
+    fn visit(&mut self, id: ClientId, room: &str, user: &str) {
+        self.leave(id);
+        if !self.watch_running(id, room) {
+            self.join(id, room, user);
+        }
+    }
+
     /// Lets a client watch the running game of a room, or else the next one.
     fn watch(&mut self, id: ClientId, room: &str) {
         self.leave(id);
-        if self.config.duel.is_some() {
+        if self.config.duel.is_some() || self.watch_running(id, room) {
             return;
+        }
+        (self.lobbies.entry(room.to_owned()).or_default().watchers).push(id);
+        self.places.insert(id, Place::Lobby(room.to_owned()));
+        self.notify(room);
+    }
+
+    /// Returns `false` if the room has no running game.
+    fn watch_running(&mut self, id: ClientId, room: &str) -> bool {
+        if self.config.duel.is_some() {
+            return false;
         }
         let running = (self.matches.iter_mut())
             .filter(|(_, game)| game.room == room && !game.is_over())
@@ -176,11 +200,9 @@ impl Rooms {
         {
             game.watch(id, client.clone());
             self.places.insert(id, Place::Match(number));
-            return;
+            return true;
         }
-        (self.lobbies.entry(room.to_owned()).or_default().watchers).push(id);
-        self.places.insert(id, Place::Lobby(room.to_owned()));
-        self.notify(room);
+        false
     }
 
     fn vote(&mut self, id: ClientId, wanted: bool) {
@@ -366,6 +388,7 @@ mod tests {
             "get_username",
             "set_username",
             "join_private",
+            "visit_private",
             "watch_private",
         ] {
             messages

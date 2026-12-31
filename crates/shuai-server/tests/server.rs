@@ -170,6 +170,15 @@ async fn clients_play_while_another_watches_and_the_replay_stays() {
     first.emit(json!(["bot_thoughts", { "win": 0.5 }])).await;
     assert_eq!(late.next("bot_thoughts").await, seat);
 
+    // A visitor watches a running game, and joins a room without one.
+    let mut visitor = Player::connect(&server, "visitor").await;
+    let user = visitor.user();
+    visitor.emit(json!(["visit_private", "room", user])).await;
+    assert_eq!(visitor.next("game_start").await["playerIndex"], -1);
+    visitor.emit(json!(["visit_private", "empty", user])).await;
+    let lobby = visitor.next("queue_update").await;
+    assert_eq!(lobby["usernames"], json!(["visitor"]));
+
     second.emit(json!(["surrender"])).await;
     assert_eq!(second.next("game_lost").await, json!({ "surrender": true }));
     second.next("game_over").await;

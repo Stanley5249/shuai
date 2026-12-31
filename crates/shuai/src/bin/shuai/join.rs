@@ -22,7 +22,7 @@ use crate::spec::Spec;
 
 pub const GENERALS: &str = "https://ws.generals.io";
 
-/// The room of `shuai play`, which the page also offers first.
+/// The room of `play` and `join` here, unless the settings name another. The page also offers it.
 pub const DEFAULT_ROOM: &str = "shuai";
 
 /// Which server a bot joins.
@@ -161,12 +161,14 @@ impl Journal {
     }
 }
 
-/// Plays with every bot until shutdown, or until all have played their matches.
+/// Plays with every bot until shutdown, or until all have played their matches. It calls `ready`
+/// once the bots are loaded and about to join.
 pub async fn run(
     specs: &[Spec],
     entry: &Entry,
     compute: Compute,
     shutdown: &CancellationToken,
+    ready: impl FnOnce(),
 ) -> Result<()> {
     // The device can take seconds to load, which would block the server of `play`.
     let mut owned = specs.to_vec();
@@ -198,6 +200,7 @@ pub async fn run(
         })
         .transpose()?;
     println!("Joining {}", entry.endpoint());
+    ready();
     let sessions = players
         .iter()
         .map(|player| connect(player, entry, run.as_ref(), shutdown));

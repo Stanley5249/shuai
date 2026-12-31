@@ -106,8 +106,7 @@ async function serve(page: Page) {
       const text = String(message);
       if (text === "40") socket.send('40{"sid":"a"}');
       if (text.startsWith("42")) sent.push(text.slice(2));
-      if (text.startsWith('42["join_private"') || text.startsWith('42["watch_private"'))
-        send("queue_update", lobby);
+      if (/^42\["(join|visit|watch)_private"/.test(text)) send("queue_update", lobby);
     });
     socket.send('0{"sid":"a","upgrades":[],"pingInterval":25000,"pingTimeout":20000}');
   });
@@ -596,7 +595,8 @@ try {
       send("queue_update", { ...lobby, lobbyIndex: 0, usernames: ["Guest"], numForce: [] });
       await page.getByText("Invite a player, or run").waitFor();
     });
-    await page.getByText("shuai join <weights>", { exact: true }).waitFor();
+    await page.getByText("cargo shuai join", { exact: true }).waitFor();
+    assert(sent.some((event) => event.startsWith('["visit_private","shuai"')));
     assert(await vote.isDisabled());
     const crowd = Array.from({ length: 16 }, (_, seat) => `Player number ${seat}`);
     send("queue_update", { ...lobby, usernames: crowd, playerColors: [...crowd.keys()] });
@@ -793,7 +793,7 @@ try {
     await page.keyboard.press("w");
     assert.equal(sent.filter((event) => event.startsWith('["attack"')).length, attacks);
     send("game_over");
-    await page.getByRole("button", { name: "Watch Next" }).click();
+    await page.getByRole("button", { name: "Next Game" }).click();
     await page.getByText("Waiting for the players to start").waitFor();
   }
 
@@ -812,6 +812,14 @@ try {
     await page.getByText("Green won.").waitFor();
   }
 
+  /** The menu leads back to the room that a command opened, not to the default one. */
+  async function checkLastRoom() {
+    await page.goto(`${site}/games/other`);
+    await page.getByRole("link", { name: "Exit" }).click();
+    await page.getByRole("button", { name: "PLAY" }).click();
+    await page.waitForURL(`${site}/games/other`);
+  }
+
   await checkMenu();
   await checkSharpness();
   await openSavedReplay();
@@ -822,6 +830,7 @@ try {
   await checkMatch();
   await checkSpectator();
   await checkThreePlayers();
+  await checkLastRoom();
 
   assert.deepEqual(
     [...errors].map(([error, width]) => `${error}${width ? ` at ${width}px` : ""}`),

@@ -24,7 +24,7 @@
     if (stage.name === "over") return "Game Over";
     return "Watching";
   });
-  const again = $derived(room.isSpectator ? "Watch Next" : "Play Again");
+  const again = $derived(live.player === undefined ? "Next Game" : "Play Again");
   const replay = $derived(`/replays/${encodeURIComponent(live.start.replay_id)}`);
   const marks = $derived({
     cursor: isPlaying ? live.cursor : undefined,

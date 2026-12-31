@@ -94,15 +94,19 @@ export class Room {
     return "live" in this.stage ? this.stage.live : undefined;
   }
 
-  /** Enters the lobby, again after a game. */
+  /**
+   * Enters the lobby, again after a game. A newcomer watches the game that already runs, because
+   * a player who waits in the lobby would hold up its bots.
+   */
   join() {
+    const hasPlayed = this.#live !== undefined && this.#live.player !== undefined;
     this.stage = { name: "connecting" };
     if (this.isSpectator) {
       this.#socket.emit("watch_private", this.name);
       return;
     }
     if (settings.username) this.#socket.emit("set_username", settings.userId, settings.username);
-    this.#socket.emit("join_private", this.name, settings.userId);
+    this.#socket.emit(hasPlayed ? "join_private" : "visit_private", this.name, settings.userId);
   }
 
   forceStart(wanted: boolean) {

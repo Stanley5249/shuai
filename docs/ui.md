@@ -31,6 +31,10 @@ Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Com
 
 ## Play, watch and replay
 
+The command line brings the bots and the page shows them. `shuai play` loads its bots, joins their room and only then opens the page there. PLAY goes back to the last room, which is `shuai` in a new tab.
+
+If a game already runs in the room, a newcomer watches it. A person in the lobby would be a third player, for whom our bots wait but against whom they do not play. After the game, Next Game follows the bots, or leads to the lobby if they are gone. Watch is for the time before a game, and `?watch` in an address does the same.
+
 In a private room, the first player waits without a start button. A second player makes Force Start available. Each player votes independently. A spectator has no vote.
 
 The result hides the dock and the Bot Thoughts switch but keeps their space, so closing the result does not move the map. The result takes focus so a held key cannot start another game. X or Escape closes the result. A player who lost to one of several opponents can keep watching, and the last message then names the winner. The final board stays open with Play Again and Watch Replay in the dock. Watch Replay opens another tab. Play Again takes just that client back to the room. Use the next lobby update for votes. If a player loses while the match continues, Keep Watching dismisses the defeat message.
@@ -127,7 +131,7 @@ Live play shows the latest report of each bot for two updates, because an older 
 | --- | --- |
 | Contrast | Buttons use teal text on pale teal when hovered. |
 | Menu and settings | Play goes straight to the local room. Replays and Controls replace the account, social, tournament, leaderboard, shop and settings menus. No ads, chat, announcements or language switch. |
-| Lobby | Show a local room link and the names of up to 16 players. Exit returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. Run `shuai join <weights>` for the default room or add `--room <name>`. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch in the room. |
+| Lobby | Show a local room link and the names of up to 16 players. Exit returns to the menu. Force Start shows the vote count. While waiting for another player, the lobby shows how to add a bot. It names `cargo shuai join`, which takes the default bot, and adds `--room <name>` in another room. Room options, team selection, host transfer, public rooms, custom maps and the map editor are outside this client. Spectators enter through Watch in the room. |
 | Board | Use the local simulator's terrain, custom vector symbols and local player colors. The turn strip also holds Surrender or Exit. Your seat is marked "You". No rank column. The map fits between the controls. The Bot Thoughts switch sits below the scores in both live games and replays. Spectators can select a POV when the server supplies visibility. |
 | Results | Show the local server's result and reason. Cap the width at 400px or 94% of the viewport, whichever is less. Long names wrap and short windows scroll inside the dialog. Spectators can go on with the next game. The client does not offer account actions or chat history. |
 | Replay | A local file picker and filter replace profile history. POV reset, bot reports and 25x speed are local additions. The options hold less frequent actions. The options key shows the current speed. The spacebar button shows Play, Pause or Restart. There is no key to hide the controls, because they lie beside the map and cover nothing. There is no editing, GIF export, share action or map download. |

@@ -135,7 +135,7 @@ clock ------> Tick --+-> rooms task -> Match -> Game
 connection <- packets <------------------+
 ```
 
-A few events are additions. `watch_private` lets a client watch a room and see the whole map. Bots of the `shuai` command send `bot_thoughts`, and a client gets them after `show_thoughts`. `shuai join` also keeps the thoughts in `replays/<id>.thoughts.jsonl` for games here and at generals.io, and the server sends them with the replay. The server ignores what it does not know, so clients of the official server work unchanged.
+A few events are additions. `watch_private` lets a client watch a room and see the whole map. `visit_private` does the same while the room has a running game, and otherwise joins the room as a player. The page sends it, because our bots start again by themselves and play only against one opponent. Bots of the `shuai` command send `bot_thoughts`, and a client gets them after `show_thoughts`. `shuai join` also keeps the thoughts in `replays/<id>.thoughts.jsonl` for games here and at generals.io, and the server sends them with the replay. The server ignores what it does not know, so clients of the official server work unchanged.
 
 The page has one kind of data, a `Frame`. `advance` makes the next frame from a `game_update`. A live game keeps the newest frame. A replay holds the updates a spectator would have seen. [Playback](../web/src/game/playback.svelte.ts) picks the update and indexes bot reports by turn and player. [ReplayFrames](../web/src/game/history.ts) decodes updates on demand. It keeps every 32nd frame so a rewind needs at most 31 updates. Each checkpoint includes the history of fallen generals. [Board](../web/src/components/Board.svelte) applies the selected player's fog without changing the stored frame.
 
