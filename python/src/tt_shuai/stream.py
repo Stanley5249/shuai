@@ -150,6 +150,7 @@ class Stream:
             )
             for _ in range(HALVES)
         ]
+        self.host_index = [self._shared_fields(self.share) for _ in range(HALVES)]
         self.addresses = np.array(
             [[chunk.buffer_address() for chunk in slot] for slot in self.slots],
             dtype=np.uint32,
@@ -157,6 +158,8 @@ class Stream:
         # The address, first word and length of every board on the card.
         self.where = np.zeros(((ticks + 1) * self.boards, FIELDS), dtype=np.uint32)
         self.where[:, 0] = self.addresses[0, 0]
+        # The chunks of each half that left before the rest of its observations was ready.
+        self.sent: list[set[int]] = [set() for _ in range(HALVES)]
         self.kept: list[Any] = []
         self.done: list[Any] = []
         # The backward pass of each half, which still reads its index.
@@ -178,6 +181,7 @@ class Stream:
                 )
                 for _ in range(HALVES)
             ]
+            self.host_rival_index = [self._shared_fields(count) for _ in range(HALVES)]
             self.host_rival = [
                 ttnn.from_torch(
                     half.view(self.chips, 1, -1, PAGE_NUMBERS),
@@ -248,6 +252,13 @@ class Stream:
             )
             ttnn.copy_host_to_device_tensor(self._words(table), index, cq_id=WORK)
             self.move_index.append(index)
+
+    def _shared_fields(self, share: int) -> tuple[Numbers, ttnn.Tensor]:
+        """Returns the fields of boards and a host tensor over the same memory."""
+        table = np.zeros(self.chips * share * FIELDS, dtype=np.uint32)
+        return table, self._words(
+            torch.from_numpy(table).view(self.chips, 1, 1, FIELDS * share)
+        )
 
     def _words(self, table: torch.Tensor) -> ttnn.Tensor:
         return ttnn.from_torch(
@@ -425,26 +436,23 @@ class Stream:
         chip = wanted % self.boards // self.share % self.chips
         if (chip != np.arange(len(wanted)) // self.share).any():
             raise ValueError("a batch asks a chip for a board that the other one holds")
-        table = torch.from_numpy(
-            self.where[wanted].reshape(self.chips, 1, 1, FIELDS * self.share)
-        )
-        host = ttnn.from_torch(
-            table,
-            dtype=ttnn.uint32,
-            layout=ttnn.ROW_MAJOR_LAYOUT,
-            mesh_mapper=mapper(self.mesh, shard=0),
-        )
+        self._send_fields(half, self.where[wanted])
+
+    def _send_fields(self, half: int, fields: Numbers) -> None:
+        table, host = self.host_index[half]
+        table[:] = fields.reshape(-1)
         if self.reading[half] is not None:
             ttnn.wait_for_event(MOVE, self.reading[half])
             self.reading[half] = None
         ttnn.copy_host_to_device_tensor(host, self.index[half], cq_id=MOVE)
 
     def _send_rival(self, half: int, base: int) -> None:
-        wanted = base + np.arange(RIVAL_STRIDE - 1, self.boards // HALVES, RIVAL_STRIDE)
-        table = torch.from_numpy(self.where[wanted].reshape(self.chips, 1, 1, -1))
-        ttnn.copy_host_to_device_tensor(
-            self._words(table), self.rival_index[half], cq_id=MOVE
-        )
+        size = self.boards // HALVES
+        table, host = self.host_rival_index[half]
+        table[:] = self.where[base : base + size][
+            RIVAL_STRIDE - 1 :: RIVAL_STRIDE
+        ].reshape(-1)
+        ttnn.copy_host_to_device_tensor(host, self.rival_index[half], cq_id=MOVE)
 
     def _send_dream(self, wanted: Numbers, batch: int) -> None:
         """Sends where the first boards of a dream are, and the moves that follow."""
@@ -473,23 +481,33 @@ class Stream:
         )
         return ttnn.record_event(self.mesh, queue)
 
+    def send_chunk(self, tick: int, half: int, chunk: int) -> None:
+        """Sends a full chunk of `tick` while the host fills the next ones."""
+        ttnn.copy_host_to_device_tensor(
+            self.host_chunks[half][chunk],
+            self.slots[tick * HALVES + half][chunk],
+            cq_id=MOVE,
+        )
+        self.sent[half].add(chunk)
+
     def play(self, tick: int, half: int, chunks: int) -> Any:
         """Keeps the inputs of a half as `tick` and starts to answer them.
 
         Returns the event after which the outputs are in shared memory.
         """
         slot = tick * HALVES + half
-        for source, target in zip(
-            self.host_chunks[half][:chunks], self.slots[slot], strict=False
-        ):
-            ttnn.copy_host_to_device_tensor(source, target, cq_id=MOVE)
+        for chunk in range(chunks):
+            if chunk not in self.sent[half]:
+                self.send_chunk(tick, half, chunk)
+        self.sent[half].clear()
         size = self.boards // HALVES
         base = tick * self.boards + half * size
         chunk, first, words = self.fields[half].T
-        self.where[base : base + size] = np.stack(
-            [self.addresses[slot][chunk], first, words], axis=1
-        )
-        self._send_index(half, np.arange(base, base + size, dtype=np.uint32))
+        where = self.where[base : base + size]
+        where[:, 0] = self.addresses[slot][chunk]
+        where[:, 1] = first
+        where[:, 2] = words
+        self._send_fields(half, where)
         if self.rivals:
             self._send_rival(half, base)
         self._after(MOVE, WORK)

@@ -185,6 +185,9 @@ def _serve_stream(
         if not stripped:
             continue
         cmd_head = stripped.split(maxsplit=1)
+        if cmd_head[0] == "chunk":
+            stream.send_chunk(*map(int, cmd_head[1].split()))
+            continue
         if cmd_head[0] in {"save_checkpoint", "load_checkpoint"} and len(cmd_head) == 2:
             waiter.drain()
             ttnn.synchronize_device(mesh)

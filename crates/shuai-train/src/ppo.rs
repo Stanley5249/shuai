@@ -1833,6 +1833,27 @@ impl League {
     }
 }
 
+/// Takes one item of each chip in turn. The first half of the items belongs to the first chip.
+fn alternate<T>(mut items: Vec<T>) -> impl Iterator<Item = T> {
+    let second = items.split_off(items.len().div_ceil(CHIPS));
+    items.into_iter().zip(second).flat_map(|(a, b)| [a, b])
+}
+
+/// Undoes [`alternate`].
+fn restore<T>(items: Vec<T>) -> Vec<T> {
+    let mut second = Vec::with_capacity(items.len() / CHIPS);
+    let mut first = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
+        if index % CHIPS == 0 {
+            first.push(item);
+        } else {
+            second.push(item);
+        }
+    }
+    first.append(&mut second);
+    first
+}
+
 type Played = (
     Vec<Vec<Decision>>,
     Vec<([f32; 2], [f32; RESOURCES], Economy)>,
@@ -1884,14 +1905,15 @@ fn play(
                 stream.take_rival(half, seats.map(|table| table.meets_rival));
             }
             let answered = Instant::now();
-            let (outputs, sheet) = stream.turn(half);
+            let (outputs, sheet) = stream.turn_to(slot(tick + 1), half);
             let outputs = outputs.as_chunks::<{ 2 * BOARD_OUTPUTS }>().0;
-            let games = tables.iter_mut().zip(outputs).enumerate();
-            let played = team.map(games, |(index, (table, outputs))| {
+            let games = tables.iter_mut().zip(outputs).enumerate().collect();
+            let played = team.map(alternate(games), |(index, (table, outputs))| {
                 let (pair, finish) =
                     play_table(table, outputs, starts, settings, rollout.recording);
                 (pair, finish, table.show(index, &sheet))
             });
+            let played = restore(played);
             let places: Vec<[Place; 2]> = played.iter().map(|&(_, _, places)| places).collect();
             stream.play(slot(tick + 1), half, places.as_flattened())?;
             for (pair, finish, _) in played {

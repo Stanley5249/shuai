@@ -5,7 +5,9 @@
 //! worker sends whole. `python/src/tt_shuai/sparse.py` describes the same form.
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use shuai_net::{CHANNELS, GLOBALS, Observer};
 
@@ -78,11 +80,24 @@ const fn narrow(number: usize) -> u32 {
 /// The chunks of one half while threads fill them.
 pub struct Sheet<'a> {
     chips: [Mutex<Room<'a>>; CHIPS],
+    /// How many chips have filled each chunk.
+    filled: [AtomicUsize; CHUNKS],
+    mail: Option<Mail<'a>>,
+}
+
+/// Tells the worker which chunks of a tick and half all chips have filled.
+#[derive(Clone, Copy)]
+pub struct Mail<'a> {
+    pub commands: &'a Mutex<dyn Write + Send>,
+    pub tick: usize,
+    pub half: usize,
 }
 
 struct Room<'a> {
     /// What is left of each chunk, from the last chunk to the first.
     chunks: Vec<&'a mut [u32]>,
+    /// How many threads still copy a board into each chunk.
+    copying: [usize; CHUNKS],
 }
 
 impl<'a> Sheet<'a> {
@@ -101,7 +116,38 @@ impl<'a> Sheet<'a> {
             chips[index % CHIPS].push(&mut chunk[..]);
         }
         Self {
-            chips: chips.map(|chunks| Mutex::new(Room { chunks })),
+            chips: chips.map(|chunks| {
+                Mutex::new(Room {
+                    chunks,
+                    copying: [0; CHUNKS],
+                })
+            }),
+            filled: [const { AtomicUsize::new(0) }; CHUNKS],
+            mail: None,
+        }
+    }
+
+    /// Sends each chunk that takes no more boards, except the last ones.
+    #[must_use]
+    pub fn sending(mut self, mail: Mail<'a>) -> Self {
+        self.mail = Some(mail);
+        self
+    }
+
+    fn finish(&self, chunk: Option<usize>) {
+        if let (
+            Some(chunk),
+            Some(Mail {
+                commands,
+                tick,
+                half,
+            }),
+        ) = (chunk, self.mail)
+            && self.filled[chunk].fetch_add(1, Ordering::AcqRel) + 1 == CHIPS
+            && let Ok(mut commands) = commands.lock()
+        {
+            // A worker that is gone fails the next command.
+            let _ = commands.write_all(format!("chunk {tick} {half} {chunk}\n").as_bytes());
         }
     }
 
@@ -116,28 +162,43 @@ impl<'a> Sheet<'a> {
         BOARD.with_borrow_mut(|sparse| {
             sparse.encode(observer);
             let words = sparse.words();
-            let (chunk, first, target) = {
-                let mut room = self.chips[chip_of(board)]
-                    .lock()
-                    .expect("copies do not fail");
+            let chip = &self.chips[chip_of(board)];
+            let ((chunk, first, target), filled) = {
+                let mut room = chip.lock().expect("copies do not fail");
                 room.take(words.len())
             };
+            self.finish(filled);
             target.copy_from_slice(words);
+            let filled = chip.lock().expect("copies do not fail").copied(chunk);
+            self.finish(filled);
             [chunk, first, sparse.listed].map(narrow)
         })
     }
 }
 
 impl<'a> Room<'a> {
-    fn take(&mut self, size: usize) -> (usize, usize, &'a mut [u32]) {
+    /// Returns the chunk, the first word and the place of a board, and the chunk before it if this
+    /// board is the first that no longer fits there and nothing is on its way into it.
+    fn take(&mut self, size: usize) -> ((usize, usize, &'a mut [u32]), Option<usize>) {
+        let mut filled = None;
         if self.chunks.last().is_some_and(|free| free.len() < size) {
+            let last = CHUNKS - self.chunks.len();
             self.chunks.pop();
+            filled = (self.copying[last] == 0).then_some(last);
         }
         let free = (self.chunks.pop()).expect("the observations of a chip need more room");
         let (chunk, first) = (CHUNKS - 1 - self.chunks.len(), CHUNK - free.len());
         let (target, rest) = free.split_at_mut(size);
         self.chunks.push(rest);
-        (chunk, first, target)
+        self.copying[chunk] += 1;
+        ((chunk, first, target), filled)
+    }
+
+    /// Notes that a board has arrived, and returns its chunk if that was the last one.
+    fn copied(&mut self, chunk: usize) -> Option<usize> {
+        self.copying[chunk] -= 1;
+        let is_open = chunk == CHUNKS - self.chunks.len();
+        (!is_open && self.copying[chunk] == 0).then_some(chunk)
     }
 }
 
@@ -188,11 +249,24 @@ mod tests {
         let seats: Vec<Seat> = (0..4).map(|i| seat_after(40 * i, 19 + i as u64)).collect();
         let mut words = vec![u32::MAX; HALF_WORDS];
         let sheet = Sheet::new(&mut words);
+        let sent = Mutex::new(Vec::new());
+        let sheet = sheet.sending(Mail {
+            commands: &sent,
+            tick: 7,
+            half: 1,
+        });
         let places = Team::new(3).map(0..HALF, |index| {
             sheet.add(index, &seats[index % 4].observer)
         });
         let used = 1 + places.iter().map(|place| place[0]).max().unwrap() as usize;
         assert!(used > 1 && used < CHUNKS);
+        let sent = String::from_utf8(sent.lock().unwrap().clone()).unwrap();
+        let mut sent: Vec<&str> = sent.lines().collect();
+        sent.sort_unstable();
+        let expected: Vec<String> = (0..used - 1)
+            .map(|one| format!("chunk 7 1 {one}"))
+            .collect();
+        assert_eq!(sent, expected);
         for (index, &at) in places.iter().enumerate() {
             assert!((at[0] as usize) < used && (at[1] as usize).is_multiple_of(ALIGN));
             if index % 97 < 4 {

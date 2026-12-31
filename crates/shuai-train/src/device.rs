@@ -5,12 +5,13 @@ use std::ops::Range;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 
 use memmap2::MmapMut;
 use shuai_net::{Answer, CELLS, FORESIGHT, INPUTS, OUTPUTS, Shape, TOKENS};
 
 use crate::bf16::Bf16;
-use crate::sparse::{HALF_WORDS, Place, Sheet};
+use crate::sparse::{HALF_WORDS, Mail, Place, Sheet};
 
 /// The boards that the device computes at once.
 pub const BOARDS: usize = 1024;
@@ -66,7 +67,8 @@ static SHM_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUs
 /// training steps avoid weight and gradient `PCIe` round-trips.
 pub struct Device {
     child: Child,
-    commands: Option<ChildStdin>,
+    /// The team also writes here while it fills a [`Sheet`].
+    commands: Option<Mutex<ChildStdin>>,
     replies: BufReader<ChildStdout>,
     path: PathBuf,
     map: MmapMut,
@@ -231,7 +233,7 @@ impl Device {
             .stdout(Stdio::piped())
             .spawn()?;
         let mut device = Self {
-            commands: child.stdin.take(),
+            commands: child.stdin.take().map(Mutex::new),
             replies: BufReader::new(child.stdout.take().ok_or("the worker has no output")?),
             child,
             path,
@@ -332,6 +334,7 @@ impl Device {
 
     fn send(&mut self, command: &str) -> Result<(), Box<dyn Error>> {
         let commands = self.commands.as_mut().ok_or("the worker has stopped")?;
+        let commands = commands.get_mut().map_err(|_| "a thread failed")?;
         if let Some(f) = &self.flight
             && ["play", "learn", "backward", "update"]
                 .contains(&command.split(' ').next().unwrap_or_default())
@@ -453,6 +456,29 @@ impl Stream {
         (
             &numbers(outputs)[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS],
             Sheet::new(&mut numbers_mut(inputs)[half * HALF_WORDS..][..HALF_WORDS]),
+        )
+    }
+
+    /// Like [`Self::turn`], but the observations leave for `tick` while the sheet fills.
+    ///
+    /// The boards of both chips should come in turn, because a chunk leaves for both together.
+    /// [`Self::play`] has to follow with the same tick, and sends the rest.
+    pub fn turn_to(&mut self, tick: usize, half: usize) -> (&[Bf16], Sheet<'_>) {
+        let parts = &self.0.parts;
+        let (start, middle) = (parts.inputs.start, parts.outputs.start);
+        let (inputs, outputs) = self.0.map[start..parts.outputs.end].split_at_mut(middle - start);
+        let mut sheet = Sheet::new(&mut numbers_mut(inputs)[half * HALF_WORDS..][..HALF_WORDS]);
+        // A worker that has stopped fails the next command.
+        if let Some(commands) = &self.0.commands {
+            sheet = sheet.sending(Mail {
+                commands,
+                tick,
+                half,
+            });
+        }
+        (
+            &numbers(outputs)[half * HALF * BOARD_OUTPUTS..][..HALF * BOARD_OUTPUTS],
+            sheet,
         )
     }
 
