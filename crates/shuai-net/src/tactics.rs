@@ -12,6 +12,24 @@ const MAX_KILL_STEPS: usize = 14;
 /// same network won 33% against itself without it. Against an army next to home it costs nothing.
 const MAX_DEFEND_STEPS: usize = 1;
 
+/// A move that needs no network, and the path of its army.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The move to make now. `None` is to wait.
+    pub attack: Option<Attack>,
+    /// The tiles that the army visits, from the one that it leaves first.
+    pub path: Vec<usize>,
+}
+
+impl From<Attack> for Plan {
+    fn from(attack: Attack) -> Self {
+        Self {
+            attack: Some(attack),
+            path: vec![attack.start, attack.end],
+        }
+    }
+}
+
 /// Outcome of advancing a planned opening by one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpeningStep {
@@ -82,17 +100,49 @@ impl OpeningPlan {
             half: step.half,
         })
     }
+
+    /// Follows one army from `attack`, or from the next move without it, until another army moves.
+    fn path(&self, attack: Option<Attack>) -> Vec<usize> {
+        let mut path = attack.map_or_else(Vec::new, |attack| vec![attack.start, attack.end]);
+        for step in &self.opening.moves[self.next..] {
+            match path.last() {
+                None => path.push(step.start),
+                Some(&last) if last != step.start => break,
+                Some(_) => {}
+            }
+            path.push(step.end);
+        }
+        path
+    }
+}
+
+/// Plans the move for `view` if a direct threat or the `opening` decides it.
+///
+/// Drops the opening when it is over. Uses only what `view` legally shows.
+pub fn plan_move(opening: &mut Option<OpeningPlan>, view: &View) -> Option<Plan> {
+    if let Some(plan) = tactical_move(view) {
+        *opening = None;
+        return Some(plan);
+    }
+    let plan = opening.as_mut()?;
+    let attack = match plan.step(view) {
+        OpeningStep::Move(attack) => Some(attack),
+        OpeningStep::Wait => None,
+        OpeningStep::Done => {
+            *opening = None;
+            return None;
+        }
+    };
+    let path = plan.path(attack);
+    Some(Plan { attack, path })
 }
 
 /// Checks for exact tactical wins (forced general capture) or emergency general defense.
-///
-/// Uses only what `view` legally shows. Never looks through fog.
-#[must_use]
-pub fn tactical_move(view: &View) -> Option<Attack> {
+fn tactical_move(view: &View) -> Option<Plan> {
     if view.generals.len() != 2 {
         return None;
     }
-    kill_general(view).or_else(|| defend_general(view))
+    kill_general(view).or_else(|| defend_general(view).map(Plan::from))
 }
 
 fn enemy_visible(view: &View) -> bool {
@@ -126,11 +176,10 @@ fn is_passable(terrain: Terrain) -> bool {
 struct Node {
     tile: usize,
     parent: Option<usize>,
-    first_step: Option<Attack>,
 }
 
 /// Finds a shortest guaranteed path to capture a visible enemy general within [`MAX_KILL_STEPS`].
-fn kill_general(view: &View) -> Option<Attack> {
+fn kill_general(view: &View) -> Option<Plan> {
     let target = view.generals.get(1 - view.player).copied().flatten()?;
     if !is_passable(view.terrain[target]) {
         return None;
@@ -147,11 +196,7 @@ fn kill_general(view: &View) -> Option<Attack> {
             let mobile = view.armies[tile] - 1;
             best[tile] = mobile;
             let id = nodes.len();
-            nodes.push(Node {
-                tile,
-                parent: None,
-                first_step: None,
-            });
+            nodes.push(Node { tile, parent: None });
             heap.push((Reverse(0), mobile, id));
         }
     }
@@ -168,18 +213,25 @@ fn kill_general(view: &View) -> Option<Attack> {
         }
         let next_steps = steps + 1;
         for next in view.grid.neighbors(node.tile) {
-            if !is_passable(view.terrain[next]) || on_path(&nodes, node_id, next) {
+            if !is_passable(view.terrain[next])
+                || path_back(&nodes, node_id).any(|tile| tile == next)
+            {
                 continue;
             }
-            let first_step = node.first_step.unwrap_or(Attack {
-                start: node.tile,
-                end: next,
-                half: false,
-            });
             if next == target {
                 let needed = view.armies[target] + general_growth(view.turn, next_steps);
                 if army > needed {
-                    return Some(first_step);
+                    let mut path: Vec<usize> = path_back(&nodes, node_id).collect();
+                    path.reverse();
+                    path.push(target);
+                    return Some(Plan {
+                        attack: Some(Attack {
+                            start: path[0],
+                            end: path[1],
+                            half: false,
+                        }),
+                        path,
+                    });
                 }
                 continue;
             }
@@ -203,7 +255,6 @@ fn kill_general(view: &View) -> Option<Attack> {
                 nodes.push(Node {
                     tile: next,
                     parent: Some(node_id),
-                    first_step: Some(first_step),
                 });
                 heap.push((Reverse(next_steps), next_army, id));
             }
@@ -212,16 +263,10 @@ fn kill_general(view: &View) -> Option<Attack> {
     None
 }
 
-fn on_path(nodes: &[Node], mut current: usize, tile: usize) -> bool {
-    loop {
-        if nodes[current].tile == tile {
-            return true;
-        }
-        let Some(parent) = nodes[current].parent else {
-            return false;
-        };
-        current = parent;
-    }
+/// Returns the tiles on the way to a node, last one first.
+fn path_back(nodes: &[Node], last: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(nodes[last]), |node| node.parent.map(|id| nodes[id]))
+        .map(|node| node.tile)
 }
 
 struct HomeMap {
@@ -425,6 +470,7 @@ fn gather_defense(
 
 #[cfg(test)]
 mod tests {
+    use shuai_sim::opening::OpeningMove;
     use shuai_sim::prelude::{Game, Setup};
 
     use super::*;
@@ -449,12 +495,43 @@ mod tests {
         let game = position(30);
         let view = game.view(0, false);
         assert_eq!(view.generals[1], Some(4));
-        let attack = tactical_move(&view).expect("should find forced general kill");
-        assert_eq!((attack.start, attack.end), (2, 3));
+        let path = |view: &View| tactical_move(view).map(|plan| plan.path);
+        assert_eq!(path(&view), Some(vec![2, 3, 4]));
         assert_eq!(
-            kill_general(&position(20).view(0, false)).map(|a| a.start),
-            Some(0)
+            path(&position(20).view(0, false)),
+            Some(vec![0, 1, 2, 3, 4])
         );
+    }
+
+    #[test]
+    fn a_path_follows_one_army_until_another_moves() {
+        let moves = [(1, 0, 1), (2, 1, 2), (3, 1, 5), (4, 5, 6)];
+        let mut plan = OpeningPlan {
+            opening: Opening {
+                moves: (moves.into_iter())
+                    .map(|(turn, start, end)| OpeningMove {
+                        turn,
+                        start,
+                        end,
+                        half: false,
+                    })
+                    .collect(),
+                captures: 0,
+                is_optimal: false,
+            },
+            next: 0,
+            slip: 0,
+        };
+        assert_eq!(plan.path(None), [0, 1, 2]);
+        plan.next = 1;
+        let first = Attack {
+            start: 0,
+            end: 1,
+            half: false,
+        };
+        assert_eq!(plan.path(Some(first)), [0, 1, 2]);
+        plan.next = 2;
+        assert_eq!(plan.path(None), [1, 5, 6]);
     }
 
     #[test]

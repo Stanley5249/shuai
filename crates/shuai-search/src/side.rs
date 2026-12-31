@@ -2,7 +2,7 @@
 
 use fastrand::Rng;
 use serde::Serialize;
-use shuai_net::{Belief, Frame, OpeningPlan, OpeningStep, PASS, Thoughts, tactical_move};
+use shuai_net::{Belief, Frame, OpeningPlan, PASS, Plan, Thoughts, plan_move};
 use shuai_sim::prelude::*;
 
 use crate::SHARPNESS;
@@ -66,12 +66,31 @@ pub struct Side {
 /// Why a side made its last move.
 #[derive(Debug, Clone, Serialize)]
 pub struct Insight {
-    /// The chance to win after the move.
-    pub win: f32,
-    /// How likely each tile is to hold the opponent's general.
+    /// The chance to win after the move, unless a plan decided it.
+    pub win: Option<f32>,
+    /// How likely each tile is to hold the opponent's general. A plan does not guess it.
     pub general: Vec<f32>,
-    /// The moves that it compared, best first.
+    /// The moves that it compared, best first. A plan has one.
     pub moves: Vec<Weighed>,
+    /// The tiles that the army of a plan visits, from the one that it leaves first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<usize>,
+}
+
+impl From<Plan> for Insight {
+    fn from(Plan { attack, path }: Plan) -> Self {
+        Self {
+            win: None,
+            general: Vec::new(),
+            moves: vec![Weighed {
+                attack,
+                chance: 1.0,
+                prior: None,
+                win: None,
+            }],
+            path,
+        }
+    }
 }
 
 /// A move, as its search saw it.
@@ -80,8 +99,8 @@ pub struct Weighed {
     pub attack: Option<Attack>,
     /// How strongly the side prefers the move after the search.
     pub chance: f32,
-    /// How much the network alone likes the move.
-    pub prior: f32,
+    /// How much the network alone likes the move, if it was asked.
+    pub prior: Option<f32>,
     /// The chance to win over the short games, if any tried the move.
     pub win: Option<f32>,
 }
@@ -133,18 +152,12 @@ impl Side {
 
     /// Returns the move if the opening or a direct threat decides it.
     pub fn quick_choice(&mut self, view: &View) -> Option<Choice> {
-        if let Some(attack) = tactical_move(view) {
-            self.opening = None;
-            return Some(Choice::new(Some(attack), 1.0));
+        let plan = plan_move(&mut self.opening, view)?;
+        let choice = Choice::new(plan.attack, 1.0);
+        if self.explains {
+            self.insight = Some(plan.into());
         }
-        match self.opening.as_mut()?.step(view) {
-            OpeningStep::Move(attack) => Some(Choice::new(Some(attack), 1.0)),
-            OpeningStep::Wait => Some(Choice::new(None, 1.0)),
-            OpeningStep::Done => {
-                self.opening = None;
-                None
-            }
-        }
+        Some(choice)
     }
 
     /// Returns the moves to compare, best first.
@@ -283,15 +296,16 @@ impl Side {
             .map(|(choice, chance)| Weighed {
                 attack: choice.attack,
                 chance,
-                prior: choice.chance,
+                prior: Some(choice.chance),
                 win: (choice.games > 0.0).then(|| f32::midpoint(choice.mean(), 1.0)),
             })
             .collect();
         moves.sort_by(|one, other| other.chance.total_cmp(&one.chance));
         self.insight = Some(Insight {
-            win: moves[0].win.unwrap_or(thoughts.win),
+            win: moves[0].win.or(Some(thoughts.win)),
             general: thoughts.general,
             moves,
+            path: Vec::new(),
         });
     }
 

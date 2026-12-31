@@ -9,7 +9,7 @@
     /** The players whose sight is on the board. Without `onlook`, nobody can choose. */
     pov?: readonly number[];
     /** The chance to win that each bot gives itself. Without it, the table has no such column. */
-    wins?: ReadonlyMap<number, number> | undefined;
+    wins?: ReadonlyMap<number, number | undefined> | undefined;
     onlook?: ((players: readonly number[]) => void) | undefined;
   };
   let { scores, usernames, colors, pov = [], wins, onlook }: Props = $props();

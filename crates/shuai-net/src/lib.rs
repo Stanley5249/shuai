@@ -22,7 +22,7 @@ pub use foresight::{Foresight, HORIZONS, Moves, RESOURCES, resources};
 pub use frame::Frame;
 pub use network::{Evaluator, Network, NetworkError, Shape};
 pub use observer::{ObservationSchema, Observer};
-pub use tactics::{OpeningPlan, OpeningStep, tactical_move};
+pub use tactics::{OpeningPlan, OpeningStep, Plan, plan_move};
 
 /// How many tiles one side of the board has.
 /// Larger maps scale dynamically by `PATCH` without fixed padding.

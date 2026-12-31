@@ -147,7 +147,7 @@ impl Rollout {
         })
     }
 
-    /// Takes why the last move was made, unless the opening or a direct threat decided it.
+    /// Takes why the last move was made.
     pub fn take_insight(&mut self) -> Option<Insight> {
         self.side_mut().insight.take()
     }

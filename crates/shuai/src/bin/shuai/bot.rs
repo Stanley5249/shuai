@@ -9,7 +9,7 @@ use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use shuai_net::{Evaluator, Network, Shuai};
-use shuai_search::{Client, Local, Rollout, Searcher, Settings, requests};
+use shuai_search::{Client, Insight, Local, Rollout, Searcher, Settings, requests};
 use shuai_sim::prelude::{Attack, Bot, View};
 
 use crate::bot::remote::{Process, Remote};
@@ -143,8 +143,7 @@ impl Player {
             .collect()
     }
 
-    /// Starts a bot for one game. It reports what it thinks, with the turn, after each decision
-    /// that asks the network.
+    /// Starts a bot for one game. It reports what it thinks, with the turn, after each decision.
     pub fn start(&self, report: impl FnMut(u32, Value) + Send + 'static) -> Result<Box<dyn Bot>> {
         Ok(match &self.source {
             Source::Network {
@@ -195,7 +194,7 @@ fn rollouts(loaded: &Loaded, threads: usize) -> Client {
     client
 }
 
-/// Passes on what the network thought at each decision.
+/// Passes on the thoughts or the plan of each decision.
 struct Reporting<F> {
     bot: Shuai,
     report: F,
@@ -212,6 +211,8 @@ impl<F: FnMut(u32, Value) + Send> Bot for Reporting<F> {
                 view.turn,
                 json!({"win": thoughts.win, "general": thoughts.general, "moves": moves}),
             );
+        } else if let Some(plan) = self.bot.plan() {
+            (self.report)(view.turn, json!(Insight::from(plan.clone())));
         }
         attack
     }

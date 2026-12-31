@@ -5,7 +5,7 @@ use shuai_sim::prelude::{Attack, Bot, Terrain, View};
 
 use crate::{
     Answer, CELLS, Evaluator, Frame, INPUTS, OUTPUTS, ObservationSchema, Observer, OpeningPlan,
-    OpeningStep, PASS, TOKENS, tactical_move,
+    PASS, Plan, TOKENS, plan_move,
 };
 
 /// Plays a whole game for two with a network, backed by optional opening planning and exact
@@ -24,6 +24,7 @@ pub struct Shuai {
     sharpness: Option<f32>,
     rng: Option<Rng>,
     thoughts: Option<Thoughts>,
+    plan: Option<Plan>,
     mode: Mode,
 }
 
@@ -102,6 +103,7 @@ impl Shuai {
             sharpness: None,
             rng: None,
             thoughts: None,
+            plan: None,
             mode,
         }
     }
@@ -139,6 +141,12 @@ impl Shuai {
     #[must_use]
     pub fn thoughts(&self) -> Option<&Thoughts> {
         self.thoughts.as_ref()
+    }
+
+    /// Returns the plan of the last decision, if it needed no network.
+    #[must_use]
+    pub fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
     }
 
     /// Returns what the network thinks after it sees another turn.
@@ -319,29 +327,17 @@ impl Shuai {
 
     fn choose(&mut self, view: &View) -> Option<Attack> {
         self.thoughts = None;
+        self.plan = None;
         self.observe(view);
         self.observer.as_ref()?;
         if self.mode == Mode::Planned {
-            if let Some(attack) = tactical_move(view) {
-                self.opening = None;
-                return Some(attack);
-            }
             if !self.planned_opening {
                 self.planned_opening = true;
                 self.opening = OpeningPlan::start(view);
             }
-            if let Some(plan) = &mut self.opening {
-                match plan.step(view) {
-                    OpeningStep::Move(attack) => {
-                        return Some(attack);
-                    }
-                    OpeningStep::Wait => {
-                        return None;
-                    }
-                    OpeningStep::Done => {
-                        self.opening = None;
-                    }
-                }
+            self.plan = plan_move(&mut self.opening, view);
+            if let Some(plan) = &self.plan {
+                return plan.attack;
             }
         }
         let (_, thoughts) = self.evaluate(view)?;
@@ -450,6 +446,11 @@ mod tests {
             let view = game.view(0, false);
             let attack = planned.decide(&view);
             assert_eq!(planned.thoughts(), None, "turn {}", view.turn);
+            let plan = planned.plan().expect("the opening decides");
+            assert_eq!(plan.attack, attack);
+            if let Some(attack) = attack {
+                assert_eq!(plan.path[..2], [attack.start, attack.end]);
+            }
             if let Some(attack) = attack {
                 moves += 1;
                 game.push_attack(0, attack, 0);

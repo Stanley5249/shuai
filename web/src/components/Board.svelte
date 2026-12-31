@@ -56,7 +56,9 @@
   const shown = $derived(
     thoughts && settings.showsThoughts ? [...thoughts].filter(isCurrent) : undefined,
   );
-  const wins = $derived(shown && new Map(shown.map(([player, { win }]) => [player, win])));
+  const wins = $derived(
+    shown && new Map(shown.map(([player, { win }]) => [player, win ?? undefined])),
+  );
   /** The board shows what the selected players think. A result leaves it clear. */
   const drawn = $derived(
     isCovered ? [] : (shown ?? []).filter(([player]) => !pov.length || pov.includes(player)),
@@ -107,7 +109,7 @@
         <button
           type="button"
           aria-pressed={settings.showsThoughts}
-          title="Show what each bot expects and may do next. A bot reports after its opening, from about turn 25."
+          title="Show what each bot expects and may do next"
           onclick={() => onthoughts(!settings.showsThoughts)}
         >
           <Icon name="eye" />Bot Thoughts

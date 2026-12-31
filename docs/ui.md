@@ -105,7 +105,7 @@ A turn on the site is two updates of the server. A dot after the number marks th
 | Review a specific decision | Go to a turn and press P to compare player views at that turn |
 | Find a saved matchup | Filter the games returned by the local server by username or ID |
 
-A bot reports up to four options for its next move. It does not report a path, so the map shows no route.
+A bot compares moves with its network, or follows a plan that needs none: its opening, a forced capture of the general, or an emergency defense. Moves to compare are triangles that spread out. A plan is one large triangle, followed by dots along the path of its army. The map never shows both for one bot.
 
 | Mark | Meaning |
 | --- | --- |
@@ -114,6 +114,7 @@ A bot reports up to four options for its next move. It does not report a path, s
 | Teal triangle on a border | The army may cross here. A larger triangle is more likely, and its shape stays the same |
 | Hollow triangle | The bot would rather move half of the army. The chances of the full and the half move count together |
 | Two bars on the crown | The bot may make no move. Taller bars are more likely |
+| Dot on a border | The army of the plan crosses here after its next move. A smaller dot comes later. An army that comes back over a border has one dot there until it crosses |
 
 The marks of the player's own moves are white, so they never look like a bot's.
 
@@ -126,7 +127,7 @@ The mouse shows a hand over a tile that a click would select or move to, and a c
 
 Chances under 2% are left out. [draw.ts](../web/src/game/draw.ts) draws the guesses under the army counts and the rest over them. To add a view, add the value to `Thoughts` in `shuai-net` and in `draw.ts`, then draw it there. A value that belongs to a player, such as the chance to win, is a column of the [Leaderboard](../web/src/components/Leaderboard.svelte) instead. Do not add a switch for each view.
 
-Live play shows the latest report of each bot for two updates, because an older one says nothing about the current board. A defeated bot has no marks. Replay shows only reports for the current update. Bots play the first 25 turns or so from an opening plan and report nothing. The player of a game sees the reports of an opponent too, including moves that start under fog. The browser remembers the switch for every game and replay. The table keeps space for the Win column, so the switch moves nothing. A POV leaves only the marks of the selected players on the map. A prediction under fog is the bot's estimate. The board still hides the actual army there.
+Live play shows the latest report of each bot for two updates, because an older one says nothing about the current board. A defeated bot has no marks. Replay shows only reports for the current update. An opening often moves several armies. The map shows one path at a time and ends it where another army moves. A plan has no chance to win, so the Win column is empty. Older replays have no plans. The player of a game sees the reports of an opponent too, including moves that start under fog. The browser remembers the switch for every game and replay. The table keeps space for the Win column, so the switch moves nothing. A POV leaves only the marks of the selected players on the map. A prediction under fog is the bot's estimate. The board still hides the actual army there.
 
 ## Differences from the reference
 

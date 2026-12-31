@@ -6,12 +6,14 @@ import { BOARD, numberSize } from "./theme.ts";
 /** What a bot reports about its last decision. */
 export type Thoughts = {
   turn: number;
-  /** The chance that the bot wins. */
-  win: number;
+  /** The chance that the bot wins, unless a plan decided the move. */
+  win: number | null;
   /** How likely each tile is to hold the general of the opponent. */
   general: number[];
   /** The best moves. No attack means to wait. */
   moves: { attack: Attack | null; chance: number }[];
+  /** The tiles that the army of a plan visits, from the one that it leaves first. */
+  path?: number[];
 };
 
 /** What lies over the board. */
@@ -230,6 +232,37 @@ function drawPause(context: CanvasRenderingContext2D, chance: number) {
   }
 }
 
+/**
+ * Draws a dot on each border that the army of a plan crosses after its next move. A later dot is
+ * smaller. An army that comes back over a border has one dot there until it crosses.
+ */
+function drawPath(
+  context: CanvasRenderingContext2D,
+  board: Frame,
+  { moves, path = [] }: Thoughts,
+  at: At,
+) {
+  const crossed = new Set<string>();
+  for (const [step, end] of path.slice(1).entries()) {
+    const start = path[step] ?? end;
+    const border = `${Math.min(start, end)} ${Math.max(start, end)}`;
+    if (crossed.has(border)) continue;
+    crossed.add(border);
+    // A triangle marks the next move, unless the bot waits.
+    if (step === 0 && moves[0]?.attack) continue;
+    at(start, () => {
+      faceEdge(context, board, { start, end, half: false });
+      context.beginPath();
+      context.arc(0, 0, Math.max(4.4 - 0.2 * step, 2.4), 0, 2 * Math.PI);
+      context.lineWidth = 2;
+      context.strokeStyle = BOARD.mark;
+      context.stroke();
+      context.fillStyle = BOARD.thought;
+      context.fill();
+    });
+  }
+}
+
 /** Draws what each bot may do next. */
 function drawMoves(
   context: CanvasRenderingContext2D,
@@ -318,6 +351,7 @@ export function drawBoard(
     if (cursor?.half && tile === cursor.tile) at(tile, () => drawText(context, "50%", size));
     else if (army) at(tile, () => drawText(context, String(army), size));
   }
+  for (const report of reports) drawPath(context, board, report, at);
   drawMoves(context, board, thoughts, at);
   for (const order of queue) at(order.start, () => drawOrder(context, board, order));
   context.restore();
