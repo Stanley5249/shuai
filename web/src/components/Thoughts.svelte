@@ -9,9 +9,12 @@
     colors: number[];
   };
   let { thoughts, usernames, colors }: Props = $props();
+
+  /** By seat, so the reports keep their places whichever bot answers first. */
+  const seated = $derived(thoughts.toSorted(([a], [b]) => a - b));
 </script>
 
-{#each thoughts as [player, { win }] (player)}
+{#each seated as [player, { win }] (player)}
   <p class="block estimate">
     <span title={usernames[player]} class="chip" style:--player={colorOf(colors[player])}>
       {usernames[player]}

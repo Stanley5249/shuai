@@ -116,9 +116,7 @@ function findFaults(widths: number) {
   const layers = [...document.querySelectorAll("dialog[open]")];
   const root = layers.at(-1) ?? document;
   const parts = [
-    ...root.querySelectorAll(
-      "h1, h2, .button, .joined, .block, .leaderboard, .side-button, .lobby",
-    ),
+    ...root.querySelectorAll("h1, h2, .button, .joined, .block, .leaderboard, .side-button"),
   ];
   const faults: string[] = [];
   const boxes = parts.map((part) => ({ part, box: part.getBoundingClientRect() }));
@@ -214,6 +212,28 @@ try {
       { expected: expectOverlay },
     );
   const stage = page.locator(".stage");
+
+  /** Whether the white number of a tile in the first row is on the map. */
+  async function showsArmy(tile: number) {
+    const box = await stage.boundingBox();
+    assert(box);
+    const cell = Math.floor((Math.min(box.width, box.height) * 1.25) / SIZE);
+    const left = Math.round((box.x + box.width / 2) * 1.25) + (tile - SIZE / 2) * cell;
+    const top = Math.round((box.y + box.height / 2) * 1.25) - (SIZE / 2) * cell;
+    return page.locator("canvas").evaluate(
+      async (canvas, { left, top, cell }) => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (!(canvas instanceof HTMLCanvasElement)) throw new Error("Expected a map canvas");
+        const inset = Math.round(cell / 5);
+        const pixels = canvas
+          .getContext("2d")
+          ?.getImageData(left + inset, top + inset, cell - 2 * inset, cell - 2 * inset).data;
+        return pixels?.some((_, i) => i % 4 === 0 && Math.min(...pixels.slice(i, i + 3)) > 240);
+      },
+      { left, top, cell },
+    );
+  }
+
   const options = page.getByRole("button", { name: "Replay Options" });
 
   async function checkMenu() {
@@ -287,6 +307,13 @@ try {
     await check("replay default");
     assert.deepEqual(await mapColors(false), [true, true]);
     await size(".transport", 240, 39);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const narrowStage = await stage.boundingBox();
+    await options.click();
+    await page.getByRole("combobox", { name: "Speed" }).waitFor();
+    assert.deepEqual(await stage.boundingBox(), narrowStage, "the menu moves the narrow map");
+    await options.click();
+    await page.setViewportSize(LAPTOP);
     const initialStage = await stage.boundingBox();
     const transport = await page.locator(".joined").boundingBox();
     assert(initialStage && transport);
@@ -302,6 +329,7 @@ try {
     await page.getByRole("button", { name: "Show Bot Thoughts" }).click();
     await page.getByText("50% to win").waitFor();
     await page.getByText("40% to win").waitFor();
+    assert(await showsArmy(1), "a certain guess hides the army on its tile");
     await check("replay");
     assert.deepEqual(await stage.boundingBox(), initialStage);
     for (const mobile of [true, false]) {
@@ -415,7 +443,7 @@ try {
     await page.getByText("Force Start 1 / 2").waitFor();
     await check("lobby");
     await page.getByRole("heading", { name: "Room shuai" }).waitFor();
-    const roster = page.locator(".lobby li");
+    const roster = page.locator(".leaderboard tr");
     await roster.first().getByText("Voted").waitFor();
     await roster.last().getByText("Waiting").waitFor();
     const firstSeat = await roster.first().boundingBox();
@@ -433,7 +461,10 @@ try {
     await size(".button.force", 254, 48);
     await roster.last().getByText("You: Guest").waitFor();
     const leave = page.getByRole("link", { name: "Leave Room" });
-    assert.equal((await leave.boundingBox())?.height, 48);
+    const places = [vote, leave].map((action) => action.boundingBox());
+    const [above, below] = await Promise.all(places);
+    assert(above && below && below.y >= above.y + above.height);
+    assert.equal(below.x + below.width / 2, above.x + above.width / 2);
     assert.equal(await leave.getAttribute("href"), "/");
     await size(".invite input", 361, 29);
     const invite = page.getByRole("textbox", { name: "Room link" });

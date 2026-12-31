@@ -34,7 +34,7 @@
   <header>
     <h2>{title}</h2>
     {#if kind !== "sheet"}
-      <button class="close" aria-label="Close" type="button" onclick={onclose}>&times;</button>
+      <button class="close" aria-label="Close" type="button" onclick={onclose}>X</button>
     {/if}
   </header>
   <div class="body">{@render children()}</div>

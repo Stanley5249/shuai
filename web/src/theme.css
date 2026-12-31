@@ -58,7 +58,7 @@
   --size-subtitle: 19px;
   --space-icon: 10px;
   --space-play: 50px;
-  --size-status: 55px;
+  --size-status: 90px;
   --size-force: 254px;
   --line: 2px;
   --line-thin: 1px;
@@ -72,8 +72,10 @@
 
   --size-control: 80px;
   --size-badge: 31px;
+  --size-chevron: 9px;
+  --turned: 180deg;
   --space-entry: 3px;
-  --size-estimate: 118px;
+  --size-estimate: 200px;
   --size-icon: 40px;
   --size-check: 13px;
   --size-table: 350px;
@@ -97,9 +99,10 @@
   --size-entry: 25px;
   --text-jump: 14px;
   --size-header: 64px;
+  --space-header: calc(var(--size-header) + var(--space-1));
   --size-turn: 84px;
   --size-jump: 40px;
-  --size-number: 70px;
+  --size-number: 62px;
   --size-key: 110px;
   --size-column: min(354px, 94vw);
   --size-sheet: 1020px;
@@ -121,7 +124,6 @@
     --space-icon: 6px;
     --size-icon: 26px;
     --size-turn: 70px;
-    --size-number: 62px;
     --size-key: 90px;
     --size-transport-key: 72px;
     --space-tab: 8px;
@@ -136,7 +138,7 @@
     --size-row: 19px;
     --size-heading: 18px;
     --size-pov: 33px;
-    --size-number: 48px;
+    --size-number: 44px;
     --text-score: 12px;
     --space-score: 0px;
     --space-cell: 2px;

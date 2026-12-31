@@ -1,7 +1,7 @@
 /** The colors of the board. The canvas cannot use the variables of theme.css. */
 export const BOARD = {
   empty: "#dcdcdc",
-  mountain: "#bbbbbb",
+  mountain: "#acacac",
   /** Cities and armies of nobody. */
   neutral: "#808080",
   fog: "#393939",

@@ -68,7 +68,7 @@
         <small>{mode}</small>
       {/if}{@render menu?.()}
     </div>
-    {@render left?.()}
+    <div class="actions">{@render left?.()}</div>
   </div>
   <div class="players">
     <div class="scores">
@@ -94,13 +94,17 @@
     height: 100%;
   }
 
-  .left {
+  .left,
+  .actions {
     display: flex;
     flex-direction: column;
-    grid-row: 1;
-    grid-column: 1;
     gap: var(--space-1);
     align-items: flex-start;
+  }
+
+  .left {
+    grid-row: 1;
+    grid-column: 1;
     align-self: start;
   }
 
@@ -151,6 +155,12 @@
 
     .turn {
       min-height: var(--size-header);
+    }
+
+    /* Over the map, which would otherwise shrink when a menu opens. */
+    .actions {
+      position: absolute;
+      top: var(--space-header);
     }
 
     .players {

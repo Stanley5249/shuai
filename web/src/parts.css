@@ -231,6 +231,15 @@ h2 {
   color: var(--accent);
 }
 
+/* Marks a word that opens a menu, and points up while the menu is open. */
+.chevron {
+  width: var(--size-chevron);
+}
+
+[aria-expanded="true"] .chevron {
+  rotate: var(--turned);
+}
+
 /* A ring outside would disappear against the shadow and the chosen button. */
 .joined button:focus-visible {
   outline-color: var(--ink);
@@ -343,24 +352,14 @@ input[type="checkbox"] {
   color: var(--accent);
 }
 
-.action .button {
-  display: grid;
-  place-items: center;
-  height: var(--size-vote);
+/* The votes of a room use the same cells. */
+.leaderboard .vote {
+  width: var(--size-status);
 }
 
-.lobby .chip {
-  min-width: 0;
-  font-size: var(--text-small);
-  padding: var(--space-1) var(--space-2);
-}
-
-.lobby .username {
-  font-weight: bold;
-  font-size: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.leaderboard .voted {
+  color: var(--paper);
+  background: var(--accent);
 }
 
 /* The name of a player in a line of text, or its color alone. */
@@ -456,8 +455,7 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 
-.invite,
-.roster {
+.invite {
   font-size: var(--text-button);
   font-weight: bold;
 }
@@ -466,9 +464,12 @@ dialog::backdrop {
   height: var(--size-link);
   padding: var(--space-1) var(--space-2);
   font-size: var(--text);
+  color: var(--accent);
 }
 
 .button.force {
+  box-sizing: border-box;
+  height: var(--size-vote);
   min-width: var(--size-force);
   padding: var(--space-2) var(--space-field);
   font-size: var(--text-field);
@@ -486,19 +487,14 @@ dialog::backdrop {
 
 dialog .close {
   position: absolute;
-  top: 0;
-  left: 0;
+  top: var(--space-1);
+  left: var(--space-1);
   width: var(--size-close);
   height: var(--size-close);
   color: var(--ink);
   background: transparent;
   font-size: var(--text-field);
   cursor: pointer;
-}
-
-.result .close {
-  top: var(--space-1);
-  left: var(--space-1);
 }
 
 dialog .close:hover {

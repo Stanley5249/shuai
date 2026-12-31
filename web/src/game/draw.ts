@@ -31,7 +31,8 @@ const ICONS = {
       "M16 8a1.5 1.5 0 1 1 .01 0M25 11a1.5 1.5 0 1 1 .01 0",
   ),
   city: new Path2D(
-    "M7 27V17H10V13H13V10a3 3 0 0 1 6 0V13H22V17H25V27H19V24a3 3 0 0 0-6 0V27ZM16 7V5",
+    "M16 4V7M11 13a5 6 0 0 1 10 0ZM12 13V18M16 13V18M20 13V18M5 21L8 18H24L27 21Z" +
+      "M7 21V27H13V25.5a3 3 0 0 1 6 0V27H25V21",
   ),
   mountain: new Path2D("M5 25L13 9L19 21M17 17L20 13L27 25"),
   /** Something under the fog that armies cannot cross, which can be a city. */
@@ -108,8 +109,6 @@ function drawTile(
     context.strokeStyle = BOARD.line;
     context.stroke(shape);
   }
-  const army = board.armies[tile];
-  if (army) drawText(context, String(army));
 }
 
 function drawArrow(
@@ -117,6 +116,7 @@ function drawArrow(
   board: Frame,
   { start, end }: Pick<Attack, "start" | "end">,
   color: string,
+  outline: string,
   scale = 1,
 ) {
   if (board.width <= 0) return;
@@ -139,7 +139,7 @@ function drawArrow(
   if (scale > 1) context.translate(4, 0);
   context.scale(scale, scale);
   context.lineWidth = 1.5;
-  context.strokeStyle = BOARD.outline;
+  context.strokeStyle = outline;
   context.stroke(ARROW);
   context.fillStyle = color;
   context.fill(ARROW);
@@ -148,8 +148,8 @@ function drawArrow(
 /** Moves the origin to the corner of a tile while it draws there. */
 type At = (tile: number, draw: () => void) => void;
 
-/** Draws where the general may be, and the best moves as arrows that grow with their chance. */
-function drawThoughts(context: CanvasRenderingContext2D, board: Frame, thoughts: Thoughts, at: At) {
+/** Tints where the general may be. A tile with an army keeps its number instead of a percentage. */
+function drawGuesses(context: CanvasRenderingContext2D, board: Frame, thoughts: Thoughts, at: At) {
   for (const [tile, chance] of thoughts.general.entries()) {
     if (chance < SHOWN_CHANCE) continue;
     at(tile, () => {
@@ -160,9 +160,15 @@ function drawThoughts(context: CanvasRenderingContext2D, board: Frame, thoughts:
       if (!board.armies[tile]) drawText(context, `${Math.round(100 * chance)}%`);
     });
   }
+}
+
+/** Draws the best moves as arrows that grow with their chance. */
+function drawMoves(context: CanvasRenderingContext2D, board: Frame, thoughts: Thoughts, at: At) {
   for (const { attack, chance } of thoughts.moves) {
     if (!attack || chance < SHOWN_CHANCE) continue;
-    at(attack.start, () => drawArrow(context, board, attack, BOARD.thought, 1 + 0.5 * chance));
+    at(attack.start, () =>
+      drawArrow(context, board, attack, BOARD.thought, BOARD.mark, 1 + 0.5 * chance),
+    );
   }
 }
 
@@ -175,7 +181,7 @@ function drawOrders(
   at: At,
 ) {
   for (const { start, end } of queue) {
-    at(start, () => drawArrow(context, board, { start, end }, BOARD.mark));
+    at(start, () => drawArrow(context, board, { start, end }, BOARD.mark, BOARD.outline));
   }
 
   if (!cursor) return;
@@ -217,7 +223,11 @@ export function drawBoard(
   for (const tile of board.terrain.keys()) {
     at(tile, () => drawTile(context, board, tile, colors, cell, sets));
   }
-  for (const each of thoughts) drawThoughts(context, board, each, at);
+  for (const each of thoughts) drawGuesses(context, board, each, at);
+  for (const [tile, army] of board.armies.entries()) {
+    if (army) at(tile, () => drawText(context, String(army)));
+  }
+  for (const each of thoughts) drawMoves(context, board, each, at);
   drawOrders(context, board, queue, cursor, cell, at);
   context.restore();
 }

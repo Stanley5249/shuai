@@ -77,6 +77,17 @@
       onclick={() => (controls = controls === "compact" ? "options" : "compact")}
     >
       {hidden ? "Show" : "Replay"}
+      {#if !hidden}
+        <svg
+          class="chevron"
+          viewBox="0 0 10 6"
+          fill="none"
+          stroke="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M1 1L5 5L9 1" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+      {/if}
     </button>
   {/snippet}
   {#snippet left()}

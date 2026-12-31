@@ -6,10 +6,10 @@ The local page uses Svelte 5 and Vite. The Rust server serves the built files. W
 
 Start with the map at 1434x769 CSS pixels and a device scale factor of 1.25. Compare the same state in the reference and the local page. Check which controls the player needs before adding one. Describe any deliberate difference [below](#differences-from-the-reference).
 
-- Keep the map unframed on a dark background. Fog is a continuous #393939 field with thin black obstacle marks. Bright outlines and grid lines compete with visible armies.
+- Keep the map unframed on a dark background. Fog is a continuous #393939 field with thin black obstacle marks. Bright outlines and grid lines compete with visible armies. Mountains are #acacac. Draw army counts above any tint, so a bot's guess never hides one.
 - Let [Board](../web/src/components/Board.svelte) reserve space for the turn, scores and controls. Fit the map in the remaining area. Drawing and picking must agree at fractional zoom. A change of score, vote or point of view must not shift other controls.
-- Give each container a layout rule. The result dialog sizes to its message and stacks its actions. The playback bar reserves one row for three actions. Avoid per-button offsets and utility classes that depend on the current text.
-- Keep the lobby to the invitation, roster, votes and exit. Show the bot command only while waiting. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
+- Give each container a layout rule. The result dialog sizes to its message and stacks its actions. The playback bar reserves one row for three actions. On narrow screens, a menu opens over the map and does not resize it. Avoid per-button offsets and utility classes that depend on the current text.
+- Keep the lobby to the invitation, roster, votes and exit, in one centered column. The roster uses the cells of the leaderboard, and a vote turns its cell teal. Show the bot command only while waiting. In a replay, leave the map clear until the viewer asks for analysis. Keep the same player selected when rankings change.
 - Put white blocks against the top corners. Use square corners and a hard teal shadow. Teal text signals an action. White on teal marks an active choice or a dialog action. Player names use white text on their map color.
 - Keep labels short. Show replay shortcuts in tooltips and the Controls sheet. Use the [two Quicksand families](#type) for the interface and monospace for commands.
 
@@ -35,7 +35,7 @@ Open a saved game, paste a replay ID or link, or choose a local file. For an ID,
 
 Click a name or checkbox in a replay to see one player's fog. Click it again or click POV to see the whole map. P cycles through seats in their original order, then returns to the whole map. The selection follows the player when the scores change. A defeated player and the sole survivor see the revealed board. A city that replaced a general stays hidden from a surviving player until that player sees the city. Rewinding restores what was known at that update.
 
-Click Replay beside the turn for Speed, Jump to turn, step size, Bot Thoughts when available, Hide Controls and Exit. Jump pauses playback. Step by controls Back and Next. Move advances one update, Turn advances two and Round advances 50 (25 turns). Shift and Ctrl with the arrow keys keep their five-turn and 25-turn jumps. Hide Controls removes the playback controls and bot marks. Show restores the single row of playback buttons with the options closed. At the end, Restart plays from the beginning without opening a result dialog.
+Click Replay beside the turn, marked with a chevron, for Speed, Jump to turn, step size, Bot Thoughts when available, Hide Controls and Exit. Jump pauses playback. Step by controls Back and Next. Move advances one update, Turn advances two and Round advances 50 (25 turns). Shift and Ctrl with the arrow keys keep their five-turn and 25-turn jumps. Hide Controls removes the playback controls and bot marks. Show restores the single row of playback buttons with the options closed. At the end, Restart plays from the beginning without opening a result dialog.
 
 ## Type
 
@@ -58,7 +58,7 @@ The reference captures use 1280x800 and 390x844 CSS pixels. The laptop check use
 | PLAY and secondary action | 174x58 and 174x37 | Same |
 | Round shortcut | 60x60 | 38x38 |
 | Force Start | 254x48 | Same |
-| Two-player scores | 350x107, bold 16px, 33px rows | 250x64, bold 12px, 18px header and 19px rows |
+| Two-player scores | 350x107, bold 16px, 33px rows, 62px numbers | 250x64, bold 12px, 18px header, 19px rows and 44px numbers |
 | POV checkbox | 13x13 | Same |
 | Jump and its field | 200x46 and 40x25 | 180x30 and 32x20 |
 
@@ -82,7 +82,7 @@ A turn on the site is two updates of the server. A dot after the number marks th
 
 | Need | Control |
 | --- | --- |
-| See how a bot reads a position | "Show Bot Thoughts" marks likely general locations in teal, shows percentages only on tiles without army counts, draws its best moves as teal arrows and shows its chance to win. Replays of games that a bot on this computer played have it too |
+| See how a bot reads a position | "Show Bot Thoughts" marks likely general locations in teal, shows percentages only on tiles without army counts, draws its best moves as teal arrows with a white edge and shows its chance to win. Replays of games that a bot on this computer played have it too |
 | Look through the eyes of a player while watching | The POV column, which the site only has in replays |
 | Play long games of bots | The speed selector includes 25x |
 | Review a specific decision | Enter a turn and press P to compare player views at that turn |

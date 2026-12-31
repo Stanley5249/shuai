@@ -31,19 +31,24 @@
       onclick={({ currentTarget }) => currentTarget.select()}
     />
   </label>
-  <div class="roster">
-    <span>Players</span>
-    <ul class="lobby" aria-label="Players">
-      {#each players as username, player (player)}
-        <li class="chip" title={username} style:--player={colorOf(lobby?.playerColors[player])}>
-          <span class="username">
-            {lobby?.lobbyIndex === player && !room.isSpectator ? "You: " : ""}{username}
-          </span>
-          <span>{lobby?.numForce.includes(player) ? "Voted" : "Waiting"}</span>
-        </li>
-      {/each}
-    </ul>
-  </div>
+  {#if players.length}
+    <table class="leaderboard" aria-label="Players">
+      <tbody>
+        {#each players as username, player (player)}
+          <tr>
+            <td class="name" title={username} style:--player={colorOf(lobby?.playerColors[player])}>
+              {lobby?.lobbyIndex === player && !room.isSpectator ? "You: " : ""}{username}
+            </td>
+            {#if lobby?.numForce.includes(player)}
+              <td class="vote voted">Voted</td>
+            {:else}
+              <td class="vote">Waiting</td>
+            {/if}
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
   {#if lobby && players.length < 2 && !isStarting}
     <p>
       To add a bot, run
@@ -80,10 +85,7 @@
     text-align: center;
   }
 
-  .invite,
-  .roster,
-  .lobby,
-  .action {
+  .invite {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -91,24 +93,14 @@
     gap: var(--space-2);
   }
 
-  .invite input {
-    width: var(--size-invite);
-    min-width: 0;
-  }
-
-  .roster {
-    max-width: var(--size-sheet-width);
-  }
-
-  .lobby li {
+  .action {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--size-status);
-    align-items: center;
+    justify-items: center;
     gap: var(--space-2);
   }
 
-  .lobby {
+  .invite input {
+    width: var(--size-invite);
     min-width: 0;
-    max-width: 100%;
   }
 </style>
