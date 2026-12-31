@@ -4,7 +4,7 @@ The plan below was fixed before the first round. Later rules were written before
 
 ## What came out of it?
 
-Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The same cycle from `M3000` gave `M6000` (`5933ba4786d5`), which beats both. One long run from there did better than a third cycle and gave `N12000` (`46653d585292`). Another 9,000 rounds gave `N21000` (`ec8c0096c054`). Another 32,000 gave `N53000` (`a92494b5c461`), the strongest network so far, which won 71.1% against `N21000`. The policy still almost never buys a city by itself. Lessons, a reward for cities and forced tries did not change that. Its critic misses most of what a good purchase gains. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
+Restarts taught Shuai to win from positions where cities matter, in two seeds. The mean of the restarted and ordinary networks, `M3000` (`2a2efef6076d`), beats L20000 with search off. The same cycle from `M3000` gave `M6000` (`5933ba4786d5`), which beats both. One long run from there did better than a third cycle and gave `N12000` (`46653d585292`). Another 9,000 rounds gave `N21000` (`ec8c0096c054`). Another 32,000 gave `N53000` (`a92494b5c461`), the strongest network so far, which won 71.1% against `N21000`. A further 11,000 rounds added nothing. The policy still almost never buys a city by itself. Lessons, a reward for cities and forced tries did not change that. Its critic misses most of what a good purchase gains. A search that also tries a purchase wins 57.3% [52.5, 62.0] against the same search without it.
 
 ## Correction: the first round used games of Human.exe
 
@@ -162,6 +162,7 @@ Yes, with one seed. Both started from `M6000`, had the same settings and trained
 | `N12000` against the third cycle | 909-689-2 | 56.9% [54.7, 59.2] |  |
 | 9,000 more rounds, `N21000`, against `N12000` | 919-678-3 | 57.5% [55.2, 59.7] | +2.4 [0.9, 3.8] |
 | 32,000 more rounds, `N53000`, against `N21000` | 1138-453-9 | 71.1% [69.0, 73.2] | +7.0 [5.6, 8.4] |
+| 11,000 more rounds against `N53000` | 787-804-9 | 49.5% [46.9, 51.5] | -0.1 [-1.4, 1.2] |
 
 `N12000` also beat L20000 by 543-256-1, or 67.9% [64.6, 71.1]. `N21000` then met four older networks on 400 new map pairs each, with search off:
 
@@ -176,11 +177,13 @@ It also played Human.exe `8e41f13` with `planned:` on the 100 map pairs that [V4
 
 `N53000` is the mean of rounds 27,200 to 32,000. Its run started from `N21000` with the same settings and took about five and a half hours on one card. The gain is the largest of the four continuations, but the run was also the longest, so this does not show that a round teaches more than before. `N53000` still owns almost no city at tick 300.
 
+Another 11,000 rounds from `N53000` failed both rules, so `N53000` stays the strongest. The mean of rounds 9,350 to 11,000 (`b4b9015e378c`) is about as strong as its start. One guest changed from V4800 to `N21000`. One seed does not show whether more rounds of this kind have stopped helping or the run was too short. Each continuation starts again at the full learning rate, so a short one may spend much of its time recovering. A longer run would test that.
+
 The learning rate falls to a tenth over each run, so short arms spend much of their time at a low rate. That may be why they gain less.
 
 In training, its win rate against five fixed older networks rose from 61% to 75%, and the error of the value fell from 0.030 to 0.027 after a rise to 0.034. The win rate in the metrics also counts snapshots of the same run, which get stronger, so it hides part of this.
 
-The runs are `b1434342300eadeb` and `92a33cc6f365eb92` (`mixed`, seeds 953 and 954), `020a20cfdd765c40` and `f0094be4bb232211` (`full`), `6216b4b3f5df2ef4` (long, seed 955), `5d7d849ffa839b7f` (9,000 more, seed 956) and `25f1fae9f4bb2263` (32,000 more, seed 981).
+The runs are `b1434342300eadeb` and `92a33cc6f365eb92` (`mixed`, seeds 953 and 954), `020a20cfdd765c40` and `f0094be4bb232211` (`full`), `6216b4b3f5df2ef4` (long, seed 955), `5d7d849ffa839b7f` (9,000 more, seed 956), `25f1fae9f4bb2263` (32,000 more, seed 981) and `5e16ca1537e01aec` (11,000 more, seed 991).
 
 ## Does longer training lead to purchases?
 
@@ -364,6 +367,17 @@ The seventh loss is `k827_au5T`. The bot had rated its chances at about 2% since
 In the afternoon and evening `N21000` played beside a training run and won 14 of 16 games, or 88% [64, 97]. It missed no deadline and skipped 1.2% of the ticks. The account rose to rank 14 with 84.2 stars. Six of the seven opponents were new, so this cannot be compared with the morning.
 
 The waits grew from a few minutes to more than an hour. The bot now logs the ladder every minute while it waits. During the waits after 20:20 the server reported 9 to 18 active 1v1 players, and the best one to watch usually had 33 to 76 stars. The opponent that ended a wait of 19 minutes had 65. The game says that it looks for a player of similar skill, so the long waits fit a lack of close opponents. They do not rule out other limits of the server.
+
+`N53000` then played beside the next training run and won 12 of 18 games, or 67% [44, 84]. It missed no deadline and skipped 0.4% of the ticks. The longest wait was about 22 minutes. The last rank it logged was 14, with 86.1 stars.
+
+| Opponent           | Stars      | Wins, losses |
+| ------------------ | ---------- | -----------: |
+| `gto of generaIs`  | 102 to 105 |          3-3 |
+| `z@@@@@@c`         | 89 to 90   |          2-2 |
+| `;';''';;`         | 35         |          1-1 |
+| Five other players | 26 to 66   |          6-0 |
+
+Five of the six losses were to the two opponents rated at or above the bot. One of the wins ended after six turns. The afternoon games had other opponents, so the lower win rate does not show that `N53000` is weaker on the ladder than `N21000`.
 
 In one of the 19 finished games of the morning the bot moved a stack back and forth ten times, and it won that game. Purchases are unknown. The public replay files now refuse all downloads, and the bot does not record cities itself.
 
