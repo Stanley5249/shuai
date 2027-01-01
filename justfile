@@ -1,5 +1,4 @@
 set default-list
-set quiet
 
 [windows]
 set shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
