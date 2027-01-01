@@ -34,7 +34,7 @@ jobs:
           tool: just,lychee
       - run: cargo fmt --all --check
       - if: ${{ !cancelled() }}
-        run: bunx oxfmt@latest --check
+        run: bunx --bun oxfmt@latest --check
       - if: ${{ !cancelled() }}
         run: just --fmt --check
       - uses: astral-sh/setup-uv@v7
@@ -122,5 +122,5 @@ jobs:
         run: bun test
         working-directory: web
       - if: ${{ !cancelled() }}
-        run: bunx playwright install --with-deps chromium && bun tests/layout.ts
+        run: bun run playwright install --with-deps chromium && bun tests/layout.ts
         working-directory: web

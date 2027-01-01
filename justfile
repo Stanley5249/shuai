@@ -45,7 +45,7 @@ test-targets *args:
 test-docs:
     cargo test --quiet --workspace --doc
 
-# Test the page, also in a browser. Run `bunx playwright install chromium` in web/ once.
+# Test the page, also in a browser. Run `bun run playwright install chromium` in web/ once.
 [working-directory("web")]
 test-web:
     bun test --only-failures
@@ -73,7 +73,7 @@ _fmt-python *args:
     uvx ruff@latest format --quiet {{ args }} python scripts
 
 _oxfmt *args:
-    bunx oxfmt@latest {{ args }}
+    bunx --bun oxfmt@latest {{ args }}
 
 _just-fmt *args:
     just --fmt {{ args }}

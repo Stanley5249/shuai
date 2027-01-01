@@ -2,7 +2,7 @@
 
 - Run shared development tasks with [just](https://just.systems/man/en/packages.html).
 - Formatting uses [Bun](https://bun.sh/docs/installation) to run Oxfmt.
-- The page in `web/` needs `bun install` and `bunx playwright install chromium` there once.
+- The page in `web/` needs `bun install` and `bun run playwright install chromium` there once.
 - Workspace tests use [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/).
 
 ## Check a change
