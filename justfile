@@ -22,7 +22,7 @@ lint: _clippy _ruff _tombi _eslint _stylelint
 # Check the types of the page.
 [working-directory("web")]
 typecheck:
-    bun run svelte-check --fail-on-warnings --output human
+    bun run svelte-check --incremental --fail-on-warnings --output human
 
 # Run workspace tests, doctests and web tests.
 test: test-targets test-docs test-web
