@@ -48,7 +48,7 @@ test-docs:
 
 # Test the page, also in a browser. Run `bunx playwright install chromium` in web/ once.
 [working-directory("web")]
-test-web: build-web
+test-web:
     bun test --only-failures
     bun tests/layout.ts
 
